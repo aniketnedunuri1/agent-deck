@@ -1,0 +1,28 @@
+#!/bin/zsh
+# Builds "Agent Deck.app" and installs it into ~/Applications.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+npx next build
+
+STAGE=dist/stage
+rm -rf "$STAGE" && mkdir -p "$STAGE"
+cp desktop/main.cjs desktop/preload.cjs desktop/package.json "$STAGE/"
+cp -R .next/standalone "$STAGE/server"
+mkdir -p "$STAGE/server/.next"
+cp -R .next/static "$STAGE/server/.next/static"
+[ -d public ] && cp -R public "$STAGE/server/public"
+
+ARCH=$(uname -m); [ "$ARCH" = "x86_64" ] && ARCH=x64
+npx @electron/packager "$STAGE" "Agent Deck" \
+  --platform=darwin --arch="$ARCH" --out=dist --overwrite \
+  --electron-version="$(node -p "require('electron/package.json').version")" \
+  --app-bundle-id=local.agentdeck \
+  --icon=desktop/icon.icns \
+  --extend-info=desktop/Info.extra.plist \
+  --no-prune --asar=false
+
+mkdir -p ~/Applications
+rm -rf ~/Applications/"Agent Deck.app"
+cp -R "dist/Agent Deck-darwin-$ARCH/Agent Deck.app" ~/Applications/
+echo "Installed: ~/Applications/Agent Deck.app"

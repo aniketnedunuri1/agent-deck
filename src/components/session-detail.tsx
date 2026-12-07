@@ -1,0 +1,588 @@
+"use client";
+
+import * as React from "react";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
+import { toast } from "sonner";
+import { ArrowUp, ChevronRight, Copy, Hash, History, Image as ImageIcon, ImagePlus, Link2, Loader2, OctagonX, SquareArrowOutUpRight, Wrench, X } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Skeleton } from "@/components/ui/skeleton";
+import { Textarea } from "@/components/ui/textarea";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { AgentMark, StatusPill } from "@/components/deck";
+import { act, ago, refocusApp, shortPath, STATUS, type ClientSession } from "@/lib/client";
+import { agentInfo, type ChatItem } from "@/lib/types";
+import { cn } from "@/lib/utils";
+
+type Attachment = { id: string; url: string; name: string; path?: string };
+type Pending = { id: string; text: string; images: string[]; at: number };
+
+export function SessionDetail({
+  session: s,
+  home,
+  now,
+  onClose,
+  onChanged,
+}: {
+  session: ClientSession;
+  home: string;
+  now: number;
+  onClose: () => void;
+  onChanged: () => void;
+}) {
+  const [items, setItems] = React.useState<ChatItem[] | null>(null);
+  const [draft, setDraft] = React.useState("");
+  const [sending, setSending] = React.useState(false);
+  const [attachments, setAttachments] = React.useState<Attachment[]>([]);
+  const [pending, setPending] = React.useState<Pending[]>([]);
+  const [dragging, setDragging] = React.useState(false);
+  const dragDepth = React.useRef(0);
+  const scroller = React.useRef<HTMLDivElement>(null);
+  const pinned = React.useRef(true);
+  const fileInput = React.useRef<HTMLInputElement>(null);
+  const agent = agentInfo(s.agent);
+  const canMessage = s.live && !!s.terminalId;
+
+  const loadTranscript = React.useCallback(async () => {
+    if (!s.hasTranscript) return;
+    const r = await fetch(`/api/transcript?key=${encodeURIComponent(s.key)}`);
+    const j = await r.json().catch(() => ({ items: [] }));
+    setItems(j.items ?? []);
+  }, [s.key, s.hasTranscript]);
+
+  // Reload whenever the session's activity timestamp moves.
+  React.useEffect(() => {
+    // Fetches from the local server; state is only set after it resolves.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    loadTranscript();
+  }, [loadTranscript, s.updatedAt]);
+
+  // While a live chat is open, poll its transcript directly (~1s) instead of waiting
+  // for the session list to notice activity. The server only re-parses on file change.
+  React.useEffect(() => {
+    if (!s.live || !s.hasTranscript) return;
+    const t = setInterval(loadTranscript, pending.length ? 600 : 1200);
+    return () => clearInterval(t);
+  }, [s.live, s.hasTranscript, loadTranscript, pending.length]);
+
+  React.useLayoutEffect(() => {
+    const el = scroller.current;
+    if (el && pinned.current) el.scrollTop = el.scrollHeight;
+  }, [items, pending]);
+
+  const run = async (body: Record<string, unknown>, ok?: string) => {
+    try {
+      await act({ key: s.key, ...body });
+      if (ok) toast(ok);
+      onChanged();
+      return true;
+    } catch (e) {
+      toast.error((e as Error).message);
+      return false;
+    }
+  };
+
+  const addFiles = (files: File[]) => {
+    const images = files.filter((f) => f.type.startsWith("image/"));
+    if (files.length && !images.length) toast.error("Only images can be attached");
+    for (const file of images) {
+      const id = crypto.randomUUID();
+      setAttachments((a) => [...a, { id, url: URL.createObjectURL(file), name: file.name || "Pasted image" }]);
+      fetch("/api/upload", {
+        method: "POST",
+        headers: { "content-type": file.type, "x-agent-deck": "1" },
+        body: file,
+      })
+        .then((r) => r.json())
+        .then((j) => {
+          if (!j.ok) throw new Error(j.error);
+          setAttachments((a) => a.map((x) => (x.id === id ? { ...x, path: j.path } : x)));
+        })
+        .catch((e) => {
+          toast.error((e as Error).message || "Couldn't attach image");
+          setAttachments((a) => a.filter((x) => x.id !== id));
+        });
+    }
+  };
+
+  const uploading = attachments.some((a) => !a.path);
+  const canSend = canMessage && !sending && !uploading && (!!draft.trim() || attachments.length > 0);
+
+  const send = async () => {
+    if (!canSend) return;
+    const text = draft.trim();
+    const atts = attachments;
+    // Show the message right away; it's swapped for the real one once the agent logs it.
+    const p: Pending = { id: crypto.randomUUID(), text, images: atts.map((a) => a.url), at: Date.now() };
+    setPending((x) => [...x, p]);
+    setDraft("");
+    setAttachments([]);
+    setSending(true);
+    pinned.current = true;
+    const ok = await run({ action: "send", text, images: atts.map((a) => a.path) });
+    if (!ok) {
+      setPending((x) => x.filter((y) => y.id !== p.id));
+      setDraft(text);
+      setAttachments(atts);
+    }
+    setSending(false);
+  };
+
+  // A pending message disappears once the transcript has a matching user turn (or after a minute).
+  const shownPending = pending.filter((p) => {
+    if (now && now - p.at > 60_000) return false;
+    const needle = p.text.slice(0, 40);
+    return !items?.some((it) => it.kind === "user" && (it.ts ?? 0) >= p.at - 3000 && (!needle || it.text.includes(needle)));
+  });
+
+  return (
+    <section
+      className="relative flex w-full min-w-0 flex-col border-l lg:w-[52%] lg:max-w-3xl lg:shrink-0"
+      onDragEnter={(e) => {
+        if (!canMessage || !e.dataTransfer.types.includes("Files")) return;
+        dragDepth.current++;
+        setDragging(true);
+      }}
+      onDragLeave={() => {
+        if (--dragDepth.current <= 0) {
+          dragDepth.current = 0;
+          setDragging(false);
+        }
+      }}
+      onDragOver={(e) => {
+        if (canMessage && e.dataTransfer.types.includes("Files")) e.preventDefault();
+      }}
+      onDrop={(e) => {
+        e.preventDefault();
+        dragDepth.current = 0;
+        setDragging(false);
+        if (canMessage) addFiles([...e.dataTransfer.files]);
+      }}
+    >
+      {dragging && (
+        <div className="pointer-events-none absolute inset-2 z-20 flex flex-col items-center justify-center gap-2 rounded-lg border-2 border-dashed border-primary/60 bg-background/90">
+          <ImagePlus className="size-6 text-primary" strokeWidth={1.75} />
+          <p className="text-sm">Drop images to attach</p>
+        </div>
+      )}
+      <header className="app-drag flex h-11 shrink-0 items-center gap-1 border-b px-3">
+        <Button variant="ghost" size="icon-sm" className="app-no-drag text-muted-foreground" onClick={onClose} aria-label="Close">
+          <X className="size-4" />
+        </Button>
+        <span className="truncate text-sm text-muted-foreground">{agent.label}</span>
+        <div className="app-no-drag ml-auto flex items-center gap-1">
+          {s.live && s.status === "running" && s.terminalId && (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button variant="ghost" size="sm" className="text-muted-foreground" onClick={() => run({ action: "interrupt" }, "Sent Esc")}>
+                  <OctagonX className="size-4" />
+                  Interrupt
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent>Press Esc in that terminal</TooltipContent>
+            </Tooltip>
+          )}
+          {!s.live && agent.resume && s.sessionId && (
+            <Button variant="ghost" size="sm" className="text-muted-foreground" onClick={async () => {
+                if (await run({ action: "resume" }, "Resuming…")) refocusApp();
+              }}>
+              <History className="size-4" />
+              Resume
+            </Button>
+          )}
+          {s.live && (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <span>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    className="text-muted-foreground"
+                    disabled={!s.terminalId}
+                    onClick={() => run({ action: "focus" })}
+                  >
+                    <SquareArrowOutUpRight className="size-4" />
+                    Open terminal
+                  </Button>
+                </span>
+              </TooltipTrigger>
+              <TooltipContent>{s.terminalId ? `Focus “${s.terminalName}” in Ghostty` : `Couldn't match ${s.tty} to a Ghostty tab`}</TooltipContent>
+            </Tooltip>
+          )}
+        </div>
+      </header>
+
+      <div
+        ref={scroller}
+        onScroll={(e) => {
+          const el = e.currentTarget;
+          pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+        }}
+        className="flex-1 overflow-y-auto"
+      >
+        <div className="px-6 pt-8 pb-4 md:px-8">
+          <div className="mb-3 flex items-center gap-2">
+            <StatusPill status={s.status} />
+            <span className="text-xs text-muted-foreground">{STATUS[s.status].hint}</span>
+          </div>
+          <h2 className="text-2xl font-semibold tracking-tight">{s.title}</h2>
+          <dl className="mt-4 grid grid-cols-[120px_1fr] gap-y-0.5 text-sm">
+            <Prop label="Agent">
+              <span className="flex items-center gap-2">
+                <AgentMark agent={s.agent} />
+                {agent.label}
+                {s.model && <span className="font-mono text-xs text-muted-foreground">{s.model}</span>}
+              </span>
+            </Prop>
+            {s.cwd && (
+              <Prop label="Folder">
+                <span className="truncate font-mono text-xs">{shortPath(s.cwd, home)}</span>
+              </Prop>
+            )}
+            <Prop label="Started">
+              <span className="font-mono text-xs text-muted-foreground">
+                {new Date(s.startedAt).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })} ·{" "}
+                last active {ago(s.updatedAt, now)} ago
+              </span>
+            </Prop>
+            {s.live && (
+              <Prop label="Process">
+                <span className="font-mono text-xs text-muted-foreground">
+                  pid {s.pid} · {s.tty}
+                  {s.terminalName ? ` · ${s.terminalName}` : ""}
+                </span>
+              </Prop>
+            )}
+            {s.sessionId && (
+              <Prop label="Session ID">
+                <button
+                  className="flex items-center gap-1.5 font-mono text-xs text-muted-foreground hover:text-foreground"
+                  onClick={() => {
+                    navigator.clipboard.writeText(agent.resume ? agent.resume(s.sessionId!) : s.sessionId!);
+                    toast("Copied resume command");
+                  }}
+                >
+                  {s.sessionId}
+                  <Copy className="size-3" />
+                </button>
+              </Prop>
+            )}
+          </dl>
+          {s.note && <p className="mt-4 rounded-md bg-muted px-3 py-2 text-xs text-muted-foreground">{s.note}</p>}
+        </div>
+
+        <div className="border-t px-6 py-6 md:px-8">
+          {!s.hasTranscript ? (
+            <p className="py-10 text-center text-sm text-muted-foreground">No transcript to show yet.</p>
+          ) : items === null ? (
+            <div className="space-y-3">
+              <Skeleton className="ml-auto h-10 w-2/3" />
+              <Skeleton className="h-20 w-full" />
+              <Skeleton className="h-6 w-1/2" />
+            </div>
+          ) : items.length === 0 && !shownPending.length ? (
+            <p className="py-10 text-center text-sm text-muted-foreground">No transcript to show yet.</p>
+          ) : (
+            <Transcript items={items} />
+          )}
+          {shownPending.length > 0 && (
+            <div className="mt-4 space-y-4">
+              {shownPending.map((p) => (
+                <PendingBubble key={p.id} p={p} sending={sending} />
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {s.live && (
+        <div className="shrink-0 border-t p-3">
+          {!s.terminalId && <LinkTerminal session={s} onLinked={onChanged} />}
+          <div className="rounded-lg border bg-background focus-within:ring-2 focus-within:ring-ring/30">
+            {attachments.length > 0 && (
+              <div className="flex flex-wrap gap-2 px-3 pt-3">
+                {attachments.map((a) => (
+                  <div key={a.id} className="group relative size-14 overflow-hidden rounded-md border bg-muted">
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img src={a.url} alt={a.name} className={cn("size-full object-cover", !a.path && "opacity-50")} />
+                    {!a.path && <Loader2 className="absolute inset-0 m-auto size-4 animate-spin text-muted-foreground" />}
+                    <button
+                      type="button"
+                      onClick={() => setAttachments((x) => x.filter((y) => y.id !== a.id))}
+                      className="absolute top-0.5 right-0.5 flex size-4 items-center justify-center rounded-sm bg-background/90 opacity-0 transition-opacity duration-150 group-hover:opacity-100 focus-visible:opacity-100"
+                      aria-label="Remove image"
+                    >
+                      <X className="size-3" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+            <Textarea
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+              onPaste={(e) => {
+                const files = [...e.clipboardData.files].filter((f) => f.type.startsWith("image/"));
+                if (files.length) {
+                  e.preventDefault();
+                  addFiles(files);
+                }
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                  e.preventDefault();
+                  send();
+                }
+              }}
+              disabled={!canMessage}
+              placeholder={canMessage ? `Message ${agent.label}…` : "Link this session's Ghostty tab above to message it"}
+              className="max-h-40 min-h-[44px] resize-none border-0 bg-transparent shadow-none focus-visible:ring-0 dark:bg-transparent"
+            />
+            <div className="flex items-center gap-1 px-2 pb-2">
+              <input
+                ref={fileInput}
+                type="file"
+                accept="image/png,image/jpeg,image/gif,image/webp"
+                multiple
+                hidden
+                onChange={(e) => {
+                  addFiles([...(e.target.files ?? [])]);
+                  e.target.value = "";
+                }}
+              />
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    className="text-muted-foreground"
+                    disabled={!canMessage}
+                    onClick={() => fileInput.current?.click()}
+                    aria-label="Attach images"
+                  >
+                    <ImagePlus className="size-4" />
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent>Attach images — or drag them in / paste</TooltipContent>
+              </Tooltip>
+              <span className="text-xs text-muted-foreground">
+                <kbd>⏎</kbd> send · <kbd>⇧⏎</kbd> newline
+              </span>
+              <Button size="icon-sm" className="ml-auto" disabled={!canSend} onClick={send} aria-label="Send">
+                <ArrowUp className="size-4" />
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}
+
+/** User turn; leading "[image]" lines from the transcript become small attachment chips. */
+function UserBubble({ text }: { text: string }) {
+  const lines = text.split("\n");
+  const images = lines.filter((l) => l === "[image]").length;
+  const body = lines.filter((l) => l !== "[image]").join("\n").trim();
+  return (
+    <div className="max-w-[85%] space-y-1.5 rounded-lg bg-muted px-3 py-2 text-sm">
+      {images > 0 && (
+        <div className="flex flex-wrap gap-1">
+          {Array.from({ length: images }).map((_, i) => (
+            <span key={i} className="inline-flex h-5 items-center gap-1 rounded-sm border bg-background px-1.5 text-xs text-muted-foreground">
+              <ImageIcon className="size-3" />
+              Image {images > 1 ? i + 1 : ""}
+            </span>
+          ))}
+        </div>
+      )}
+      {body && <p className="whitespace-pre-wrap break-words">{body}</p>}
+    </div>
+  );
+}
+
+type Term = { id: string; name: string; cwd: string; usedBy: string | null };
+
+/** Shown when we can't tell which Ghostty tab a session lives in: let the user pick it once. */
+function LinkTerminal({ session: s, onLinked }: { session: ClientSession; onLinked: () => void }) {
+  const [terms, setTerms] = React.useState<Term[] | null>(null);
+  const [busy, setBusy] = React.useState(false);
+  const load = React.useCallback(() => {
+    fetch("/api/terminals")
+      .then((r) => r.json())
+      .then((j) => setTerms(j.terminals ?? []))
+      .catch(() => setTerms([]));
+  }, []);
+  React.useEffect(load, [load]);
+  // Free tabs in the session's folder first, then other free tabs; claimed ones last.
+  const sorted = [...(terms ?? [])].sort(
+    (a, b) => Number(!!a.usedBy) - Number(!!b.usedBy) || Number(b.cwd === s.cwd) - Number(a.cwd === s.cwd),
+  );
+  const link = async (terminalId: string) => {
+    setBusy(true);
+    try {
+      await act({ action: "link", key: s.key, terminalId });
+      toast("Linked — you can message it now");
+      onLinked();
+    } catch (e) {
+      toast.error((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="mb-2 flex items-center gap-2 rounded-md bg-muted px-3 py-2">
+      <Link2 className="size-4 shrink-0 text-muted-foreground" />
+      <p className="min-w-0 flex-1 text-xs text-muted-foreground">
+        Which Ghostty tab is this session in? <span className="font-mono">{s.tty}</span>
+      </p>
+      <Select onValueChange={link} onOpenChange={(o) => o && load()} disabled={busy}>
+        <SelectTrigger size="sm" className="h-7 w-56 bg-background text-xs">
+          <SelectValue placeholder="Choose tab…" />
+        </SelectTrigger>
+        <SelectContent align="end">
+          {sorted.length === 0 && <div className="px-2 py-1.5 text-xs text-muted-foreground">No Ghostty tabs found</div>}
+          {sorted.map((t) => (
+            <SelectItem key={t.id} value={t.id} className="text-xs">
+              <span className="truncate">{t.name || t.cwd}</span>
+              {t.usedBy ? (
+                <span className="ml-1 text-muted-foreground">· {t.usedBy}</span>
+              ) : t.cwd === s.cwd ? (
+                <span className="ml-1 text-muted-foreground">· same folder</span>
+              ) : null}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+    </div>
+  );
+}
+
+function PendingBubble({ p, sending }: { p: Pending; sending: boolean }) {
+  return (
+    <div className="flex flex-col items-end gap-1">
+      <div className="max-w-[85%] space-y-2 rounded-lg bg-muted px-3 py-2 text-sm opacity-80">
+        {p.images.length > 0 && (
+          <div className="flex flex-wrap justify-end gap-1.5">
+            {p.images.map((u) => (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img key={u} src={u} alt="" className="max-h-32 rounded-md border object-cover" />
+            ))}
+          </div>
+        )}
+        {p.text && <p className="whitespace-pre-wrap break-words">{p.text}</p>}
+      </div>
+      <span className="text-[11px] text-muted-foreground">{sending ? "Sending…" : "Sent"}</span>
+    </div>
+  );
+}
+
+function Prop({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <>
+      <dt className="flex h-7 items-center text-muted-foreground">{label}</dt>
+      <dd className="flex h-7 min-w-0 items-center">{children}</dd>
+    </>
+  );
+}
+
+/** Group each tool call with its result so the chat reads as conversation, not a log. */
+function Transcript({ items }: { items: ChatItem[] }) {
+  const blocks: ({ type: "msg"; item: ChatItem } | { type: "tools"; calls: { call: ChatItem; result?: ChatItem }[] })[] = [];
+  for (const it of items) {
+    const last = blocks[blocks.length - 1];
+    if (it.kind === "tool") {
+      if (last?.type === "tools") last.calls.push({ call: it });
+      else blocks.push({ type: "tools", calls: [{ call: it }] });
+    } else if (it.kind === "result") {
+      if (last?.type === "tools") {
+        const open = last.calls.find((c) => !c.result);
+        if (open) open.result = it;
+      }
+    } else blocks.push({ type: "msg", item: it });
+  }
+  return (
+    <div className="space-y-4">
+      {blocks.map((b, i) =>
+        b.type === "msg" ? (
+          b.item.kind === "user" ? (
+            <div key={i} className="flex justify-end">
+              <UserBubble text={b.item.text} />
+            </div>
+          ) : (
+            <Markdown key={i} text={b.item.text} />
+          )
+        ) : (
+          <ToolGroup key={i} calls={b.calls} />
+        ),
+      )}
+    </div>
+  );
+}
+
+function ToolGroup({ calls }: { calls: { call: ChatItem; result?: ChatItem }[] }) {
+  const [open, setOpen] = React.useState(false);
+  // MCP tools are named "mcp__server__tool"; the last part is the readable bit.
+  const names = [...new Set(calls.map((c) => (c.call.name ?? "").split("__").pop()))].slice(0, 4).join(", ");
+  return (
+    <div className="text-sm">
+      <button
+        onClick={() => setOpen((o) => !o)}
+        className="flex max-w-full items-center gap-1.5 whitespace-nowrap rounded-md px-1.5 py-0.5 text-xs text-muted-foreground transition-colors duration-150 hover:bg-accent"
+      >
+        <ChevronRight className={cn("size-3.5 shrink-0 transition-transform duration-150", open && "rotate-90")} />
+        <Wrench className="size-3.5 shrink-0" />
+        {calls.length} tool {calls.length === 1 ? "call" : "calls"}
+        <span className="min-w-0 truncate font-mono">· {names}</span>
+      </button>
+      {open && (
+        <div className="mt-1 space-y-2 border-l pl-3 ml-2.5">
+          {calls.map((c, i) => (
+            <div key={i} className="space-y-1">
+              <p className="flex items-center gap-1.5 text-xs">
+                <Hash className="size-3 text-muted-foreground" />
+                <span className="font-mono">{c.call.name}</span>
+              </p>
+              {c.call.text && (
+                <pre className="max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-md bg-muted px-2 py-1.5 font-mono text-[11px] text-foreground">
+                  {c.call.text}
+                </pre>
+              )}
+              {c.result?.text && (
+                <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-md border px-2 py-1.5 font-mono text-[11px] text-muted-foreground">
+                  {c.result.text}
+                </pre>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function Markdown({ text }: { text: string }) {
+  return (
+    <div className="prose-chat text-sm leading-relaxed">
+      <ReactMarkdown
+        remarkPlugins={[remarkGfm]}
+        components={{
+          // Agents often link local files; those can't open here, so show them as plain text.
+          a: ({ href, children }) =>
+            href && /^https?:/.test(href) ? (
+              <a href={href} target="_blank" rel="noreferrer" className="text-primary underline-offset-2 hover:underline">
+                {children}
+              </a>
+            ) : (
+              <span title={href} className="underline decoration-dotted underline-offset-2">
+                {children}
+              </span>
+            ),
+        }}
+      >
+        {text}
+      </ReactMarkdown>
+    </div>
+  );
+}

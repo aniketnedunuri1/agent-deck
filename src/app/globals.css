@@ -1,26 +1,175 @@
+/* Notion UI — house tokens for shadcn/ui on Tailwind v4.
+ * Merge into the project's global CSS (path in components.json → tailwind.css).
+ * Replace shadcn's generated :root / .dark / @theme inline / @layer base blocks with these.
+ */
 @import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+@import "@fontsource-variable/geist";
+@import "@fontsource-variable/geist-mono";
 
-:root {
-  --background: #ffffff;
-  --foreground: #171717;
-}
+@custom-variant dark (&:is(.dark *));
 
 @theme inline {
+  --font-sans: "Geist Variable", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "Geist Mono Variable", ui-monospace, "SFMono-Regular", Menlo, monospace;
+
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+
   --color-background: var(--background);
   --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-chart-1: var(--chart-1);
+  --color-chart-2: var(--chart-2);
+  --color-chart-3: var(--chart-3);
+  --color-chart-4: var(--chart-4);
+  --color-chart-5: var(--chart-5);
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-ring: var(--sidebar-ring);
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
+:root {
+  --radius: 0.5rem; /* sm 4px · md 6px · lg 8px · xl 12px */
+
+  --background: #ffffff;
+  --foreground: #37352f;            /* Notion ink — warm near-black */
+  --card: #ffffff;
+  --card-foreground: #37352f;
+  --popover: #ffffff;
+  --popover-foreground: #37352f;
+
+  --primary: #2383e2;               /* Notion blue — primary action, links, focus */
+  --primary-foreground: #ffffff;
+  --secondary: #f1f1ef;
+  --secondary-foreground: #37352f;
+  --muted: #f7f7f5;
+  --muted-foreground: #73726e;      /* secondary text, ~4.7:1 on white */
+  --accent: #f1f1ef;                /* hover background */
+  --accent-foreground: #37352f;
+  --destructive: #e03e3e;
+
+  --border: #e9e9e7;
+  --input: #e3e3e1;
+  --ring: #2383e2;
+
+  --chart-1: #2383e2; /* blue */
+  --chart-2: #0f7b6c; /* green */
+  --chart-3: #d9730d; /* orange */
+  --chart-4: #6940a5; /* purple */
+  --chart-5: #ad1a72; /* pink */
+
+  --sidebar: #f7f7f5;
+  --sidebar-foreground: #5f5e5b;
+  --sidebar-primary: #2383e2;
+  --sidebar-primary-foreground: #ffffff;
+  --sidebar-accent: #ebebea;        /* sidebar hover / active row */
+  --sidebar-accent-foreground: #37352f;
+  --sidebar-border: #ededec;
+  --sidebar-ring: #2383e2;
+}
+
+.dark {
+  --background: #191919;
+  --foreground: #d4d4d4;
+  --card: #202020;
+  --card-foreground: #d4d4d4;
+  --popover: #252525;
+  --popover-foreground: #d4d4d4;
+
+  --primary: #2383e2;
+  --primary-foreground: #ffffff;
+  --secondary: #2c2c2c;
+  --secondary-foreground: #d4d4d4;
+  --muted: #202020;
+  --muted-foreground: #9b9b9b;
+  --accent: #2a2a2a;
+  --accent-foreground: #e6e6e6;
+  --destructive: #e5534b;
+
+  --border: #2f2f2f;
+  --input: #373737;
+  --ring: #2383e2;
+
+  --chart-1: #529cca;
+  --chart-2: #4dab9a;
+  --chart-3: #ffa344;
+  --chart-4: #9a6dd7;
+  --chart-5: #e255a1;
+
+  --sidebar: #202020;
+  --sidebar-foreground: #9b9b9b;
+  --sidebar-primary: #2383e2;
+  --sidebar-primary-foreground: #ffffff;
+  --sidebar-accent: #2c2c2c;
+  --sidebar-accent-foreground: #e6e6e6;
+  --sidebar-border: #2a2a2a;
+  --sidebar-ring: #2383e2;
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  html {
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+  }
+  body {
+    @apply bg-background text-foreground font-sans text-sm;
+    font-feature-settings: "cv11", "ss01";
+  }
+  ::selection {
+    background: color-mix(in oklab, var(--primary) 22%, transparent);
+  }
+  kbd {
+    @apply inline-flex h-5 min-w-5 items-center justify-center rounded-sm border bg-muted px-1 font-mono text-[11px] font-medium text-muted-foreground;
+  }
+  code:not(pre code) {
+    @apply rounded-sm bg-muted px-1 py-0.5 font-mono text-[0.85em] text-[#eb5757] dark:text-[#ff7369];
   }
 }
 
-body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
-}
+/* Desktop shell: let the header bars drag the window (Electron, hidden title bar). */
+.app-drag { -webkit-app-region: drag; }
+.app-drag button, .app-drag a, .app-drag input, .app-no-drag { -webkit-app-region: no-drag; }
+
+/* Agent replies rendered from markdown. */
+.prose-chat > * + * { margin-top: 0.6em; }
+.prose-chat h1, .prose-chat h2, .prose-chat h3 { font-weight: 600; margin-top: 1em; }
+.prose-chat h1 { font-size: 1.15em; }
+.prose-chat h2 { font-size: 1.05em; }
+.prose-chat strong { font-weight: 600; }
+.prose-chat ul { list-style: disc; padding-left: 1.25em; }
+.prose-chat ol { list-style: decimal; padding-left: 1.25em; }
+.prose-chat li + li { margin-top: 0.2em; }
+.prose-chat pre { background: var(--muted); border-radius: var(--radius-md); padding: 0.6em 0.75em; overflow-x: auto; font-family: var(--font-mono); font-size: 12px; }
+.prose-chat pre code { background: none; padding: 0; color: inherit; }
+.prose-chat table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.prose-chat th, .prose-chat td { border: 1px solid var(--border); padding: 4px 8px; text-align: left; }
+.prose-chat th { font-weight: 500; color: var(--muted-foreground); }
+.prose-chat blockquote { border-left: 2px solid var(--border); padding-left: 0.75em; color: var(--muted-foreground); }

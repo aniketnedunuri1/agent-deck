@@ -1,0 +1,24 @@
+import os from "node:os";
+import { guard } from "@/lib/server/guard";
+import { run } from "@/lib/server/sh";
+import { getScan } from "@/lib/server/state";
+import { AGENTS } from "@/lib/types";
+
+
+let installed: string[] | undefined;
+
+export async function GET(req: Request) {
+  const denied = guard(req);
+  if (denied) return denied;
+  if (!installed) {
+    // Interactive login shell so nvm/brew PATH entries are present.
+    const bins = AGENTS.map((a) => a.bins[0]).join(" ");
+    const out = await run("/bin/zsh", ["-lic", `for c in ${bins}; do command -v $c >/dev/null 2>&1 && echo "@@$c"; done`], { timeout: 15000 });
+    installed = AGENTS.filter((a) => out.includes(`@@${a.bins[0]}`)).map((a) => a.id);
+  }
+  const scan = await getScan(7, 10000);
+  const counts = new Map<string, number>();
+  for (const s of scan.sessions) if (s.cwd) counts.set(s.cwd, (counts.get(s.cwd) ?? 0) + 1);
+  const recentDirs = [...counts.entries()].sort((a, b) => b[1] - a[1]).map(([d]) => d).slice(0, 12);
+  return Response.json({ installed, recentDirs, home: os.homedir() });
+}

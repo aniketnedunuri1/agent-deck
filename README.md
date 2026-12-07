@@ -1,36 +1,43 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Agent Deck
 
-## Getting Started
+A desktop app that shows every AI coding agent running in your terminals (Claude Code, Codex,
+opencode, Cursor Agent, Gemini, Grok, Aider), what each is doing, and the full chat, and lets you message,
+focus, resume or start sessions in Ghostty.
 
-First, run the development server:
+## Use it
+
+- **App:** `~/Applications/Agent Deck.app` (rebuild with `./scripts/build-app.sh`)
+- **Dev:** `npx next dev -H 127.0.0.1 -p 4317` and open http://localhost:4317
+
+## How status is worked out
+
+| Status    | Meaning |
+|-----------|---------|
+| Running   | Agent is mid-turn (Claude: `~/.claude/sessions/<pid>.json` says busy; Codex: last rollout event is `task_started`; others: CPU use) |
+| Waiting   | Process alive, turn finished, waiting for you |
+| Stopped   | Process suspended (Ctrl-Z) |
+| Completed | Process exited; transcript from the history window (sidebar) |
+
+Transcripts come from `~/.claude/projects/**.jsonl` and `~/.codex/sessions/**/rollout-*.jsonl`.
+Live sessions are matched to Ghostty tabs by terminal title, falling back to working directory, through Ghostty's AppleScript API.
+The first time you focus, message or launch, macOS asks you to let Agent Deck control Ghostty.
+
+The server only answers on 127.0.0.1, and write actions need a custom header, so other websites can't trigger them.
+
+## Set up on another Mac
+
+Needs macOS, Node 20+, [Ghostty](https://ghostty.org) 1.3+, and the agent CLIs you use (`claude`, `codex`, …).
 
 ```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+git clone <this repo> ~/Documents/agent-deck
+cd ~/Documents/agent-deck
+npm install
+./scripts/build-app.sh        # builds and installs ~/Applications/Agent Deck.app
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+The house UI skill (shadcn + Notion-style tokens) lives in `.claude/skills/ui`, so Claude Code picks it up
+automatically inside this repo. To use it in every project on the new machine too:
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
-
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
-
-## Learn More
-
-To learn more about Next.js, take a look at the following resources:
-
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
-
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
-
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+```bash
+mkdir -p ~/.claude/skills && cp -R .claude/skills/ui ~/.claude/skills/ui
+```

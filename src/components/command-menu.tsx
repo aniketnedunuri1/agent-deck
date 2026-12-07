@@ -1,0 +1,70 @@
+"use client";
+
+import { CircleCheck, CirclePause, Clock, Loader, Plus } from "lucide-react";
+import {
+  CommandDialog,
+  CommandEmpty,
+  CommandGroup,
+  CommandInput,
+  CommandItem,
+  CommandList,
+  CommandShortcut,
+} from "@/components/ui/command";
+import { AgentMark } from "@/components/deck";
+import { STATUS, type ClientSession } from "@/lib/client";
+import type { SessionStatus } from "@/lib/types";
+
+export function CommandMenu({
+  open,
+  onOpenChange,
+  sessions,
+  onSelect,
+  onNew,
+  onFilter,
+}: {
+  open: boolean;
+  onOpenChange: (o: boolean) => void;
+  sessions: ClientSession[];
+  onSelect: (key: string) => void;
+  onNew: () => void;
+  onFilter: (s: SessionStatus) => void;
+}) {
+  const go = (fn: () => void) => {
+    onOpenChange(false);
+    fn();
+  };
+  const icons = { running: Loader, waiting: Clock, stopped: CirclePause, completed: CircleCheck };
+  return (
+    <CommandDialog open={open} onOpenChange={onOpenChange}>
+      <CommandInput placeholder="Jump to a session or run a command…" />
+      <CommandList>
+        <CommandEmpty>No results.</CommandEmpty>
+        <CommandGroup heading="Actions">
+          <CommandItem onSelect={() => go(onNew)}>
+            <Plus className="size-4" />
+            New session
+            <CommandShortcut>⌘N</CommandShortcut>
+          </CommandItem>
+          {(Object.keys(STATUS) as SessionStatus[]).map((s) => {
+            const Icon = icons[s];
+            return (
+              <CommandItem key={s} onSelect={() => go(() => onFilter(s))}>
+                <Icon className="size-4" />
+                Show {STATUS[s].label.toLowerCase()}
+              </CommandItem>
+            );
+          })}
+        </CommandGroup>
+        <CommandGroup heading="Sessions">
+          {sessions.map((s) => (
+            <CommandItem key={s.key} value={`${s.title} ${s.cwd ?? ""} ${s.agent} ${s.key}`} onSelect={() => go(() => onSelect(s.key))}>
+              <AgentMark agent={s.agent} />
+              <span className="truncate">{s.title}</span>
+              <span className="ml-auto text-xs text-muted-foreground">{STATUS[s.status].label}</span>
+            </CommandItem>
+          ))}
+        </CommandGroup>
+      </CommandList>
+    </CommandDialog>
+  );
+}

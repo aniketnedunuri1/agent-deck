@@ -1,9 +1,9 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
-  /* config options here */
-  cacheComponents: true,
-  partialPrefetching: true,
+  // Self-contained server bundle, so the desktop app can ship and run it.
+  output: "standalone",
+  devIndicators: false,
   turbopack: {
     rules: {
       "*.css": {

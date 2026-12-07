@@ -1,0 +1,137 @@
+/* Notion UI — house tokens for shadcn/ui on Tailwind v3 (HSL channel format).
+ * Same palette as globals.v4.css. Merge into the project's global CSS, replacing
+ * shadcn's generated :root / .dark / @layer base blocks.
+ *
+ * tailwind.config — make sure `theme.extend` contains (shadcn init adds the colors;
+ * add fontFamily and the sidebar block if missing):
+ *
+ *   fontFamily: {
+ *     sans: ["var(--font-geist-sans)", "ui-sans-serif", "system-ui", "sans-serif"],
+ *     mono: ["var(--font-geist-mono)", "ui-monospace", "Menlo", "monospace"],
+ *   },
+ *   borderRadius: {
+ *     lg: "var(--radius)", md: "calc(var(--radius) - 2px)", sm: "calc(var(--radius) - 4px)",
+ *   },
+ *   colors: {
+ *     ...shadcn defaults (background, foreground, primary, …, chart-1..5),
+ *     sidebar: {
+ *       DEFAULT: "hsl(var(--sidebar-background))",
+ *       foreground: "hsl(var(--sidebar-foreground))",
+ *       primary: "hsl(var(--sidebar-primary))",
+ *       "primary-foreground": "hsl(var(--sidebar-primary-foreground))",
+ *       accent: "hsl(var(--sidebar-accent))",
+ *       "accent-foreground": "hsl(var(--sidebar-accent-foreground))",
+ *       border: "hsl(var(--sidebar-border))",
+ *       ring: "hsl(var(--sidebar-ring))",
+ *     },
+ *   },
+ *
+ * and `darkMode: ["class"]`, plugins: [require("tailwindcss-animate")].
+ */
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    --radius: 0.5rem;
+
+    --background: 0 0% 100%;            /* #ffffff */
+    --foreground: 45 8% 20%;            /* #37352f */
+    --card: 0 0% 100%;
+    --card-foreground: 45 8% 20%;
+    --popover: 0 0% 100%;
+    --popover-foreground: 45 8% 20%;
+
+    --primary: 210 77% 51%;             /* #2383e2 */
+    --primary-foreground: 0 0% 100%;
+    --secondary: 60 7% 94%;             /* #f1f1ef */
+    --secondary-foreground: 45 8% 20%;
+    --muted: 60 11% 96%;                /* #f7f7f5 */
+    --muted-foreground: 48 2% 44%;      /* #73726e */
+    --accent: 60 7% 94%;
+    --accent-foreground: 45 8% 20%;
+    --destructive: 0 72% 56%;           /* #e03e3e */
+    --destructive-foreground: 0 0% 100%;
+
+    --border: 60 4% 91%;                /* #e9e9e7 */
+    --input: 60 3% 89%;                 /* #e3e3e1 */
+    --ring: 210 77% 51%;
+
+    --chart-1: 210 77% 51%;
+    --chart-2: 172 78% 27%;
+    --chart-3: 30 89% 45%;
+    --chart-4: 264 44% 45%;
+    --chart-5: 324 74% 39%;
+
+    --sidebar-background: 60 11% 96%;   /* #f7f7f5 */
+    --sidebar-foreground: 45 2% 36%;    /* #5f5e5b */
+    --sidebar-primary: 210 77% 51%;
+    --sidebar-primary-foreground: 0 0% 100%;
+    --sidebar-accent: 60 2% 92%;        /* #ebebea */
+    --sidebar-accent-foreground: 45 8% 20%;
+    --sidebar-border: 60 3% 93%;        /* #ededec */
+    --sidebar-ring: 210 77% 51%;
+  }
+
+  .dark {
+    --background: 0 0% 10%;             /* #191919 */
+    --foreground: 0 0% 83%;             /* #d4d4d4 */
+    --card: 0 0% 13%;                   /* #202020 */
+    --card-foreground: 0 0% 83%;
+    --popover: 0 0% 15%;                /* #252525 */
+    --popover-foreground: 0 0% 83%;
+
+    --primary: 210 77% 51%;
+    --primary-foreground: 0 0% 100%;
+    --secondary: 0 0% 17%;              /* #2c2c2c */
+    --secondary-foreground: 0 0% 83%;
+    --muted: 0 0% 13%;
+    --muted-foreground: 0 0% 61%;       /* #9b9b9b */
+    --accent: 0 0% 16%;                 /* #2a2a2a */
+    --accent-foreground: 0 0% 90%;
+    --destructive: 3 75% 60%;           /* #e5534b */
+    --destructive-foreground: 0 0% 100%;
+
+    --border: 0 0% 18%;                 /* #2f2f2f */
+    --input: 0 0% 22%;                  /* #373737 */
+    --ring: 210 77% 51%;
+
+    --chart-1: 203 53% 56%;
+    --chart-2: 169 38% 49%;
+    --chart-3: 31 100% 63%;
+    --chart-4: 265 57% 64%;
+    --chart-5: 328 71% 61%;
+
+    --sidebar-background: 0 0% 13%;
+    --sidebar-foreground: 0 0% 61%;
+    --sidebar-primary: 210 77% 51%;
+    --sidebar-primary-foreground: 0 0% 100%;
+    --sidebar-accent: 0 0% 17%;
+    --sidebar-accent-foreground: 0 0% 90%;
+    --sidebar-border: 0 0% 16%;
+    --sidebar-ring: 210 77% 51%;
+  }
+
+  * {
+    @apply border-border;
+  }
+  html {
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+  }
+  body {
+    @apply bg-background text-foreground font-sans text-sm;
+    font-feature-settings: "cv11", "ss01";
+  }
+  ::selection {
+    background: hsl(var(--primary) / 0.22);
+  }
+  kbd {
+    @apply inline-flex h-5 min-w-5 items-center justify-center rounded-sm border bg-muted px-1 font-mono text-[11px] font-medium text-muted-foreground;
+  }
+  code:not(pre code) {
+    @apply rounded-sm bg-muted px-1 py-0.5 font-mono text-[0.85em] text-[#eb5757] dark:text-[#ff7369];
+  }
+}

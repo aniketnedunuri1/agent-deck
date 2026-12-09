@@ -6,6 +6,7 @@ import { transcriptPaths } from "@/lib/transcript-paths";
 import remarkGfm from "remark-gfm";
 import { toast } from "sonner";
 import { ArrowUp, ChevronRight, Copy, Hash, History, Image as ImageIcon, ImagePlus, Link2, Loader2, OctagonX, SquareArrowOutUpRight, Wrench, X } from "lucide-react";
+import { SessionGraph } from "./session-graph";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -175,6 +176,7 @@ export function SessionDetail({
         </Button>
         <span className="truncate text-sm text-muted-foreground">{agent.label}</span>
         <div className="app-no-drag ml-auto flex items-center gap-1">
+          <SessionGraph session={s} items={items} />
           {s.live && s.status === "running" && s.terminalId && (
             <Tooltip>
               <TooltipTrigger asChild>
@@ -516,8 +518,9 @@ function Transcript({ items, session }: { items: ChatItem[]; session: ClientSess
       {blocks.map((b, i) =>
         b.type === "msg" ? (
           b.item.kind === "user" ? (
-            <div key={i} className="flex justify-end">
+            <div key={i} className="flex flex-col items-end gap-1">
               <UserBubble text={b.item.text} />
+              <SessionGraph session={session} items={items} prompt={b.item} />
             </div>
           ) : (
             <Markdown key={i} text={b.item.text} sessionKey={session.key} />

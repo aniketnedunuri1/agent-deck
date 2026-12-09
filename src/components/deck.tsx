@@ -111,7 +111,7 @@ export function Deck() {
       } else if (e.key === "n" && (e.metaKey || e.ctrlKey)) {
         e.preventDefault();
         setNewOpen(true);
-      } else if (e.key === "Escape" && !typing && !cmdOpen && !newOpen) {
+      } else if (e.key === "Escape" && !typing && !cmdOpen && !newOpen && !e.defaultPrevented) {
         setSelected(null);
       }
     };

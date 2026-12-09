@@ -4,6 +4,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 npx next build
+# Omit previous desktop bundles and repository metadata copied by file tracing.
+rm -rf .next/standalone/dist .next/standalone/.git
 
 STAGE=dist/stage
 rm -rf "$STAGE" && mkdir -p "$STAGE"

@@ -5,7 +5,7 @@ import path from "node:path";
 import { exists, jsonLines, readHead, readTail, run } from "./sh";
 import { listTerminals, matchTerminals } from "./ghostty";
 import { getLinks } from "./links";
-import { AGENTS, type AgentId, type Session, type SessionStatus } from "../types";
+import { AGENTS, type AgentId, type GraphAgent, type Session, type SessionStatus } from "../types";
 
 const HOME = os.homedir();
 const CLAUDE_DIR = path.join(HOME, ".claude");
@@ -138,9 +138,18 @@ type Summary = {
   turnState?: "running" | "idle" | "aborted";
   model?: string;
   subagent?: boolean;
+  parentThread?: string;
+  nickname?: string;
+  role?: string;
 };
 
 const summaryCache = new Map<string, { key: string; summary: Summary }>();
+
+export function codexChildTranscript(id: string) {
+  for (const [file, { summary }] of summaryCache) {
+    if (summary.parentThread && summary.sessionId === id) return file;
+  }
+}
 
 async function cached(file: string, fn: () => Promise<Summary>) {
   const st = await fs.stat(file);
@@ -247,7 +256,11 @@ async function summarizeCodex(file: string): Promise<Summary> {
   const head = jsonLines(headText);
   const tail = jsonLines(await readTail(file, 512 * 1024));
   const meta = head.find((e) => e.type === "session_meta")?.payload ?? {};
+  const spawn = meta.source?.subagent?.thread_spawn;
   const s: Summary = {
+    parentThread: spawn?.parent_thread_id ?? (meta.source?.subagent ? meta.parent_thread_id : undefined),
+    nickname: meta.agent_nickname ?? spawn?.agent_nickname,
+    role: meta.agent_role ?? spawn?.agent_role ?? spawn?.agent_path?.split("/").pop(),
     sessionId: meta.id ?? meta.session_id ?? path.basename(file).replace(/^rollout-[\dT-]+-/, "").replace(/\.jsonl$/, ""),
     cwd: meta.cwd,
     startedAt: meta.timestamp ? Date.parse(meta.timestamp) : undefined,
@@ -523,6 +536,36 @@ async function codexSessions(procs: Proc[], sinceMs: number): Promise<Session[]>
       transcript: r.file,
       live: false,
     });
+  }
+  const children = new Map<string, Summary[]>();
+  for (const { summary } of items) {
+    if (!summary.parentThread) continue;
+    const siblings = children.get(summary.parentThread) ?? [];
+    siblings.push(summary);
+    children.set(summary.parentThread, siblings);
+  }
+  for (const session of out) {
+    if (!session.sessionId) continue;
+    const nodes: GraphAgent[] = [];
+    const seen = new Set([session.sessionId]);
+    function collect(parent: string) {
+      const group = children.get(parent) ?? [];
+      group.sort((a, b) => (a.startedAt ?? 0) - (b.startedAt ?? 0));
+      for (const child of group) {
+        if (seen.has(child.sessionId)) continue;
+        seen.add(child.sessionId);
+        nodes.push({
+          id: child.sessionId, parent,
+          name: child.nickname ?? child.role ?? child.sessionId.slice(0, 8),
+          role: child.role,
+          status: child.turnState === "idle" ? "completed" : child.turnState === "aborted" ? "stopped"
+            : child.turnState === "running" && session.live ? "running" : "unknown",
+        });
+        collect(child.sessionId);
+      }
+    }
+    collect(session.sessionId);
+    session.subagents = nodes;
   }
   return out;
 }

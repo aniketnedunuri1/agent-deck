@@ -21,17 +21,48 @@ function resultText(c: any): string {
   return "";
 }
 
-function parseClaude(entries: any[]): ChatItem[] {
+// The Codex wrapper returns shell metadata in its own text block.
+function processResult(output: unknown): Partial<ChatItem> {
+  const blocks = Array.isArray(output) ? output.map(b => b?.text) : [output];
+  const records = blocks.flatMap(block => {
+    try {
+      const value = typeof block === "string" ? JSON.parse(block) : block;
+      return value && typeof value.chunk_id === "string" && typeof value.output === "string" ? [value] : [];
+    } catch { return []; }
+  });
+  if (records.length !== 1) return {};
+  const [record] = records;
+  return {
+    exitCode: typeof record.exit_code === "number" ? record.exit_code : undefined,
+    processId: typeof record.session_id === "number" ? record.session_id : undefined,
+    outputPreview: record.output.trim().slice(-400),
+  };
+}
+
+function commandInfo(name: string, input: unknown): Partial<ChatItem> {
+  if (input && typeof input === "object") {
+    if ("cmd" in input && typeof input.cmd === "string") return { command: cap(input.cmd, 6000) };
+    if ("command" in input && typeof input.command === "string") return { command: cap(input.command, 6000) };
+    if (name === "write_stdin" && "session_id" in input && typeof input.session_id === "number") return { processId: input.session_id };
+  }
+  if (name !== "exec" || typeof input !== "string") return {};
+  const commands = [...input.matchAll(/tools\.exec_command\(\s*\{\s*cmd\s*:\s*(?:"((?:\\.|[^"\\])*)"|`([^`]*)`|'([^']*)')/g)];
+  if (commands.length) return { command: cap(commands.map(m => m[2] ?? m[3] ?? m[1].replace(/\\n/g, "\n")).join("\n"), 6000) };
+  const poll = input.match(/tools\.write_stdin\(\s*\{\s*session_id\s*:\s*(\d+)/);
+  return poll ? { processId: Number(poll[1]) } : {};
+}
+
+function parseClaude(entries: any[], includeSidechain: boolean): ChatItem[] {
   const out: ChatItem[] = [];
   for (const e of entries) {
-    if (e.isSidechain) continue;
+    if (e.isSidechain && !includeSidechain) continue;
     const ts = e.timestamp ? Date.parse(e.timestamp) : undefined;
     const content = e.message?.content;
     if (e.type === "user") {
       if (typeof content === "string") {
         if (e.isMeta || content.startsWith("<local-command-caveat") || content.startsWith("<system-reminder")) continue;
         const cmd = content.match(/<command-name>([^<]+)<\/command-name>/);
-        out.push({ kind: "user", text: cmd ? cmd[1] : content, ts });
+        out.push({ kind: "user", messageId: e.uuid, text: cmd ? cmd[1] : content, ts });
       } else if (Array.isArray(content)) {
         // One bubble per message: image placeholders first, then the typed text.
         const parts: string[] = [];
@@ -39,16 +70,16 @@ function parseClaude(entries: any[]): ChatItem[] {
           if (b.type === "text" && !e.isMeta && !b.text.startsWith("<system-reminder") && !b.text.startsWith("Base directory for this skill"))
             parts.push(b.text);
           else if (b.type === "image") parts.unshift("[image]");
-          else if (b.type === "tool_result") out.push({ kind: "result", text: cap(resultText(b.content), 3000), ts });
+          else if (b.type === "tool_result") out.push({ kind: "result", callId: b.tool_use_id, toolError: b.is_error === true, text: cap(resultText(b.content), 3000), ts });
         }
         // Claude writes "[Image #1]" into the text for each attachment; the placeholder line covers it.
         const text = parts.join("\n").replace(/\[Image #\d+\]\s*/g, "").trim();
-        if (text) out.push({ kind: "user", text, ts });
+        if (text) out.push({ kind: "user", messageId: e.uuid, text, ts });
       }
     } else if (e.type === "assistant" && Array.isArray(content)) {
       for (const b of content) {
-        if (b.type === "text" && b.text.trim()) out.push({ kind: "assistant", text: b.text, ts });
-        else if (b.type === "tool_use") out.push({ kind: "tool", name: b.name, text: cap(toolInputSummary(b.name, b.input), 1500), ts });
+        if (b.type === "text" && b.text.trim()) out.push({ kind: "assistant", finalReply: e.message?.stop_reason === "end_turn", text: b.text, ts });
+        else if (b.type === "tool_use") out.push({ kind: "tool", callId: b.id, name: b.name, ...commandInfo(b.name, b.input), text: cap(toolInputSummary(b.name, b.input), 1500), ts });
       }
     }
   }
@@ -62,9 +93,12 @@ function parseCodex(entries: any[]): ChatItem[] {
     const p = e.payload;
     const ts = e.timestamp ? Date.parse(e.timestamp) : undefined;
     if (p.type === "message" && (p.role === "user" || p.role === "assistant")) {
-      const text = (p.content ?? []).map((c: any) => (c.type === "input_image" ? "[image]" : c.text ?? "")).join("\n");
+      const text = (p.content ?? [])
+        .filter((c: { text?: string }) => p.role !== "user" || !/^<\/?image(?:\s[^>]*)?>$/.test(c.text?.trim() ?? ""))
+        .map((c: { type?: string; text?: string }) => c.type === "input_image" ? "[image]" : c.text ?? "")
+        .join("\n");
       if (!text.trim() || (p.role === "user" && /^<(?:environment_context|permissions instructions|skills_instructions|user_instructions|turn_aborted|subagent_notification)(?:[ >])/.test(text.trimStart()))) continue;
-      out.push({ kind: p.role, text, ts });
+      out.push({ kind: p.role, messageId: p.id, finalReply: p.phase === "final_answer", text, ts });
     } else if (p.type === "function_call" || p.type === "custom_tool_call" || p.type === "local_shell_call") {
       let input: any = p.arguments ?? p.input ?? p.action;
       if (typeof input === "string") {
@@ -72,9 +106,9 @@ function parseCodex(entries: any[]): ChatItem[] {
           input = JSON.parse(input);
         } catch {}
       }
-      out.push({ kind: "tool", name: p.name ?? "shell", text: cap(toolInputSummary(p.name, input), 1500), ts });
+      out.push({ kind: "tool", callId: p.call_id, name: p.name ?? "shell", ...commandInfo(p.name, input), text: cap(toolInputSummary(p.name, input), 1500), ts });
     } else if (p.type === "function_call_output" || p.type === "custom_tool_call_output") {
-      out.push({ kind: "result", text: cap(resultText(p.output), 3000), ts });
+      out.push({ kind: "result", callId: p.call_id, ...processResult(p.output), text: cap(resultText(p.output), 3000), ts });
     }
   }
   return out;
@@ -83,13 +117,13 @@ function parseCodex(entries: any[]): ChatItem[] {
 // The open chat polls about once a second; only re-parse when the file actually changed.
 const cache = new Map<string, { key: string; items: ChatItem[] }>();
 
-export async function readTranscript(agent: AgentId, file: string, limit = 400) {
+export async function readTranscript(agent: AgentId, file: string, includeSidechain = false) {
   const st = await fs.stat(file);
-  const key = `${st.mtimeMs}:${st.size}`;
+  const key = `${st.mtimeMs}:${st.size}:${includeSidechain}`;
   const hit = cache.get(file);
   if (hit?.key === key) return hit.items;
   const entries = jsonLines(await readTail(file, MAX_BYTES));
-  const items = (agent === "claude" ? parseClaude(entries) : agent === "codex" ? parseCodex(entries) : []).slice(-limit);
+  const items = (agent === "claude" ? parseClaude(entries, includeSidechain) : agent === "codex" ? parseCodex(entries) : []).slice(-400);
   cache.set(file, { key, items });
   return items;
 }

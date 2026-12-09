@@ -173,3 +173,8 @@
 .prose-chat th, .prose-chat td { border: 1px solid var(--border); padding: 4px 8px; text-align: left; }
 .prose-chat th { font-weight: 500; color: var(--muted-foreground); }
 .prose-chat blockquote { border-left: 2px solid var(--border); padding-left: 0.75em; color: var(--muted-foreground); }
+
+.graph-paper {
+  background-image: radial-gradient(circle, var(--border) 1px, transparent 1px);
+  background-size: 16px 16px;
+}

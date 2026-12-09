@@ -25,7 +25,17 @@ export const agentInfo = (id: AgentId) => AGENTS.find((a) => a.id === id)!;
 
 export type SessionStatus = "running" | "waiting" | "stopped" | "completed";
 
+export type GraphAgent = {
+  id: string;
+  parent: string | null;
+  name: string;
+  role?: string;
+  detail?: string;
+  status: SessionStatus | "unknown";
+};
+
 export type Session = {
+  subagents?: GraphAgent[];
   key: string;
   agent: AgentId;
   sessionId?: string;
@@ -50,6 +60,14 @@ export type Session = {
 };
 
 export type ChatItem = {
+  messageId?: string;
+  finalReply?: boolean;
+  command?: string;
+  processId?: number;
+  exitCode?: number;
+  outputPreview?: string;
+  toolError?: boolean;
+  callId?: string;
   kind: "user" | "assistant" | "tool" | "result";
   text: string;
   name?: string;

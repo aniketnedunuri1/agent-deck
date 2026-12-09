@@ -16,9 +16,9 @@ export function run(cmd: string, args: string[], opts: { input?: string; timeout
 }
 
 /** Run AppleScript, passing values through argv so nothing needs escaping. */
-export function osascript(script: string, args: string[] = []) {
+export function osascript(script: string, args: string[] = [], timeout = 8000) {
   return new Promise<{ ok: boolean; out: string; err: string }>((resolve) => {
-    const child = execFile("/usr/bin/osascript", ["-", ...args], { timeout: 8000 }, (err, stdout, stderr) =>
+    const child = execFile("/usr/bin/osascript", ["-", ...args], { timeout }, (err, stdout, stderr) =>
       resolve({ ok: !err, out: stdout?.toString().trim() ?? "", err: stderr?.toString().trim() ?? "" }),
     );
     child.stdin?.end(script);

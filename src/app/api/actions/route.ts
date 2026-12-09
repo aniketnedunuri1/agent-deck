@@ -1,4 +1,6 @@
 import { promises as fs } from "node:fs";
+import { spawn } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import os from "node:os";
 import path from "node:path";
 import { guard } from "@/lib/server/guard";
@@ -66,6 +68,25 @@ export async function POST(req: Request) {
   const session = await findSession(String(body.key ?? ""));
   if (!session) return fail("Session not found", 404);
 
+  if (body.action === "preview-file") {
+    try {
+      const raw = String(body.target ?? "");
+      if (!raw || raw.startsWith("//")) return fail("Invalid local file link");
+      const target = raw.startsWith("file:///") ? fileURLToPath(raw) : decodeURIComponent(raw);
+      const local = target.replace(/^~(?=\/)/, os.homedir());
+      if (!path.isAbsolute(local) && !session.cwd) return fail("Session folder unavailable");
+      let file = path.resolve(session.cwd || "/", local);
+      if (!(await fs.stat(/* turbopackIgnore: true */ file).catch(() => null))) file = file.replace(/(?::\d+(?::\d+)?|#L\d+(?:-L\d+)?)$/, "");
+      if (!(await fs.stat(/* turbopackIgnore: true */ file).catch(() => null))?.isFile()) return fail("File not found", 404);
+      const child = spawn("/usr/bin/qlmanage", ["-p", file], { stdio: "ignore" });
+      await new Promise<void>((resolve, reject) => child.once("error", reject).once("spawn", resolve));
+      child.unref();
+      return Response.json({ ok: true });
+    } catch {
+      return fail("Couldn’t preview this file");
+    }
+  }
+
   if (body.action === "resume") {
     const agent = AGENTS.find((a) => a.id === session.agent)!;
     if (!agent.resume || !session.sessionId) return fail("This agent can't resume sessions");
@@ -88,10 +109,11 @@ export async function POST(req: Request) {
   let r;
   if (body.action === "focus") r = await focusTerminal(session.terminalId);
   else if (body.action === "send") {
-    const text = String(body.text ?? "").trim();
+    if (body.terminalId && body.terminalId !== session.terminalId) return fail("The linked Ghostty tab changed. Check the tab before sending again.", 409);
+    const text = String(body.text ?? "");
     const images: string[] = Array.isArray(body.images) ? body.images.map(String) : [];
     for (const p of images) if (!(await isUpload(p))) return fail("Unknown image attachment");
-    if (!text && !images.length) return fail("Message is empty");
+    if (!text.trim() && !images.length) return fail("Message is empty");
     r = await sendText(session.terminalId, text, images);
   } else if (body.action === "interrupt") r = await sendKey(session.terminalId, "escape");
   else return fail("Unknown action");

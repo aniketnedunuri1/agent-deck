@@ -1,4 +1,7 @@
 import "server-only";
+import { promises as fs } from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { osascript } from "./sh";
 import { agentInfo, type Session } from "../types";
 type Store = { launches: Record<string, { terminalId: string }>; pids: Record<string, string> };
@@ -130,24 +133,36 @@ export async function focusTerminal(id: string) {
  * attachment), then the text, then press Enter.
  */
 export async function sendText(id: string, text: string, images: string[] = [], submit = true) {
-  return osascript(
-    `on run argv
-      set n to (count of argv)
-      tell application "Ghostty"
-        set t to (first terminal whose id is (item 1 of argv))
-        repeat with i from 4 to n
-          input text (item i of argv) to t
-          delay 0.35
-        end repeat
-        if (item 2 of argv) is not "" then input text (item 2 of argv) to t
-        if (item 3 of argv) is "1" then
-          delay 0.15
-          send key "enter" to t
-        end if
-      end tell
-    end run`,
-    [id, images.length && text ? " " + text : text, submit ? "1" : "0", ...images],
-  );
+  // Keep large and multiline pastes intact without putting the prompt in process argv.
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "agent-deck-paste-"));
+  try {
+    const file = path.join(dir, "prompt");
+    await fs.writeFile(file, images.length && text ? " " + text : text, { mode: 0o600 });
+    return await osascript(
+      `on run argv
+        set promptText to ""
+        if (item 2 of argv) is not "" then set promptText to read (POSIX file (item 2 of argv)) as «class utf8»
+        set n to count of argv
+        tell application "Ghostty"
+          set t to (first terminal whose id is (item 1 of argv))
+          repeat with i from 4 to n
+            input text (item i of argv) to t
+            delay 0.35
+          end repeat
+          if promptText is not "" then input text promptText to t
+          if (item 3 of argv) is "1" then
+            delay 0.5
+            send key "enter" to t
+            send key "enter" action release to t
+          end if
+        end tell
+      end run`,
+      [id, text ? file : "", submit ? "1" : "0", ...images],
+      8000 + images.length * 350,
+    );
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
 }
 
 export async function sendKey(id: string, key: string, modifiers = "") {

@@ -63,7 +63,7 @@ function parseCodex(entries: any[]): ChatItem[] {
     const ts = e.timestamp ? Date.parse(e.timestamp) : undefined;
     if (p.type === "message" && (p.role === "user" || p.role === "assistant")) {
       const text = (p.content ?? []).map((c: any) => (c.type === "input_image" ? "[image]" : c.text ?? "")).join("\n");
-      if (!text.trim() || (p.role === "user" && text.trimStart().startsWith("<"))) continue;
+      if (!text.trim() || (p.role === "user" && /^<(?:environment_context|permissions instructions|skills_instructions|user_instructions|turn_aborted|subagent_notification)(?:[ >])/.test(text.trimStart()))) continue;
       out.push({ kind: p.role, text, ts });
     } else if (p.type === "function_call" || p.type === "custom_tool_call" || p.type === "local_shell_call") {
       let input: any = p.arguments ?? p.input ?? p.action;

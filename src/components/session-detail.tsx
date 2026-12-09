@@ -1,7 +1,8 @@
 "use client";
 
 import * as React from "react";
-import ReactMarkdown from "react-markdown";
+import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
+import { transcriptPaths } from "@/lib/transcript-paths";
 import remarkGfm from "remark-gfm";
 import { toast } from "sonner";
 import { ArrowUp, ChevronRight, Copy, Hash, History, Image as ImageIcon, ImagePlus, Link2, Loader2, OctagonX, SquareArrowOutUpRight, Wrench, X } from "lucide-react";
@@ -18,6 +19,8 @@ import { cn } from "@/lib/utils";
 type Attachment = { id: string; url: string; name: string; path?: string };
 type Pending = { id: string; text: string; images: string[]; at: number };
 
+const drafts = new Map<string, string>();
+
 export function SessionDetail({
   session: s,
   home,
@@ -32,8 +35,9 @@ export function SessionDetail({
   onChanged: () => void;
 }) {
   const [items, setItems] = React.useState<ChatItem[] | null>(null);
-  const [draft, setDraft] = React.useState("");
+  const [draft, setDraft] = React.useState(() => drafts.get(s.key) ?? "");
   const [sending, setSending] = React.useState(false);
+  const sendLock = React.useRef(false);
   const [attachments, setAttachments] = React.useState<Attachment[]>([]);
   const [pending, setPending] = React.useState<Pending[]>([]);
   const [dragging, setDragging] = React.useState(false);
@@ -48,7 +52,13 @@ export function SessionDetail({
     if (!s.hasTranscript) return;
     const r = await fetch(`/api/transcript?key=${encodeURIComponent(s.key)}`);
     const j = await r.json().catch(() => ({ items: [] }));
-    setItems(j.items ?? []);
+    if (!r.ok || !Array.isArray(j.items)) return;
+    const turns: ChatItem[] = j.items;
+    setItems(turns);
+    setPending((previous) => previous.filter((p) => !turns.some((it) =>
+      it.kind === "user" && (it.ts ?? 0) >= p.at &&
+      it.text.trim() === [...p.images.map(() => "[image]"), p.text.trim()].filter(Boolean).join("\n")
+    )));
   }, [s.key, s.hasTranscript]);
 
   // Reload whenever the session's activity timestamp moves.
@@ -110,31 +120,24 @@ export function SessionDetail({
   const canSend = canMessage && !sending && !uploading && (!!draft.trim() || attachments.length > 0);
 
   const send = async () => {
-    if (!canSend) return;
-    const text = draft.trim();
+    if (!canSend || sendLock.current) return;
+    sendLock.current = true;
+    const text = draft;
     const atts = attachments;
     // Show the message right away; it's swapped for the real one once the agent logs it.
     const p: Pending = { id: crypto.randomUUID(), text, images: atts.map((a) => a.url), at: Date.now() };
-    setPending((x) => [...x, p]);
-    setDraft("");
-    setAttachments([]);
     setSending(true);
     pinned.current = true;
-    const ok = await run({ action: "send", text, images: atts.map((a) => a.path) });
-    if (!ok) {
-      setPending((x) => x.filter((y) => y.id !== p.id));
-      setDraft(text);
-      setAttachments(atts);
+    const ok = await run({ action: "send", terminalId: s.terminalId, text, images: atts.map((a) => a.path) });
+    if (ok) {
+      if (drafts.get(s.key) === text) drafts.delete(s.key);
+      setDraft((current) => current === text ? "" : current);
+      setAttachments((current) => current.filter((a) => !atts.includes(a)));
+      setPending((current) => [...current, p]);
     }
+    sendLock.current = false;
     setSending(false);
   };
-
-  // A pending message disappears once the transcript has a matching user turn (or after a minute).
-  const shownPending = pending.filter((p) => {
-    if (now && now - p.at > 60_000) return false;
-    const needle = p.text.slice(0, 40);
-    return !items?.some((it) => it.kind === "user" && (it.ts ?? 0) >= p.at - 3000 && (!needle || it.text.includes(needle)));
-  });
 
   return (
     <section
@@ -281,15 +284,15 @@ export function SessionDetail({
               <Skeleton className="h-20 w-full" />
               <Skeleton className="h-6 w-1/2" />
             </div>
-          ) : items.length === 0 && !shownPending.length ? (
+          ) : items.length === 0 && !pending.length ? (
             <p className="py-10 text-center text-sm text-muted-foreground">No transcript to show yet.</p>
           ) : (
-            <Transcript items={items} />
+            <Transcript session={s} items={items} />
           )}
-          {shownPending.length > 0 && (
+          {pending.length > 0 && (
             <div className="mt-4 space-y-4">
-              {shownPending.map((p) => (
-                <PendingBubble key={p.id} p={p} sending={sending} />
+              {pending.map((p) => (
+                <PendingBubble key={p.id} p={p} hasTranscript={s.hasTranscript} />
               ))}
             </div>
           )}
@@ -321,11 +324,16 @@ export function SessionDetail({
             )}
             <Textarea
               value={draft}
-              onChange={(e) => setDraft(e.target.value)}
+              onChange={(e) => {
+                const value = e.target.value;
+                if (value) drafts.set(s.key, value);
+                else drafts.delete(s.key);
+                setDraft(value);
+              }}
               onPaste={(e) => {
                 const files = [...e.clipboardData.files].filter((f) => f.type.startsWith("image/"));
                 if (files.length) {
-                  e.preventDefault();
+                  if (!e.clipboardData.getData("text/plain")) e.preventDefault();
                   addFiles(files);
                 }
               }}
@@ -336,6 +344,7 @@ export function SessionDetail({
                 }
               }}
               disabled={!canMessage}
+              readOnly={sending}
               placeholder={canMessage ? `Message ${agent.label}…` : "Link this session's Ghostty tab above to message it"}
               className="max-h-40 min-h-[44px] resize-none border-0 bg-transparent shadow-none focus-visible:ring-0 dark:bg-transparent"
             />
@@ -459,7 +468,7 @@ function LinkTerminal({ session: s, onLinked }: { session: ClientSession; onLink
   );
 }
 
-function PendingBubble({ p, sending }: { p: Pending; sending: boolean }) {
+function PendingBubble({ p, hasTranscript }: { p: Pending; hasTranscript: boolean }) {
   return (
     <div className="flex flex-col items-end gap-1">
       <div className="max-w-[85%] space-y-2 rounded-lg bg-muted px-3 py-2 text-sm opacity-80">
@@ -473,7 +482,7 @@ function PendingBubble({ p, sending }: { p: Pending; sending: boolean }) {
         )}
         {p.text && <p className="whitespace-pre-wrap break-words">{p.text}</p>}
       </div>
-      <span className="text-[11px] text-muted-foreground">{sending ? "Sending…" : "Sent"}</span>
+      <span className="text-[11px] text-muted-foreground">{hasTranscript ? "Sent to Ghostty · awaiting transcript" : "Sent to Ghostty"}</span>
     </div>
   );
 }
@@ -488,7 +497,7 @@ function Prop({ label, children }: { label: string; children: React.ReactNode })
 }
 
 /** Group each tool call with its result so the chat reads as conversation, not a log. */
-function Transcript({ items }: { items: ChatItem[] }) {
+function Transcript({ items, session }: { items: ChatItem[]; session: ClientSession }) {
   const blocks: ({ type: "msg"; item: ChatItem } | { type: "tools"; calls: { call: ChatItem; result?: ChatItem }[] })[] = [];
   for (const it of items) {
     const last = blocks[blocks.length - 1];
@@ -511,7 +520,7 @@ function Transcript({ items }: { items: ChatItem[] }) {
               <UserBubble text={b.item.text} />
             </div>
           ) : (
-            <Markdown key={i} text={b.item.text} />
+            <Markdown key={i} text={b.item.text} sessionKey={session.key} />
           )
         ) : (
           <ToolGroup key={i} calls={b.calls} />
@@ -562,23 +571,26 @@ function ToolGroup({ calls }: { calls: { call: ChatItem; result?: ChatItem }[] }
   );
 }
 
-function Markdown({ text }: { text: string }) {
+function Markdown({ text, sessionKey }: { text: string; sessionKey: string }) {
+  const preview = (target: string, children: React.ReactNode) => (
+    <button type="button" title={target} className="cursor-pointer text-left text-primary underline underline-offset-2"
+      onClick={() => act({ action: "preview-file", key: sessionKey, target }).catch((e) => toast.error(e.message))}>
+      {children}
+    </button>
+  );
   return (
     <div className="prose-chat text-sm leading-relaxed">
       <ReactMarkdown
-        remarkPlugins={[remarkGfm]}
+        remarkPlugins={[remarkGfm, transcriptPaths]}
+        urlTransform={(url, key) => key === "href" && /^file:\/\/\//i.test(url) ? url : defaultUrlTransform(url)}
         components={{
-          // Agents often link local files; those can't open here, so show them as plain text.
           a: ({ href, children }) =>
-            href && /^https?:/.test(href) ? (
+            href && /^https?:\/\//i.test(href) ? (
               <a href={href} target="_blank" rel="noreferrer" className="text-primary underline-offset-2 hover:underline">
                 {children}
               </a>
-            ) : (
-              <span title={href} className="underline decoration-dotted underline-offset-2">
-                {children}
-              </span>
-            ),
+            ) : href && !href.startsWith("#") && (!/^[a-z][\w+.-]*:/i.test(href) || /^file:\/\/\//i.test(href))
+              ? preview(href, children) : <span>{children}</span>,
         }}
       >
         {text}

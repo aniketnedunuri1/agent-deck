@@ -18,7 +18,7 @@ import { agentInfo, type ChatItem } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 type Attachment = { id: string; url: string; name: string; path?: string };
-type Pending = { id: string; text: string; images: string[]; at: number };
+type Pending = { id: string; text: string; images: string[]; at: number; sending: boolean };
 
 const drafts = new Map<string, string>();
 
@@ -126,15 +126,18 @@ export function SessionDetail({
     const text = draft;
     const atts = attachments;
     // Show the message right away; it's swapped for the real one once the agent logs it.
-    const p: Pending = { id: crypto.randomUUID(), text, images: atts.map((a) => a.url), at: Date.now() };
+    const p: Pending = { id: crypto.randomUUID(), text, images: atts.map((a) => a.url), at: Date.now(), sending: true };
     setSending(true);
     pinned.current = true;
+    setPending((current) => [...current, p]);
     const ok = await run({ action: "send", terminalId: s.terminalId, text, images: atts.map((a) => a.path) });
     if (ok) {
+      setPending((current) => current.map((message) => message.id === p.id ? { ...message, sending: false } : message));
       if (drafts.get(s.key) === text) drafts.delete(s.key);
       setDraft((current) => current === text ? "" : current);
       setAttachments((current) => current.filter((a) => !atts.includes(a)));
-      setPending((current) => [...current, p]);
+    } else {
+      setPending((current) => current.filter((message) => message.id !== p.id));
     }
     sendLock.current = false;
     setSending(false);
@@ -289,9 +292,9 @@ export function SessionDetail({
           ) : items.length === 0 && !pending.length ? (
             <p className="py-10 text-center text-sm text-muted-foreground">No transcript to show yet.</p>
           ) : (
-            <Transcript session={s} items={items} />
+            <Transcript session={s} items={items} pending={pending} />
           )}
-          {pending.length > 0 && (
+          {(!s.hasTranscript || items === null) && pending.length > 0 && (
             <div className="mt-4 space-y-4">
               {pending.map((p) => (
                 <PendingBubble key={p.id} p={p} hasTranscript={s.hasTranscript} />
@@ -484,7 +487,7 @@ function PendingBubble({ p, hasTranscript }: { p: Pending; hasTranscript: boolea
         )}
         {p.text && <p className="whitespace-pre-wrap break-words">{p.text}</p>}
       </div>
-      <span className="text-[11px] text-muted-foreground">{hasTranscript ? "Sent to Ghostty · awaiting transcript" : "Sent to Ghostty"}</span>
+      <span className="text-[11px] text-muted-foreground">{p.sending ? "Sending…" : hasTranscript ? "Sent to Ghostty · awaiting transcript" : "Sent to Ghostty"}</span>
     </div>
   );
 }
@@ -499,9 +502,13 @@ function Prop({ label, children }: { label: string; children: React.ReactNode })
 }
 
 /** Group each tool call with its result so the chat reads as conversation, not a log. */
-function Transcript({ items, session }: { items: ChatItem[]; session: ClientSession }) {
-  const blocks: ({ type: "msg"; item: ChatItem } | { type: "tools"; calls: { call: ChatItem; result?: ChatItem }[] })[] = [];
+function Transcript({ items, session, pending }: { items: ChatItem[]; session: ClientSession; pending: Pending[] }) {
+  const blocks: ({ type: "pending"; message: Pending } | { type: "msg"; item: ChatItem } | { type: "tools"; calls: { call: ChatItem; result?: ChatItem }[] })[] = [];
+  let nextPending = 0;
   for (const it of items) {
+    while (nextPending < pending.length && it.ts != null && pending[nextPending].at <= it.ts) {
+      blocks.push({ type: "pending", message: pending[nextPending++] });
+    }
     const last = blocks[blocks.length - 1];
     if (it.kind === "tool") {
       if (last?.type === "tools") last.calls.push({ call: it });
@@ -513,10 +520,11 @@ function Transcript({ items, session }: { items: ChatItem[]; session: ClientSess
       }
     } else blocks.push({ type: "msg", item: it });
   }
+  for (const message of pending.slice(nextPending)) blocks.push({ type: "pending", message });
   return (
     <div className="space-y-4">
       {blocks.map((b, i) =>
-        b.type === "msg" ? (
+        b.type === "pending" ? <PendingBubble key={b.message.id} p={b.message} hasTranscript={session.hasTranscript} /> : b.type === "msg" ? (
           b.item.kind === "user" ? (
             <div key={i} className="flex flex-col items-end gap-1">
               <UserBubble text={b.item.text} />

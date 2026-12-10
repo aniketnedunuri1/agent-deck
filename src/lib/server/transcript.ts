@@ -52,6 +52,13 @@ function commandInfo(name: string, input: unknown): Partial<ChatItem> {
   return poll ? { processId: Number(poll[1]) } : {};
 }
 
+// Both CLIs can repeat attachment labels inside the typed part of a user turn.
+function imagePrompt(parts: string[], images: number) {
+  if (!images) return parts.join("\n");
+  const body = parts.filter((part) => !/^\[Image: source: [^\n]+\]$/.test(part.trim())).join("\n");
+  return [...Array<string>(images).fill("[image]"), body.replace(/\[Image #\d+\]/g, "").trim()].filter(Boolean).join("\n");
+}
+
 function parseClaude(entries: any[], includeSidechain: boolean): ChatItem[] {
   const out: ChatItem[] = [];
   for (const e of entries) {
@@ -66,14 +73,14 @@ function parseClaude(entries: any[], includeSidechain: boolean): ChatItem[] {
       } else if (Array.isArray(content)) {
         // One bubble per message: image placeholders first, then the typed text.
         const parts: string[] = [];
+        let images = 0;
         for (const b of content) {
           if (b.type === "text" && !e.isMeta && !b.text.startsWith("<system-reminder") && !b.text.startsWith("Base directory for this skill"))
             parts.push(b.text);
-          else if (b.type === "image") parts.unshift("[image]");
+          else if (b.type === "image") images++;
           else if (b.type === "tool_result") out.push({ kind: "result", callId: b.tool_use_id, toolError: b.is_error === true, text: cap(resultText(b.content), 3000), ts });
         }
-        // Claude writes "[Image #1]" into the text for each attachment; the placeholder line covers it.
-        const text = parts.join("\n").replace(/\[Image #\d+\]\s*/g, "").trim();
+        const text = imagePrompt(parts, images).trim();
         if (text) out.push({ kind: "user", messageId: e.uuid, text, ts });
       }
     } else if (e.type === "assistant" && Array.isArray(content)) {
@@ -93,10 +100,14 @@ function parseCodex(entries: any[]): ChatItem[] {
     const p = e.payload;
     const ts = e.timestamp ? Date.parse(e.timestamp) : undefined;
     if (p.type === "message" && (p.role === "user" || p.role === "assistant")) {
-      const text = (p.content ?? [])
-        .filter((c: { text?: string }) => p.role !== "user" || !/^<\/?image(?:\s[^>]*)?>$/.test(c.text?.trim() ?? ""))
-        .map((c: { type?: string; text?: string }) => c.type === "input_image" ? "[image]" : c.text ?? "")
-        .join("\n");
+      const parts: string[] = [];
+      let images = 0;
+      for (const block of p.content ?? []) {
+        if (p.role === "user" && block.type === "input_image") images++;
+        else if (typeof block.text === "string" && !(p.role === "user" && /^<\/?image(?:\s[^>]*)?>$/.test(block.text.trim())))
+          parts.push(block.text);
+      }
+      const text = imagePrompt(parts, images);
       if (!text.trim() || (p.role === "user" && /^<(?:environment_context|permissions instructions|skills_instructions|user_instructions|turn_aborted|subagent_notification)(?:[ >])/.test(text.trimStart()))) continue;
       out.push({ kind: p.role, messageId: p.id, finalReply: p.phase === "final_answer", text, ts });
     } else if (p.type === "function_call" || p.type === "custom_tool_call" || p.type === "local_shell_call") {

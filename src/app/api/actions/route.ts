@@ -3,6 +3,7 @@ import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import os from "node:os";
 import path from "node:path";
+import { deleteChat } from "@/lib/server/delete-chat";
 import { guard } from "@/lib/server/guard";
 import { osascript } from "@/lib/server/sh";
 import { isUpload } from "@/lib/server/uploads";
@@ -63,6 +64,15 @@ export async function POST(req: Request) {
       [start],
     );
     return r.ok ? Response.json({ ok: true, path: r.out || null }) : fail(r.err || "Couldn't open the folder picker", 500);
+  }
+
+  if (body.action === "delete") {
+    try {
+      await deleteChat(body);
+      return Response.json({ ok: true });
+    } catch (error) {
+      return fail(error instanceof Error ? error.message : "Couldn’t delete the chat", 409);
+    }
   }
 
   const session = await findSession(String(body.key ?? ""));

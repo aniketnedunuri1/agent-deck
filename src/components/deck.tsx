@@ -19,6 +19,7 @@ import {
   Search,
   Sun,
   TerminalSquare,
+  Trash2,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -28,7 +29,7 @@ import { Tag } from "@/components/tag";
 import { CommandMenu } from "@/components/command-menu";
 import { NewSessionDialog } from "@/components/new-session-dialog";
 import { SessionDetail } from "@/components/session-detail";
-import { ago, shortPath, STATUS, type ClientSession } from "@/lib/client";
+import { act, ago, shortPath, STATUS, type ClientSession } from "@/lib/client";
 import { AGENTS, agentInfo, type AgentId, type SessionStatus } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -118,6 +119,36 @@ export function Deck() {
     document.addEventListener("keydown", down);
     return () => document.removeEventListener("keydown", down);
   }, [cmdOpen, newOpen]);
+
+  const [deleting, setDeleting] = React.useState(false);
+
+  async function deleteChat(session: ClientSession) {
+    if (deleting) return;
+    if (session.live && !session.terminalId) {
+      toast.error("Link this chat to its Ghostty terminal in the session details first.");
+      return;
+    }
+    const effects = [
+      session.live && `Close Ghostty terminal “${session.terminalName || session.terminalId}” and end its session.`,
+      session.hasTranscript && "Permanently delete the local chat transcript.",
+    ].filter(Boolean).join("\n");
+    if (!window.confirm(`Delete “${session.title}”?\n\n${effects}`)) return;
+    setDeleting(true);
+    try {
+      await act({
+        action: "delete", key: session.key, pid: session.pid, terminalId: session.terminalId,
+        startedAt: session.startedAt, hasTranscript: session.hasTranscript,
+      });
+      setSessions((list) => list?.filter((s) => s.key !== session.key) ?? null);
+      setSelected((current) => current === session.key ? null : current);
+      toast.success("Chat deleted");
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Couldn’t delete the chat");
+    } finally {
+      await load();
+      setDeleting(false);
+    }
+  }
 
   const all = sessions ?? [];
   const visible = all.filter(
@@ -296,6 +327,8 @@ export function Deck() {
                   sessions={visible}
                   selected={selected}
                   onSelect={setSelected}
+                  onDeleteChat={deleteChat}
+                  deleting={deleting}
                   now={now}
                   home={meta.home}
                   compact={!!current}
@@ -427,6 +460,8 @@ function SessionList({
   sessions,
   selected,
   onSelect,
+  onDeleteChat,
+  deleting,
   now,
   home,
   compact,
@@ -434,6 +469,8 @@ function SessionList({
   sessions: ClientSession[];
   selected: string | null;
   onSelect: (k: string) => void;
+  deleting: boolean;
+  onDeleteChat: (session: ClientSession) => void;
   now: number;
   home: string;
   compact: boolean;
@@ -445,49 +482,65 @@ function SessionList({
         <span className="flex-1">Session</span>
         {!compact && <span className="hidden w-48 shrink-0 xl:block">Folder</span>}
         <span className="w-10 shrink-0 text-right">Active</span>
+        <span className="w-7"><span className="sr-only">Actions</span></span>
       </div>
       {sessions.map((s) => (
-        <button
+        <div
           key={s.key}
-          onClick={() => onSelect(s.key)}
           className={cn(
-            "group flex w-full items-center gap-3 rounded-md px-3 py-2 text-left transition-colors duration-150 hover:bg-accent/60",
+            "flex items-center rounded-md pr-3 hover:bg-accent/60",
             selected === s.key && "bg-accent",
           )}
         >
-          <span className="w-24 shrink-0">
-            <StatusPill status={s.status} />
-          </span>
-          <span className="min-w-0 flex-1">
-            <span className="flex items-center gap-2">
-              <AgentMark agent={s.agent} />
-              <span className="truncate text-sm font-medium">{s.title}</span>
-              {s.live && !s.terminalId && (
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <span className="shrink-0 font-mono text-[11px] text-muted-foreground">{s.tty}</span>
-                  </TooltipTrigger>
-                  <TooltipContent>Not matched to a Ghostty tab</TooltipContent>
-                </Tooltip>
+          <button
+            onClick={() => onSelect(s.key)}
+            className="flex min-w-0 flex-1 items-center gap-3 rounded-md px-3 py-2 text-left"
+          >
+            <span className="w-24 shrink-0">
+              <StatusPill status={s.status} />
+            </span>
+            <span className="min-w-0 flex-1">
+              <span className="flex items-center gap-2">
+                <AgentMark agent={s.agent} />
+                <span className="truncate text-sm font-medium">{s.title}</span>
+                {s.live && !s.terminalId && (
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <span className="shrink-0 font-mono text-[11px] text-muted-foreground">{s.tty}</span>
+                    </TooltipTrigger>
+                    <TooltipContent>Not matched to a Ghostty tab</TooltipContent>
+                  </Tooltip>
+                )}
+              </span>
+              {s.lastMessage && (
+                <span className="mt-0.5 block truncate text-xs text-muted-foreground">
+                  {s.lastRole === "user" ? "You: " : ""}
+                  {s.lastMessage}
+                </span>
               )}
             </span>
-            {s.lastMessage && (
-              <span className="mt-0.5 block truncate text-xs text-muted-foreground">
-                {s.lastRole === "user" ? "You: " : ""}
-                {s.lastMessage}
+            {!compact && (
+              <span className="hidden w-48 shrink-0 items-center gap-1.5 truncate font-mono text-xs text-muted-foreground xl:flex">
+                <Folder className="size-3.5 shrink-0" />
+                <span className="truncate">{shortPath(s.cwd, home)}</span>
               </span>
             )}
-          </span>
-          {!compact && (
-            <span className="hidden w-48 shrink-0 items-center gap-1.5 truncate font-mono text-xs text-muted-foreground xl:flex">
-              <Folder className="size-3.5 shrink-0" />
-              <span className="truncate">{shortPath(s.cwd, home)}</span>
+            <span className="w-10 shrink-0 text-right font-mono text-xs tabular-nums text-muted-foreground">
+              {ago(s.updatedAt, now)}
             </span>
-          )}
-          <span className="w-10 shrink-0 text-right font-mono text-xs tabular-nums text-muted-foreground">
-            {ago(s.updatedAt, now)}
-          </span>
-        </button>
+          </button>
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            className="size-7 shrink-0 text-muted-foreground"
+            aria-label={`Delete chat: ${s.title}`}
+            title="Delete chat"
+            disabled={deleting}
+            onClick={() => onDeleteChat(s)}
+          >
+            <Trash2 className="size-4" />
+          </Button>
+        </div>
       ))}
     </div>
   );

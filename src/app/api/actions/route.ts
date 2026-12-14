@@ -28,7 +28,7 @@ async function startInGhostty(cwd: string, command: string, where: unknown) {
   const launchId = randomUUID();
   const r = await launch(cwd, command, where === "window" ? "window" : "tab", launchId);
   if (!r.ok) return fail(r.err || "Ghostty didn't respond", 500);
-  await rememberLaunch(launchId, r.out);
+  if (r.out) await rememberLaunch(launchId, r.out);
   invalidateTerminals();
   return Response.json({ ok: true, launchId });
 }
@@ -73,6 +73,33 @@ export async function POST(req: Request) {
     } catch (error) {
       return fail(error instanceof Error ? error.message : "Couldn’t delete the chat", 409);
     }
+  }
+
+  if (body.action === "close") {
+    invalidateTerminals();
+    const { sessions } = await getScan(2, 0);
+    const selected = sessions.find((s) => s.key === body.key);
+    if (!selected?.live || selected.status !== "waiting" || !selected.pid ||
+        selected.terminalId !== body.terminalId || selected.pid !== body.pid) {
+      return fail("The session changed. Select the waiting session again.", 409);
+    }
+    // Ghostty can retain a closed terminal for Undo while its agent keeps running.
+    try {
+      process.kill(selected.pid, "SIGTERM");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ESRCH") return fail("Couldn't end this agent", 500);
+    }
+    invalidateScan();
+    if (!selected.terminalId) return Response.json({ ok: true });
+    const result = await osascript(
+      `on run argv
+        tell application "Ghostty" to close (first terminal whose id is (item 1 of argv))
+      end run`,
+      [selected.terminalId],
+    );
+    invalidateTerminals();
+    invalidateScan();
+    return result.ok ? Response.json({ ok: true }) : fail(result.err || "Couldn't close the terminal", 500);
   }
 
   const session = await findSession(String(body.key ?? ""));

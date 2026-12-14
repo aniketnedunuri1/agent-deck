@@ -196,12 +196,29 @@ export async function launch(cwd: string, command: string, where: "window" | "ta
         set environment variables of cfg to {"AGENT_DECK_LAUNCH=" & (item 4 of argv)}
         set initial input of cfg to ((item 2 of argv) & linefeed)
         if (item 3 of argv) is "tab" and (count of windows) > 0 then
-          set t to new tab in front window with configuration cfg
+          set targetWindow to front window
+          set previousIds to id of every terminal
+          try
+            set t to new tab in targetWindow with configuration cfg
+          on error number -1708
+            -- Ghostty 1.3.1 can create the tab but fail to return its reference.
+            -- Recover it without running the agent command a second time.
+            repeat 10 times
+              set createdIds to {}
+              set currentIds to id of every terminal
+              repeat with candidateId in currentIds
+                if (contents of candidateId) is not in previousIds then set end of createdIds to contents of candidateId
+              end repeat
+              if (count of createdIds) is 1 then return item 1 of createdIds
+              if (count of createdIds) > 1 then return ""
+              delay 0.05
+            end repeat
+            error "Ghostty could not open a tab." number -1708
+          end try
           return id of focused terminal of t
-        else
-          set w to new window with configuration cfg
-          return id of focused terminal of selected tab of w
         end if
+        set w to new window with configuration cfg
+        return id of focused terminal of selected tab of w
       end tell
     end run`,
     [cwd, command, where, launchId],

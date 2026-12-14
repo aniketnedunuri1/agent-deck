@@ -7,6 +7,7 @@ import remarkGfm from "remark-gfm";
 import { toast } from "sonner";
 import { ArrowUp, ChevronRight, Copy, Hash, History, Image as ImageIcon, ImagePlus, Link2, Loader2, OctagonX, SquareArrowOutUpRight, Wrench, X } from "lucide-react";
 import { SessionGraph } from "./session-graph";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -37,6 +38,8 @@ export function SessionDetail({
 }) {
   const [items, setItems] = React.useState<ChatItem[] | null>(null);
   const [draft, setDraft] = React.useState(() => drafts.get(s.key) ?? "");
+  const [closeTarget, setCloseTarget] = React.useState<ClientSession | null>(null);
+  const [closing, setClosing] = React.useState(false);
   const [sending, setSending] = React.useState(false);
   const sendLock = React.useRef(false);
   const [attachments, setAttachments] = React.useState<Attachment[]>([]);
@@ -167,6 +170,29 @@ export function SessionDetail({
         if (canMessage) addFiles([...e.dataTransfer.files]);
       }}
     >
+      <Dialog open={!!closeTarget} onOpenChange={(open) => { if (!open && !closing) setCloseTarget(null); }}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Close this session?</DialogTitle>
+            <DialogDescription className="break-words">
+              {closeTarget?.terminalId
+                ? `This ends the agent and closes its Ghostty terminal “${closeTarget.terminalName || closeTarget.title}”.`
+                : `This ends the agent in “${closeTarget?.title}”.`} Saved chat history stays available.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" disabled={closing} onClick={() => setCloseTarget(null)}>Cancel</Button>
+            <Button variant="destructive" disabled={closing} onClick={async () => {
+              if (!closeTarget) return;
+              setClosing(true);
+              const ok = await run({ action: "close", key: closeTarget.key, terminalId: closeTarget.terminalId, pid: closeTarget.pid }, "Session closed");
+              setClosing(false);
+              setCloseTarget(null);
+              if (ok) onClose();
+            }}>Close session</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
       {dragging && (
         <div className="pointer-events-none absolute inset-2 z-20 flex flex-col items-center justify-center gap-2 rounded-lg border-2 border-dashed border-primary/60 bg-background/90">
           <ImagePlus className="size-6 text-primary" strokeWidth={1.75} />
@@ -180,6 +206,9 @@ export function SessionDetail({
         <span className="truncate text-sm text-muted-foreground">{agent.label}</span>
         <div className="app-no-drag ml-auto flex items-center gap-1">
           <SessionGraph session={s} items={items} />
+          {s.live && s.status === "waiting" && s.pid && (
+            <Button variant="ghost" size="sm" onClick={() => setCloseTarget(s)}>Close session</Button>
+          )}
           {s.live && s.status === "running" && s.terminalId && (
             <Tooltip>
               <TooltipTrigger asChild>

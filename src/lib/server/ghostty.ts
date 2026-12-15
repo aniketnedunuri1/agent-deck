@@ -224,3 +224,69 @@ export async function launch(cwd: string, command: string, where: "window" | "ta
     [cwd, command, where, launchId],
   );
 }
+
+const alive = (pid: number) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ESRCH") return false;
+    throw error;
+  }
+};
+
+async function waitForExit(pid: number, ms: number) {
+  for (const end = Date.now() + ms; Date.now() < end; await new Promise((r) => setTimeout(r, 100)))
+    if (!alive(pid)) return true;
+  return !alive(pid);
+}
+
+/** Signal the agent's whole process group (it leads its own job), so MCP servers and tool
+ *  subprocesses it started don't linger in the tab. */
+function signalAgent(pid: number, sig: NodeJS.Signals) {
+  try {
+    process.kill(-pid, sig);
+    return;
+  } catch {}
+  try {
+    process.kill(pid, sig);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+  }
+}
+
+/**
+ * End the agent, then let its shell exit so the tab closes itself. Closing a tab over
+ * AppleScript makes Ghostty ask "Close Tab?" unless shell integration reports an idle prompt,
+ * but a shell that exits on its own closes its tab without asking. The caller already
+ * confirmed in Agent Deck.
+ */
+export async function endAgentAndClose(pid: number | undefined, terminalId: string | undefined) {
+  if (pid && alive(pid)) {
+    signalAgent(pid, "SIGTERM");
+    if (!(await waitForExit(pid, 3000))) {
+      signalAgent(pid, "SIGKILL");
+      if (!(await waitForExit(pid, 2000))) throw new Error("The agent didn’t exit. Try again.");
+    }
+    // Let the shell get back to its prompt before typing into it.
+    await new Promise((r) => setTimeout(r, 400));
+  }
+  if (!terminalId) return { ok: true, out: "", err: "" };
+  await sendKey(terminalId, "c", "control"); // clear anything half-typed at the prompt
+  await sendText(terminalId, "exit");
+  for (let i = 0; i < 15; i++) {
+    await new Promise((r) => setTimeout(r, 100));
+    invalidateTerminals();
+    const { list } = await listTerminals();
+    if (!list.some((t) => t.id === terminalId)) return { ok: true, out: "", err: "" };
+  }
+  // The shell didn't exit (e.g. it has background jobs): fall back to closing the tab.
+  const result = await osascript(
+    `on run argv
+      tell application "Ghostty" to close (first terminal whose id is (item 1 of argv))
+    end run`,
+    [terminalId],
+  );
+  invalidateTerminals();
+  return result;
+}

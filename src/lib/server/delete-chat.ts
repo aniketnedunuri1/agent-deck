@@ -2,10 +2,8 @@ import "server-only";
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
 import { scanSessions } from "./agents";
-import { invalidateTerminals } from "./ghostty";
-import { osascript } from "./sh";
+import { endAgentAndClose, invalidateTerminals } from "./ghostty";
 import { invalidateScan } from "./state";
 
 export async function deleteChat(target: Record<string, unknown>) {
@@ -32,20 +30,8 @@ export async function deleteChat(target: Record<string, unknown>) {
 
   if (chat.live) {
     if (!chat.terminalId || !chat.pid) throw new Error("Link the chat to its Ghostty terminal first.");
-    const result = await osascript(`on run argv
-      tell application "Ghostty" to close (first terminal whose id is (item 1 of argv))
-    end run`, [chat.terminalId]);
+    const result = await endAgentAndClose(chat.pid, chat.terminalId);
     if (!result.ok) throw new Error(result.err || "Ghostty couldn’t close the terminal.");
-    invalidateTerminals();
-    // Ghostty can ask for confirmation. Keep the history until the agent has exited.
-    for (let i = 0; ; i++) {
-      try { process.kill(chat.pid, 0); } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === "ESRCH") break;
-        throw error;
-      }
-      if (i === 40) throw new Error("The agent is still running. Check Ghostty for a close prompt, then retry deletion.");
-      await delay(250);
-    }
   }
   if (chat.transcript) await fs.unlink(chat.transcript);
   invalidateScan();

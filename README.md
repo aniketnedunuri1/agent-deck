@@ -41,3 +41,50 @@ automatically inside this repo. To use it in every project on the new machine to
 ```bash
 mkdir -p ~/.claude/skills && cp -R .claude/skills/ui ~/.claude/skills/ui
 ```
+
+## Phone and cloud preview
+
+Run `npm run cloud:preview` and open http://127.0.0.1:4329 on the Mac.
+Requires tmux 3.5+, Claude Code and Codex on PATH. Sign into the CLIs first.
+Set `DECK_WORKSPACE` to an absolute project directory to change the default
+(current directory). This preview only works on the host.
+
+The phone view starts new interactive terminals on a separate tmux socket.
+It shows plain text with up to 500 lines of scrollback. Closing the browser
+keeps sessions alive. End session terminates that agent. A host reboot
+ends live sessions. Both agents share the same working tree. Avoid overlapping
+edits. Existing Ghostty sessions stay on the Mac.
+
+### Private server setup
+
+Use a dedicated single-user host with persistent storage. Install Node 22+,
+tmux, both agent CLIs and Tailscale. Use a non-root account. Keep the app
+and the repository you want agents to work on in separate directories.
+Clone the project and authenticate the CLIs on the server. Check permissions
+and workspace trust before starting tasks. Codex starts with workspace-write
+and on-request approvals. Claude uses its own permission settings.
+
+Run these commands from the app checkout, replacing the example values.
+Use the exact Tailscale login and the host's HTTPS DNS name without a port.
+
+```sh
+npm ci
+npm run build
+export DECK_WORKSPACE="$HOME/projects/my-project"
+export DECK_LOGIN="you@example.com"
+export DECK_HOST="deck.example.ts.net"
+npm run cloud:start
+```
+
+Keep that process running under a service manager with the same environment
+and PATH. In another terminal run `tailscale serve --bg http://127.0.0.1:4329`.
+Only use [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve)
+on a private tailnet. The API trusts its identity header, which a direct
+client can forge. Keep the app bound to loopback, never expose port 4329
+directly or use Funnel, and allow only trusted users on the host.
+Leave DECK_PREVIEW unset. Check that an unauthenticated request to
+/api/cloud with the x-agent-deck header gets HTTP 403.
+
+Connect the phone to Tailscale, open the private HTTPS URL and use Add to
+Home Screen. Test with the laptop asleep. Only work started on the server
+runs independently of the laptop.

@@ -35,6 +35,8 @@ export type GraphAgent = {
 };
 
 export type Session = {
+  attention?: "input" | "error";
+  finishedAt?: number;
   subagents?: GraphAgent[];
   key: string;
   agent: AgentId;

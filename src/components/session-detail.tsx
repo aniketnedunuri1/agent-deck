@@ -14,7 +14,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Textarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { AgentMark, StatusPill } from "@/components/deck";
-import { act, ago, refocusApp, shortPath, STATUS, type ClientSession } from "@/lib/client";
+import { act, ago, refocusApp, shortPath, DISPLAY, displayState, type ClientSession } from "@/lib/client";
 import { agentInfo, type ChatItem } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -260,8 +260,8 @@ export function SessionDetail({
       >
         <div className="px-6 pt-8 pb-4 md:px-8">
           <div className="mb-3 flex items-center gap-2">
-            <StatusPill status={s.status} />
-            <span className="text-xs text-muted-foreground">{STATUS[s.status].hint}</span>
+            <StatusPill status={displayState(s, now)} />
+            <span className="text-xs text-muted-foreground">{DISPLAY[displayState(s, now)].hint}</span>
           </div>
           <h2 className="text-2xl font-semibold tracking-tight">{s.title}</h2>
           <dl className="mt-4 grid grid-cols-[120px_1fr] gap-y-0.5 text-sm">

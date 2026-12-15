@@ -1,7 +1,7 @@
 "use client";
 import type { Session, SessionStatus } from "./types";
 
-export type ClientSession = Omit<Session, "transcript"> & { hasTranscript: boolean };
+export type ClientSession = Omit<Session, "transcript"> & { hasTranscript: boolean; partnerId?: string; context?: number };
 
 export async function act(body: Record<string, unknown>) {
   const res = await fetch("/api/actions", {
@@ -14,9 +14,9 @@ export async function act(body: Record<string, unknown>) {
   return j;
 }
 
-export const STATUS: Record<SessionStatus, { label: string; color: "blue" | "yellow" | "red" | "green"; dot: string; hint: string }> = {
+export const STATUS: Record<SessionStatus, { label: string; color: "gray" | "blue" | "yellow" | "red" | "green"; dot: string; hint: string }> = {
   running: { label: "Running", color: "blue", dot: "bg-chart-1", hint: "Working on a turn right now" },
-  waiting: { label: "Waiting", color: "yellow", dot: "bg-chart-3", hint: "Idle — waiting for your next message" },
+  waiting: { label: "Idle", color: "gray", dot: "bg-muted-foreground", hint: "Ready for another message" },
   stopped: { label: "Stopped", color: "red", dot: "bg-destructive", hint: "Process is suspended (Ctrl-Z)" },
   completed: { label: "Completed", color: "green", dot: "bg-chart-2", hint: "Process has exited" },
 };
@@ -49,4 +49,23 @@ export function refocusApp() {
   const d = desktop();
   if (!d) return window.focus();
   for (const ms of [150, 600, 1400]) setTimeout(() => d.focusApp(), ms);
+}
+
+export const DISPLAY = {
+  ...STATUS,
+  input: {label: "Needs input", hint: "Open the session to answer a question or review a request", dot: "bg-chart-3", color: "yellow"},
+  error: {label: "Error", hint: "The agent reported a turn error", dot: "bg-destructive", color: "red"},
+  done: {label: "Done", hint: "Turn finished in the last 30 seconds", dot: "bg-chart-2", color: "green"},
+} as const;
+
+export function sessionState(s: Session) {
+  if (s.status === "stopped") return "stopped";
+  if (s.live && s.attention) return s.attention;
+  return s.status;
+}
+
+export function displayState(s: Session, now: number) {
+  const state = sessionState(s);
+  if ((state === "waiting" || state === "completed") && s.finishedAt && now >= s.finishedAt && now - s.finishedAt < 30_000) return "done";
+  return state;
 }

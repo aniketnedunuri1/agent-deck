@@ -1,4 +1,5 @@
 import "server-only";
+import { turnSignal } from "./turn-signal";
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -127,7 +128,7 @@ async function scanProcesses(): Promise<Proc[]> {
 /* Transcript summaries (cached by mtime+size)                          */
 /* ------------------------------------------------------------------ */
 
-type Summary = {
+type Summary = Pick<Session, "attention" | "finishedAt"> & {
   sessionId: string;
   cwd?: string;
   title?: string;
@@ -196,7 +197,7 @@ async function summarizeClaude(file: string): Promise<Summary> {
   const sessionId = path.basename(file, ".jsonl");
   const head = jsonLines(await readHead(file, 256 * 1024));
   const tail = jsonLines(await readTail(file, 512 * 1024));
-  const s: Summary = { sessionId };
+  const s: Summary = { sessionId, ...turnSignal("claude", tail) };
   for (const e of head) {
     if (!s.cwd && e.cwd) s.cwd = e.cwd;
     if (!s.startedAt && e.timestamp) s.startedAt = Date.parse(e.timestamp);
@@ -258,6 +259,7 @@ async function summarizeCodex(file: string): Promise<Summary> {
   const meta = head.find((e) => e.type === "session_meta")?.payload ?? {};
   const spawn = meta.source?.subagent?.thread_spawn;
   const s: Summary = {
+    ...turnSignal("codex", tail),
     parentThread: spawn?.parent_thread_id ?? (meta.source?.subagent ? meta.parent_thread_id : undefined),
     nickname: meta.agent_nickname ?? spawn?.agent_nickname,
     role: meta.agent_role ?? spawn?.agent_role ?? spawn?.agent_path?.split("/").pop(),
@@ -382,6 +384,9 @@ async function claudeSessions(procs: Proc[], sinceMs: number): Promise<Session[]
       updatedAt: Math.max(info?.statusUpdatedAt ?? 0, sum?.mtime ?? 0) || p.startedAt,
       lastMessage: sum?.summary.lastMessage,
       lastRole: sum?.summary.lastRole,
+      finishedAt: sum?.summary.finishedAt,
+      attention: ["waiting_for_permission", "waiting_for_input", "needs_input"].includes(info?.status)
+        ? "input" : info?.status === "error" ? "error" : sum?.summary.attention,
       model: sum?.summary.model,
       transcript,
       live: true,
@@ -415,6 +420,7 @@ async function claudeSessions(procs: Proc[], sinceMs: number): Promise<Session[]
         updatedAt: mtime,
         lastMessage: summary.lastMessage,
         lastRole: summary.lastRole,
+        finishedAt: summary.finishedAt,
         model: summary.model,
         transcript: file,
         live: false,
@@ -491,7 +497,7 @@ async function codexSessions(procs: Proc[], sinceMs: number): Promise<Session[]>
     const r = assigned.get(p.pid);
     const s = r?.summary;
     let status: SessionStatus = "waiting";
-    if (s?.turnState === "running" || (r && Date.now() - r.mtime < 10_000)) status = "running";
+    if (s?.attention !== "error" && (s?.turnState === "running" || (!s?.turnState && r && Date.now() - r.mtime < 10_000))) status = "running";
     if (p.stat.includes("T")) status = "stopped";
     const id = s?.sessionId ?? `pid-${p.pid}`;
     out.push({
@@ -508,6 +514,8 @@ async function codexSessions(procs: Proc[], sinceMs: number): Promise<Session[]>
       updatedAt: r?.mtime ?? p.startedAt,
       lastMessage: s?.lastMessage,
       lastRole: s?.lastRole,
+      attention: s?.attention,
+      finishedAt: s?.finishedAt,
       model: s?.model,
       transcript: r?.file,
       live: true,
@@ -532,6 +540,7 @@ async function codexSessions(procs: Proc[], sinceMs: number): Promise<Session[]>
       updatedAt: r.mtime,
       lastMessage: s.lastMessage,
       lastRole: s.lastRole,
+      finishedAt: s.finishedAt,
       model: s.model,
       transcript: r.file,
       live: false,

@@ -11,10 +11,11 @@ import {
   CommandShortcut,
 } from "@/components/ui/command";
 import { AgentMark } from "@/components/deck";
-import { STATUS, type ClientSession } from "@/lib/client";
+import { DISPLAY, displayState, STATUS, type ClientSession } from "@/lib/client";
 import type { SessionStatus } from "@/lib/types";
 
 export function CommandMenu({
+  now,
   open,
   onOpenChange,
   sessions,
@@ -22,6 +23,7 @@ export function CommandMenu({
   onNew,
   onFilter,
 }: {
+  now: number;
   open: boolean;
   onOpenChange: (o: boolean) => void;
   sessions: ClientSession[];
@@ -60,7 +62,7 @@ export function CommandMenu({
             <CommandItem key={s.key} value={`${s.title} ${s.cwd ?? ""} ${s.agent} ${s.key}`} onSelect={() => go(() => onSelect(s.key))}>
               <AgentMark agent={s.agent} />
               <span className="truncate">{s.title}</span>
-              <span className="ml-auto text-xs text-muted-foreground">{STATUS[s.status].label}</span>
+              <span className="ml-auto text-xs text-muted-foreground">{DISPLAY[displayState(s, now)].label}</span>
             </CommandItem>
           ))}
         </CommandGroup>

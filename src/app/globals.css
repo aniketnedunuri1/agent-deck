@@ -56,25 +56,25 @@
   --radius: 0.5rem; /* sm 4px · md 6px · lg 8px · xl 12px */
 
   --background: #ffffff;
-  --foreground: #37352f;            /* Notion ink — warm near-black */
+  --foreground: #232440;
   --card: #ffffff;
   --card-foreground: #37352f;
   --popover: #ffffff;
   --popover-foreground: #37352f;
 
-  --primary: #2383e2;               /* Notion blue — primary action, links, focus */
+  --primary: #5847ae;
   --primary-foreground: #ffffff;
   --secondary: #f1f1ef;
   --secondary-foreground: #37352f;
-  --muted: #f7f7f5;
-  --muted-foreground: #73726e;      /* secondary text, ~4.7:1 on white */
-  --accent: #f1f1ef;                /* hover background */
+  --muted: #f3f4fa;
+  --muted-foreground: #62647b;
+  --accent: #eceafb;
   --accent-foreground: #37352f;
   --destructive: #e03e3e;
 
-  --border: #e9e9e7;
+  --border: #dedfeb;
   --input: #e3e3e1;
-  --ring: #2383e2;
+  --ring: #7764cf;
 
   --chart-1: #2383e2; /* blue */
   --chart-2: #0f7b6c; /* green */
@@ -90,29 +90,30 @@
   --sidebar-accent-foreground: #37352f;
   --sidebar-border: #ededec;
   --sidebar-ring: #2383e2;
+  --inline-code: #af2942;
 }
 
 .dark {
   --background: #191919;
-  --foreground: #d4d4d4;
+  --foreground: #f1f1fa;
   --card: #202020;
   --card-foreground: #d4d4d4;
   --popover: #252525;
   --popover-foreground: #d4d4d4;
 
-  --primary: #2383e2;
-  --primary-foreground: #ffffff;
+  --primary: #bcafff;
+  --primary-foreground: #232440;
   --secondary: #2c2c2c;
   --secondary-foreground: #d4d4d4;
-  --muted: #202020;
-  --muted-foreground: #9b9b9b;
+  --muted: #2b2c3c;
+  --muted-foreground: #b8bbcf;
   --accent: #2a2a2a;
   --accent-foreground: #e6e6e6;
   --destructive: #e5534b;
 
-  --border: #2f2f2f;
+  --border: #404152;
   --input: #373737;
-  --ring: #2383e2;
+  --ring: #bcafff;
 
   --chart-1: #529cca;
   --chart-2: #4dab9a;
@@ -128,6 +129,7 @@
   --sidebar-accent-foreground: #e6e6e6;
   --sidebar-border: #2a2a2a;
   --sidebar-ring: #2383e2;
+  --inline-code: #ff9fae;
 }
 
 @layer base {
@@ -150,7 +152,8 @@
     @apply inline-flex h-5 min-w-5 items-center justify-center rounded-sm border bg-muted px-1 font-mono text-[11px] font-medium text-muted-foreground;
   }
   code:not(pre code) {
-    @apply rounded-sm bg-muted px-1 py-0.5 font-mono text-[0.85em] text-[#eb5757] dark:text-[#ff7369];
+    @apply rounded-sm bg-muted px-1 py-0.5 font-mono text-[0.85em];
+    color: var(--inline-code);
   }
 }
 
@@ -178,3 +181,5 @@
   background-image: radial-gradient(circle, var(--border) 1px, transparent 1px);
   background-size: 16px 16px;
 }
+
+button:enabled { cursor: pointer; }

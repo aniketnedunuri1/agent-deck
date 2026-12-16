@@ -18,7 +18,7 @@ import { ProjectMemory } from "./project-memory";
 import { Results } from "./verification-report";
 import "./missions.css";
 
-type Summary=Pick<Mission,"id"|"status"|"goal"|"branch">;
+type Summary=Pick<Mission,"id"|"status"|"goal"|"branch">&{questions?:string[]};
 async function request(body?:object,id?:string) {
   const res=await fetch("/api/missions"+(id?"?id="+encodeURIComponent(id):""),{
     headers:{"x-agent-deck":"1","content-type":"application/json"},
@@ -29,19 +29,100 @@ async function request(body?:object,id?:string) {
   return result;
 }
 
+type Post = {
+  id:string; author:string; time:number; kind:string; text:string; replyTo?:string;
+};
+const postKinds={note:"Note",decision:"Decision",contract:"Contract",question:"Question",warning:"Warning"};
+
+function MissionBoard({mission,posts,update,linked}:{linked:boolean;mission:Mission;posts:Post[];update:(posts:Post[])=>void}) {
+  const [kind,choose]=useState("note");
+  const [draft,edit]=useState("");
+  const [replyTo,reply]=useState<Post>();
+  const [sending,setSending]=useState(false);
+  const [questions,filter]=useState(false);
+  const [error,setError]=useState("");
+  const box=useRef<HTMLTextAreaElement>(null);
+  const feed=useRef<HTMLDivElement>(null);
+  const answered=new Set(posts.map(p=>p.replyTo));
+  const open=posts.filter(p=>p.kind==="question"&&!answered.has(p.id));
+  const archived=mission.status==="approved";
+  const [expanded,toggle]=useState(linked&&open.length>0);
+  async function submit(e:React.FormEvent) {
+    e.preventDefault();
+    if(!draft.trim()||sending||archived)return;
+    setSending(true);setError("");
+    try {
+      const data=await request({action:"post",id:mission.id,kind:replyTo?"reply":kind,text:draft.trim(),replyTo:replyTo?.id});
+      update(data.messages);
+      reply(undefined);edit("");filter(false);choose("note");
+      feed.current?.scrollTo(0,0);
+    } catch(e) {setError((e as Error).message);}
+    finally {setSending(false);}
+  }
+  return <details open={expanded} onToggle={e=>toggle(e.currentTarget.open)} className="mb-4 rounded-lg border px-3 py-1">
+    <summary className="text-sm font-medium">
+      Mission board <span className="mission-note ml-1">{posts.length}</span>
+      {!!open.length&&<span className="ml-2 rounded bg-amber-400/20 px-2 py-1 text-xs">{open.length} unanswered</span>}
+    </summary>
+    <div className="space-y-3 border-t py-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="mission-note">Only this mission · Newest first</span>
+        <button type="button" aria-pressed={questions} className="text-xs font-medium text-primary" onClick={()=>filter(!questions)}>
+          {questions?"Show all":"Unanswered questions"}
+        </button>
+      </div>
+      <div className="max-h-60 divide-y overflow-y-auto overscroll-contain" ref={feed} aria-live="polite">
+        {(questions?open:posts).slice().reverse().map(p=>{
+          const parent=p.replyTo&&posts.find(q=>q.id===p.replyTo);
+          return <article key={p.id} className="space-y-1 py-2">
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <strong>{p.author}</strong>
+              <span className="rounded bg-accent px-1.5 py-0.5 capitalize">{p.kind}</span>
+              <time className="mission-note">{new Date(p.time).toLocaleTimeString([],{hour:"2-digit",minute:"2-digit"})}</time>
+              {p.kind==="question"&&answered.has(p.id)&&<span className="mission-note">Answered</span>}
+              {!archived&&p.kind==="question"&&<button className="ml-auto font-medium text-primary" onClick={()=>{reply(p);box.current?.focus();}}>Reply</button>}
+            </div>
+            {parent&&<p className="mission-note truncate border-l-2 pl-2">{parent.author} · {parent.text}</p>}
+            <p className="whitespace-pre-wrap break-words">{p.text}</p>
+          </article>;
+        })}
+        {!(questions?open:posts).length&&<p className="mission-note">{questions?"No unanswered questions.":"Share a decision or ask the team a question."}</p>}
+      </div>
+      {!archived&&<form onSubmit={submit} className="space-y-2">
+        {replyTo&&<div className="flex items-center gap-2 text-xs"><span className="truncate">Replying to {replyTo.author} · {replyTo.text}</span>
+          <button type="button" className="ml-auto shrink-0 text-primary" onClick={()=>reply(undefined)}>Cancel reply</button></div>}
+        <Textarea ref={box} value={draft} disabled={sending} onChange={e=>edit(e.target.value)} maxLength={600} aria-label="Board message"
+          className="min-h-16" placeholder="Share a decision, discovery or question…"/>
+        <div className="flex flex-wrap items-center gap-2">
+          {!replyTo&&<Select value={kind} onValueChange={choose}>
+            <SelectTrigger aria-label="Post type"><SelectValue/></SelectTrigger>
+            <SelectContent className="task-options" position="popper">
+              {Object.entries(postKinds).map(([k,label])=><SelectItem key={k} value={k}>{label}</SelectItem>)}
+            </SelectContent>
+          </Select>}
+          <span className="mission-note ml-auto">{draft.length}/600</span>
+          <Button type="submit" size="sm" disabled={sending||!draft.trim()}>{replyTo?"Send reply":"Post"}</Button>
+        </div>
+        {error&&<p role="alert">{error}</p>}
+        <p className="mission-note">Builders can read updates while working. Later tasks get recent posts. Messages don’t start new work. Keep secrets out.</p>
+      </form>}
+    </div>
+  </details>;
+}
+
 const attention = {
   planned:"Mission plan ready", ready:"Mission ready for review",
   failed:"Mission blocked", paused:"Mission paused",
 };
 function needsAttention(m:Summary) {
-  return Object.hasOwn(attention,m.status);
+  return !!m.questions?.length || Object.hasOwn(attention,m.status);
 }
 
 // Keep monitoring when the map is closed. Seed silently so relaunching never replays old alerts.
 export function useMissionHistory(open:string,select:(id:string)=>void) {
   const [history,setHistory]=useState<Summary[]>([]);
   const [unavailable,setUnavailable]=useState(false);
-  const previous=useRef<Map<string,Summary["status"]>|null>(null);
+  const previous=useRef<Map<string,Summary>|null>(null);
   useEffect(()=>{
     let disposed=false;
     let timer:ReturnType<typeof setTimeout>;
@@ -52,8 +133,11 @@ export function useMissionHistory(open:string,select:(id:string)=>void) {
         if(disposed)return;
         const prev=previous.current;
         for(const item of missions) {
-          if(!open && prev && prev.get(item.id)!==item.status && needsAttention(item)) {
-            toast(attention[item.status as keyof typeof attention],{
+          const before=prev?.get(item.id);
+          const question=item.questions?.some(id=>!before?.questions?.includes(id));
+          const changed=before?.status!==item.status && Object.hasOwn(attention,item.status);
+          if(!open && prev && (question||changed)) {
+            toast(question?"A builder has a question":attention[item.status as keyof typeof attention],{
               id:"mission-"+item.id,description:item.goal.slice(0,100),duration:9000,
               action:{label:"View",onClick:()=>{
                 if(!document.querySelector('[role="dialog"]'))select(item.id);
@@ -61,7 +145,7 @@ export function useMissionHistory(open:string,select:(id:string)=>void) {
             });
           }
         }
-        previous.current=new Map(missions.map(m=>[m.id,m.status]));
+        previous.current=new Map(missions.map(m=>[m.id,m]));
         setHistory(missions);
         setUnavailable(false);
         if(open||missions.some(activeMission))delay=3500;
@@ -72,7 +156,7 @@ export function useMissionHistory(open:string,select:(id:string)=>void) {
     return ()=>{disposed=true;clearTimeout(timer);};
   },[open,select]);
   const waiting=history.filter(needsAttention);
-  const running=history.filter(activeMission);
+  const running=history.filter(m=>activeMission(m)&&!needsAttention(m));
   const past=history.filter(m=>!activeMission(m)&&!needsAttention(m));
   return {history:[...waiting,...running,...past],waiting:waiting.length,running:running.length,unavailable};
 }
@@ -250,6 +334,9 @@ export function Missions({close,installed,home,folder,initial,monitor}:{initial:
   const [view,setView]=useState(initial);
   const {history,waiting,running,unavailable}=monitor;
   const [mission,setMission]=useState<Mission>();
+  const [board,setBoard]=useState<{id:string;posts:Post[]}>({id:"",posts:[]});
+  const currentView=useRef(view);
+  useEffect(()=>{currentView.current=view;},[view]);
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState("");
   const [role,setRole]=useState("");
@@ -267,6 +354,7 @@ export function Missions({close,installed,home,folder,initial,monitor}:{initial:
         const data=await request(undefined,view);
         if(disposed)return;
         setMission(data.mission);
+        setBoard({id:view,posts:data.messages??[]});
       } catch(e) {if(!disposed)setError((e as Error).message);}
       if(!disposed)timer=setTimeout(refresh,1300);
     }
@@ -311,9 +399,13 @@ export function Missions({close,installed,home,folder,initial,monitor}:{initial:
           </div>}
           {history.map(item=><button key={item.id} className="flex w-full items-center gap-3 border-b py-3 text-left hover:text-primary" onClick={()=>open(item.id)}>
             <Companion id={item.id}/><span className="min-w-0 flex-1 truncate">{item.goal}<small className="mission-note block">{item.branch}</small></span>
-            <span className={needsAttention(item)?"text-xs font-semibold text-primary":"text-xs"}>{missionLabels[item.status]}</span><ChevronRight size={15}/>
+            <span className={needsAttention(item)?"text-xs font-semibold text-primary":"text-xs"}>{item.questions?.length?"Question pending":missionLabels[item.status]}</span><ChevronRight size={15}/>
           </button>)}
-        </>:m?<Board key={m.status} {...{m,busy,send,role,inspect}}/>:"Loading…"}
+        </>:m?<>
+          <MissionBoard mission={m} linked={view===initial} posts={board.id===m.id?board.posts:[]}
+            update={posts=>{if(currentView.current===m.id)setBoard({id:m.id,posts});}}/>
+          <Board key={m.status} {...{m,busy,send,role,inspect}}/>
+        </>:"Loading…"}
       </div>
     </DialogContent>
   </Dialog>;

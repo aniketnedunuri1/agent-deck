@@ -8,6 +8,7 @@ import { projectKey, readMemory } from "@/lib/server/project-memory";
 import { guard } from "@/lib/server/guard";
 import { activeMission, type Mission } from "@/lib/missions";
 import { teamAgents, reviewModes } from "@/lib/teams";
+import { boardMessages, publish } from "../../../../scripts/mission-board.mjs";
 import { resolveMode } from "../../../../scripts/qa-plan.mjs";
 
 const root=path.join(os.homedir(),"Library","Application Support","Agent Deck","missions-v1");
@@ -53,12 +54,17 @@ export async function GET(req:Request) {
       const data=await fs.readFile(path.join(root,id,shot)).catch(()=>null);
       return data ? new Response(data,{headers:{"Content-Type":"image/png","Cache-Control":"no-store"}}) : fail("Missing capture",404);
     }
-    return reply({mission:m});
+    return reply({mission:m,messages:boardMessages(path.join(root,id))});
   }
   const list=[];
   for(const id of await fs.readdir(root).catch(()=>[])) {
     const m=await read(id);
-    if(m) list.push({id,goal:m.goal.slice(0,140),status:m.status,updated:m.updated,branch:m.branch});
+    if(m) {
+      const messages=["approved","stopped"].includes(m.status)?[]:boardMessages(path.join(root,id));
+      const answered=new Set(messages.map(p=>p.replyTo));
+      const questions=messages.filter(p=>p.kind==="question" && p.author!=="You" && !answered.has(p.id)).map(p=>p.id);
+      list.push({id,goal:m.goal.slice(0,140),status:m.status,updated:m.updated,branch:m.branch,questions});
+    }
   }
   return reply({missions:list.sort((a,b)=>b.updated-a.updated)});
 }
@@ -105,6 +111,13 @@ export async function POST(req:Request) {
       const current=await read(id);
       if(!current) return fail("Mission not found",404);
       m=current;
+      if(b.action==="post") {
+        if(m.status==="approved")return fail("This mission has been approved.",409);
+        if(b.kind==="update")return fail("Invalid message type.");
+        const message=publish(dir,"You",b.kind,b.text,b.replyTo);
+        if(!message)return fail("Use a valid message type, up to 600 characters and an existing question for replies.");
+        return reply({message,messages:boardMessages(dir)});
+      }
       if(activeMission(m)) {
         if(!["pause","stop"].includes(b.action) || (b.action==="pause" && !["running","verifying"].includes(m.status))) return fail("Mission is busy",409);
         await fs.writeFile(path.join(dir,b.action),"");

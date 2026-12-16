@@ -31,6 +31,28 @@ if(input.startsWith("Plan a coding")) {
   result="VERDICT: PASS\\nPROJECT LESSON: Test the combined result.";
 } else {
   const name=input.split("Assignment\\n")[1].split("\\n")[0];
+  if(input.includes("live exchange")&&["alpha","beta"].includes(name)) {
+    const outbox=fs.readdirSync(".").find(f=>f.endsWith("-outbox.txt"));
+    const inbox=fs.readdirSync(".").find(f=>f.endsWith("-inbox.jsonl"));
+    function waitForPost(text) {
+      for(let i=0;i<100;i++) {
+        const line=fs.readFileSync(inbox,"utf8").split("\\n").find(l=>l.includes(text));
+        if(line)return JSON.parse(line);
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,75);
+      }
+      process.exit(9);
+    }
+    if(name==="alpha") {
+      fs.appendFileSync(outbox,"QUESTION: Which endpoint?\\n");
+      const response=waitForPost("Use /items");
+      if(response.author!=="Builder 2")process.exit(11);
+      waitForPost("Confirmed payload");
+    } else {
+      const q=waitForPost("Which endpoint?");
+      fs.appendFileSync(outbox,"REPLY #"+q.id+": Use /items\\nCONTRACT: JSON list\\n");
+      waitForPost("Confirmed payload");
+    }
+  }
   if(name==="beta"&&input.includes("simulate failure")&&!input.includes("recover")) process.exit(4);
   if(name==="combine"&&(!fs.existsSync("alpha.txt")||!fs.existsSync("beta.txt"))) process.exit(5);
   fs.writeFileSync(name+".txt","sample");
@@ -148,6 +170,44 @@ setTimeout(()=>{
   assert.match(blocked.error,/combine edits/);
   await post({id:conflict.id,action:"resume"});
   await until(conflict.id,"ready");
+  const live=await post({...start,goal:"live exchange"});
+  const snapshot=async id=>(await (await fetch(url+"?id="+id,{headers})).json());
+  const boardPost=async (fields,status=200)=>{
+    const r=await fetch(url,{method:"POST",headers,body:JSON.stringify({action:"post",id:live.id,...fields})});
+    assert.equal(r.status,status);
+    return r.json();
+  };
+  await until(live.id,"planned");
+  await boardPost({kind:"reply",text:"wrong",replyTo:"unknown"},400);
+  await boardPost({kind:"decision",text:"x".repeat(601)},400);
+  await boardPost({kind:"update",text:"fake"},400);
+  await post({id:live.id,action:"resume"});
+  await until(live.id,"parallel");
+  let data;
+  for(let i=0;i<80;i++) {
+    data=await snapshot(live.id);
+    if(data.messages.some(m=>m.kind==="reply"))break;
+    await wait(60);
+  }
+  const q=data.messages.find(m=>m.kind==="question");
+  assert.equal(q?.author,"Builder 1",JSON.stringify(data.messages));
+  assert.equal(data.messages.find(m=>m.kind==="reply")?.replyTo,q.id);
+  assert.equal(data.mission.jobs.filter(j=>j.state==="working").length,2);
+  const human=await boardPost({kind:"decision",author:"Planner",text:"Confirmed payload"});
+  assert.equal(human.message.author,"You");
+  const questions=async()=> (await (await fetch(url,{headers})).json()).missions.find(m=>m.id===live.id).questions;
+  assert.deepEqual(await questions(),[]);
+  const {message:userQuestion}=await boardPost({kind:"question",text:"Ready?"});
+  assert.ok(userQuestion.id);
+  assert.deepEqual(await questions(),[]);
+  const result=await until(live.id,"ready");
+  for(const role of ["Builder 3","Reviewer"]) {
+    assert.ok(result.events.some(e=>e.role===role&&e.text.includes("JSON list")&&e.text.includes("Confirmed payload")),role);
+  }
+  assert.doesNotMatch(git("ls-tree","-r","--name-only",result.branch),/\.deck-/);
+  assert.equal((await snapshot(live.id)).messages.filter(m=>m.kind==="question").length,2);
+  assert.ok(!(await snapshot(id)).messages.some(m=>m.text.includes("Confirmed payload")));
+  await boardPost({id,kind:"note",text:"Late edit"},409);
   const third=await post(start);
   await until(third.id,"planned");
   await post({id:third.id,action:"resume"});

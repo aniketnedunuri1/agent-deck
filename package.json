@@ -6,7 +6,7 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "test": "node --conditions=react-server scripts/test-companions.mjs && node scripts/test-indicators.mjs && node scripts/test-village.mjs && node scripts/test-delivery.mjs",
+    "test": "node --conditions=react-server scripts/test-companions.mjs && node scripts/test-indicators.mjs && node scripts/test-village.mjs && node scripts/test-delivery.mjs && node scripts/test-session-routing.mjs",
     "lint": "eslint",
     "cloud:preview": "DECK_PREVIEW=1 DECK_WORKSPACE=\"${DECK_WORKSPACE:-$PWD}\" next dev -H 127.0.0.1 -p 4329",
     "cloud:start": "next start -H 127.0.0.1 -p 4329",

@@ -91,11 +91,25 @@ export function Deck() {
   // A session we just launched; selected as soon as its agent process shows up.
   const awaiting = React.useRef<{ launchId: string; until: number } | null>(null);
 
+  const lastScan = React.useRef(0);
+  const previousSessions = React.useRef<ClientSession[]>([]);
   const load = React.useCallback(async () => {
     try {
       const r = await fetch(`/api/sessions?days=${days}`);
       const j = await r.json();
+      if (!r.ok || j.scannedAt < lastScan.current) return;
+      lastScan.current = j.scannedAt;
       const list: ClientSession[] = j.sessions;
+      const previous = previousSessions.current;
+      previousSessions.current = list;
+      // Follow a temporary key only as the same running terminal gains its first transcript.
+      setSelected(key => {
+        const old = previous.find(s => s.key === key);
+        if (!old?.live || old.sessionId || !old.pid) return key;
+        const next = list.find(s => s.live && s.pid === old.pid && s.agent === old.agent &&
+          s.launchId === old.launchId && s.tty === old.tty && Math.abs(s.startedAt - old.startedAt) < 2000);
+        return next?.key ?? null;
+      });
       if (j.dex) {
         const next = new Map<string,Partner>();
         for (const p of j.dex as Partner[]) {

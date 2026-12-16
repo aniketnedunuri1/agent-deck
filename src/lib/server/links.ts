@@ -8,7 +8,7 @@ import path from "node:path";
  * - launches: tabs Agent Deck opened, keyed by the AGENT_DECK_LAUNCH id set in their environment
  * - pids: tabs the user linked by hand, keyed by agent pid
  */
-type Store = { launches: Record<string, { terminalId: string; at: number }>; pids: Record<string, string> };
+export type Store = { launches: Record<string, { terminalId: string; at: number }>; pids: Record<string, string | { terminalId: string; startedAt: number }> };
 
 const FILE = path.join(os.homedir(), "Library", "Caches", "agent-deck", "links.json");
 let store: Store | undefined;
@@ -43,11 +43,11 @@ export async function rememberLaunch(launchId: string, terminalId: string) {
   await save();
 }
 
-export async function linkPid(pid: number, terminalId: string, livePids: number[]) {
+export async function linkPid(pid: number, startedAt: number, terminalId: string, livePids: number[]) {
   const s = await load();
   for (const k of Object.keys(s.pids)) if (!livePids.includes(Number(k))) delete s.pids[k];
   // A terminal belongs to one agent at a time.
-  for (const [k, v] of Object.entries(s.pids)) if (v === terminalId) delete s.pids[k];
-  s.pids[String(pid)] = terminalId;
+  for (const [k, v] of Object.entries(s.pids)) if ((typeof v === "string" ? v : v.terminalId) === terminalId) delete s.pids[k];
+  s.pids[String(pid)] = { terminalId, startedAt };
   await save();
 }

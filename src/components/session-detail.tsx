@@ -88,7 +88,7 @@ export function SessionDetail({
 
   const run = async (body: Record<string, unknown>, ok?: string) => {
     try {
-      await act({ key: s.key, ...body });
+      await act({ key: s.key, pid: s.pid, startedAt: s.startedAt, terminalId: s.terminalId, ...body });
       if (ok) toast(ok);
       onChanged();
       return true;

@@ -1,4 +1,5 @@
 import "server-only";
+import { createCodexMatcher } from "./session-routing";
 import { turnSignal } from "./turn-signal";
 import { promises as fs } from "node:fs";
 import os from "node:os";
@@ -138,6 +139,7 @@ type Summary = Pick<Session, "attention" | "finishedAt"> & {
   startedAt?: number;
   turnState?: "running" | "idle" | "aborted";
   model?: string;
+  originator?: string;
   subagent?: boolean;
   parentThread?: string;
   nickname?: string;
@@ -265,6 +267,7 @@ async function summarizeCodex(file: string): Promise<Summary> {
     role: meta.agent_role ?? spawn?.agent_role ?? spawn?.agent_path?.split("/").pop(),
     sessionId: meta.id ?? meta.session_id ?? path.basename(file).replace(/^rollout-[\dT-]+-/, "").replace(/\.jsonl$/, ""),
     cwd: meta.cwd,
+    originator: meta.originator,
     startedAt: meta.timestamp ? Date.parse(meta.timestamp) : undefined,
     subagent: !!(meta.thread_source && meta.thread_source !== "user") || !!meta.source?.subagent,
   };
@@ -338,32 +341,20 @@ async function claudeSessions(procs: Proc[], sinceMs: number): Promise<Session[]
   const out: Session[] = [];
   const seen = new Set<string>();
   const claudeProcs = procs.filter((p) => p.agent === "claude");
-  // Sessions that Claude itself has tied to a running pid; never lend these to another process.
+  // Multiple terminals can report the same resumed conversation. Never route it twice.
+  const duplicates = new Set<string>();
   for (const p of claudeProcs) {
     const sid = live.get(p.pid)?.sessionId;
+    if (sid && seen.has(sid)) duplicates.add(sid);
     if (sid) seen.add(sid);
   }
   for (const p of claudeProcs) {
     const info = live.get(p.pid);
     let transcript: string | undefined;
-    let sessionId: string | undefined = info?.sessionId;
+    const sessionId: string | undefined = duplicates.has(info?.sessionId) ? undefined : info?.sessionId;
     const cwd = info?.cwd ?? p.cwd;
     if (sessionId) transcript = await findClaudeTranscript(sessionId, cwd);
-    // Only guess from recent files when Claude hasn't told us the session id. A known id with
-    // no file yet just means the session hasn't logged its first message.
-    if (!transcript && !sessionId && cwd) {
-      // Fallback: newest transcript in this project modified since the process started.
-      const dir = path.join(CLAUDE_DIR, "projects", cwd.replace(/[^a-zA-Z0-9]/g, "-"));
-      let best: { f: string; m: number } | undefined;
-      for (const f of await listDir(dir)) {
-        if (!f.endsWith(".jsonl")) continue;
-        const st = await fs.stat(path.join(dir, f)).catch(() => null);
-        if (st && st.mtimeMs >= p.startedAt - 5000 && (!best || st.mtimeMs > best.m) && !seen.has(f.slice(0, -6)))
-          best = { f: path.join(dir, f), m: st.mtimeMs };
-      }
-      transcript = best?.f;
-      sessionId = sessionId ?? (best ? path.basename(best.f, ".jsonl") : undefined);
-    }
+    // Keep an unregistered process separate until Claude reports its ID.
     const sum = transcript ? await cached(transcript, () => summarizeClaude(transcript!)) : undefined;
     let status: SessionStatus = info?.status === "busy" ? "running" : "waiting";
     if (!info && sum && Date.now() - sum.mtime < 15_000) status = "running";
@@ -467,7 +458,9 @@ async function codexRollouts(sinceMs: number) {
   return files;
 }
 
-async function codexSessions(procs: Proc[], sinceMs: number): Promise<Session[]> {
+const matchCodex = createCodexMatcher();
+
+async function codexSessions(procs: Proc[], sinceMs: number, titles: Map<number, string>): Promise<Session[]> {
   const live = procs.filter((p) => p.agent === "codex");
   const earliest = Math.min(sinceMs, ...live.map((p) => p.startedAt));
   const rollouts = await codexRollouts(earliest);
@@ -476,21 +469,8 @@ async function codexSessions(procs: Proc[], sinceMs: number): Promise<Session[]>
     rollouts.map(async (r) => ({ ...r, ...(await cached(r.file, () => summarizeCodex(r.file))) })),
   );
 
-  // Assign rollouts to live processes: same cwd, active since the process started.
-  const assigned = new Map<number, (typeof items)[number]>();
-  const used = new Set<string>();
-  for (const p of [...live].sort((a, b) => b.startedAt - a.startedAt)) {
-    const cands = items.filter((i) => !used.has(i.file) && !i.summary.subagent && i.summary.cwd === p.cwd && i.mtime >= p.startedAt - 5000);
-    // Prefer a session that started right after this process did; else the most recently active (resumed).
-    const fresh = cands
-      .filter((i) => i.summary.startedAt && i.summary.startedAt >= p.startedAt - 5000)
-      .sort((a, b) => a.summary.startedAt! - b.summary.startedAt!);
-    const pick = fresh[0] ?? cands.sort((a, b) => b.mtime - a.mtime)[0];
-    if (pick) {
-      assigned.set(p.pid, pick);
-      used.add(pick.file);
-    }
-  }
+  const assigned = matchCodex(live, items, titles, names);
+  const used = new Set([...assigned.values()].map(r => r.summary.sessionId));
 
   const out: Session[] = [];
   for (const p of live) {
@@ -524,10 +504,11 @@ async function codexSessions(procs: Proc[], sinceMs: number): Promise<Session[]>
     });
   }
   for (const r of items) {
-    if (used.has(r.file) || r.mtime < sinceMs) continue;
+    if (used.has(r.summary.sessionId) || r.mtime < sinceMs) continue;
     const s = r.summary;
     if (s.subagent) continue;
     if (!s.firstPrompt && !s.lastMessage) continue;
+    used.add(s.sessionId);
     out.push({
       key: `codex:${s.sessionId}`,
       agent: "codex",
@@ -612,9 +593,17 @@ function otherSessions(procs: Proc[]): Session[] {
 export async function scanSessions(opts: { days?: number } = {}) {
   const sinceMs = Date.now() - (opts.days ?? 2) * 86400_000;
   const [procs, terminals] = await Promise.all([scanProcesses(), listTerminals()]);
-  const [claude, codex] = await Promise.all([claudeSessions(procs, sinceMs), codexSessions(procs, sinceMs)]);
+  const links = await getLinks();
+  const titles = new Map<number, string>();
+  for (const p of procs) {
+    if (!p.launchId) continue;
+    const id = links.launches[p.launchId]?.terminalId;
+    const tab = terminals.list.find(t => t.id === id);
+    if (tab) titles.set(p.pid, tab.name);
+  }
+  const [claude, codex] = await Promise.all([claudeSessions(procs, sinceMs), codexSessions(procs, sinceMs, titles)]);
   const sessions = [...claude, ...codex, ...otherSessions(procs)];
-  matchTerminals(sessions, terminals.list, await getLinks());
+  matchTerminals(sessions, terminals.list, links);
   const order: Record<SessionStatus, number> = { running: 0, waiting: 1, stopped: 2, completed: 3 };
   sessions.sort((a, b) => order[a.status] - order[b.status] || b.updatedAt - a.updatedAt);
   return { sessions, ghostty: terminals.status, scannedAt: Date.now() };

@@ -301,6 +301,42 @@ test("polls, logs and reduced motion do not replay a trip, retries and new missi
   assertTrip(villageRoutes(m,[],9400,routes)[1],0,1,"walk");
 });
 
+test("a working builder displaced for several polls consumes only one journey per run",()=>{
+  const m={...mission("running","working","waiting","done","working"),id:"one",runId:"first"};
+  m.jobs.forEach((job,i)=>job.workshop=i%2+1);
+  let routes=villageRoutes(m,[],0);
+  assertTrip(routes[2],0,2,"walk");
+  assert.equal(villageFrame(routes[2],5000).pose,"work");
+  m.jobs[1].state="working";
+  for(const now of [6000,7000]) {
+    routes=villageRoutes(structuredClone(m),[],now,routes);
+    assert.equal(routes[2].role,"Builder 2");
+  }
+  m.jobs[1].state="done";
+  routes=villageRoutes(m,[],8000,routes);
+  assert.equal(routes[2].role,"Builder 4");
+  assert.equal(villageFrame(routes[2],8000).pose,"work");
+  assert.deepEqual(routes[2].legs,[]);
+  m.runId="second";
+  assertTrip(villageRoutes(m,[],9000,routes)[2],0,2,"walk");
+});
+
+test("a parcel names the prerequisite even when another builder occupies its workshop",async()=>{
+  const m=mission("running","done","done","working","working");
+  m.jobs.forEach((job,i)=>job.workshop=i%2+1);
+  m.jobs[3].depends=[1];
+  const routes=villageRoutes(m,[],0);
+  assert.equal(routes[1].role,"Builder 3");
+  assert.equal(routes[2].role,"Builder 4");
+  assertTrip(routes[2],1,2);
+  assert.equal(routes[2].sourceRole,"Builder 1");
+  const {Village}=await loadVillage();
+  const {createElement}=await import("react");
+  const {renderToStaticMarkup}=await import("react-dom/server");
+  const html=renderToStaticMarkup(createElement(Village,{mission:m,posts:[],classic:false}));
+  assert.match(html,/aria-label="Inspect Builder 4 · working · Task 4" aria-describedby="([^"]+)"[^>]*>.*?id="\1">From Builder 1</);
+});
+
 test("questions stop travel without changing task status or triggering a second trip",()=>{
   const m=mission("running","working","working");
   const q={author:"Builder 1",kind:"question",id:"q"};

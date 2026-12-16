@@ -2,7 +2,7 @@ import { VillageWorld } from "./village-world";
 import { VillageCharacter } from "./village-characters";
 import { STATION_ANCHORS, WORLD_WIDTH, WORLD_HEIGHT, type VillagePoint } from "./village-map";
 import { villageFrame, villageRoutes, type VillageRoute } from "./village-routes";
-import { Fragment, memo, useEffect, useRef, useState, type CSSProperties } from "react";
+import { Fragment, memo, useEffect, useId, useRef, useState, type CSSProperties } from "react";
 import type { Mission } from "@/lib/missions";
 import { Companion } from "./party";
 import { unanswered, villageStations, type Post } from "./village-state";
@@ -77,6 +77,7 @@ function Traveler({route,paused,inspect}:{route:VillageRoute;paused:boolean;insp
   const frame=villageFrame(route,paused?endsAt:Math.max(time,startedAt));
   return <button type="button" className="living-person" style={{...position(frame),zIndex:frame.y}}
     disabled={route.state==="idle"} aria-label={role} tabIndex={-1} title={role} onClick={()=>inspect(role)}>
+    {frame.pose==="carry"&&route.sourceRole&&<span className="living-parcel">From {route.sourceRole}</span>}
     <Person station={station} pose={frame.pose} direction={frame.direction} paused={paused}/>
   </button>;
 }
@@ -85,6 +86,7 @@ type ViewProps=Props & {classic:boolean;setClassic:(classic:boolean)=>void;activ
 
 export function Village({classic,setClassic,active=true,...props}:ViewProps) {
   const {mission,posts,inspect,showQuestion}=props;
+  const descriptionId=useId();
   const root=useRef<HTMLDivElement>(null);
   const viewport=useRef<HTMLDivElement>(null);
   const [visible,setVisible]=useState<boolean>();
@@ -175,14 +177,17 @@ export function Village({classic,setClassic,active=true,...props}:ViewProps) {
           <VillageWorld paused={paused}/>
           {routes.map(route=>{
             const {station,role,state,work,questions}=route;
+            const source=state==="working"&&route.sourceRole?"From "+route.sourceRole:undefined;
             const label=[role,state,work].filter(Boolean).join(" · ");
             return <Fragment key={station}>
               <Traveler key={route.attempt+":"+route.endsAt} route={route} paused={paused} inspect={inspect}/>
               <div className="living-stop" style={position(STATION_ANCHORS[station])}>
                 <button type="button" className="living-sign" disabled={state==="idle"} data-state={state}
-                  title={label} aria-label={"Inspect "+label} onClick={()=>inspect(role)}>
+                  title={source?label+" · "+source:label} aria-label={"Inspect "+label} aria-describedby={source?descriptionId+station:undefined}
+                  onClick={()=>inspect(role)}>
                   {role}{mission&&<small>{state}</small>}
                 </button>
+                {source&&<span hidden id={descriptionId+station}>{source}</span>}
                 {!!questions.length&&<button type="button" className="living-query" title={questions[0].text}
                   aria-label={"Open unanswered question from "+questions[0].author}
                   onClick={()=>showQuestion(questions[0].id)}>?</button>}

@@ -183,6 +183,10 @@
 }
 .living-person {position:absolute;width:clamp(36px,7cqw,100px);aspect-ratio:1;transform:translate(-50%,-100%)}
 .living-person svg {width:100%;height:100%}
+.living-parcel {
+  position:absolute;bottom:100%;left:50%;transform:translateX(-50%);white-space:nowrap;pointer-events:none;
+  background:#20213c;color:#ffcf59;padding:2px 5px;border-radius:3px;font-size:clamp(11px,1.7cqw,14px);
+}
 .living-stop {position:absolute;z-index:550;transform:translate(-50%,3px);white-space:nowrap}
 .living-sign {
   display:block;background:#20213cf5;color:#fff6df;padding:3px 7px;font-size:clamp(12px,2cqw,16px);

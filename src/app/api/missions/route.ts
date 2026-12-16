@@ -26,6 +26,7 @@ async function read(id:string) {
   const m:Mission=JSON.parse(data);
   if(activeMission(m)) {
     if(Date.now()-(await fs.stat(file)).mtimeMs>120000) {
+      for(const job of m.jobs) delete job.activity;
       m.status="failed";
       m.error="Worker stopped reporting. Check worktrees before retrying.";
     } else {
@@ -233,6 +234,7 @@ export async function POST(req:Request) {
     }
     const worker=path.join(process.cwd(),"scripts","mission-worker.mjs");
     if(!await exists(worker)) return fail("Missing mission worker",500);
+    for(const job of m.jobs) delete job.activity;
     m.runId=randomUUID();
     await write(m);
     const child=spawn("/bin/zsh",["-lic",'exec node "$1" "$2"',"agent-deck",worker,dir],{detached:true,stdio:"ignore"});
@@ -244,6 +246,7 @@ export async function POST(req:Request) {
           latest.status="failed";
           latest.error="Mission worker exited unexpectedly. Check Node and your CLI installation.";
         }
+        for(const job of latest.jobs) delete job.activity;
         await write(latest);
       }
     };

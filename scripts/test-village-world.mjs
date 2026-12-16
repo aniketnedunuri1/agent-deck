@@ -36,3 +36,23 @@ test("invalid or stationary trips never start a walk", () => {
   }
   assert.deepEqual(villagePath(2, 2), [STATION_ANCHORS[2]]);
 });
+
+test("expanded activity destinations have separate pads connected by painted roads", async()=>{
+  const {ACTIVITY_STOPS,activityPath}=await import("../src/components/village-map.ts");
+  assert.ok(WORLD_WIDTH>960&&WORLD_HEIGHT>540);
+  assert.equal(WORLD_WIDTH/WORLD_HEIGHT,16/9);
+  const points=[...STATION_ANCHORS.slice(1,3),...Object.values(ACTIVITY_STOPS).flat()];
+  assert.equal(new Set(points).size,8);
+  for(const [a,b] of Object.values(ACTIVITY_STOPS))assert.ok(Math.abs(a.x-b.x)>150);
+  for(const start of points)for(const end of points) {
+    const path=activityPath(start,end);
+    assert.equal(path[0],start);
+    assert.equal(path.at(-1),end);
+    assert.equal(new Set(path).size,path.length);
+    for(const [i,p] of path.entries()){
+      assert.ok(p.x>0&&p.y>0&&p.x<WORLD_WIDTH&&p.y<WORLD_HEIGHT);
+      if(i)assert.ok(ROADS.some(road=>road.includes(p)&&road.includes(path[i-1])&&
+        Math.abs(road.indexOf(p)-road.indexOf(path[i-1]))===1));
+    }
+  }
+});

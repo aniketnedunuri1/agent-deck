@@ -1,34 +1,110 @@
 import { spawn } from "node:child_process";
 import { existsSync, readFileSync, rmSync } from "node:fs";
 
-export async function runAgent({agent, model="", review, input, cwd, last, stopped, onUsage, onLimit}) {
+function commandKind(command) {
+  const shell = typeof command === "string" ? command.toLowerCase().replace(/^\S*(?:bash|zsh|sh)\s+-[lc]+\s+['"]?/, "") : "";
+  const parts = shell.slice(0,8192).split(/&&|\|\||[;|\n]/).map(s => s.trim().replace(/^(?:\w+=\S+\s+)*(?:[\w./-]+\/)?/, ""));
+  if (parts.some(s => /^(?:(?:npm|pnpm|yarn|bun|cargo|go|swift|deno)\s+(?:run\s+)?(?:test|check|lint|typecheck)\b|node\s+(?:--test|scripts\/test)|(?:npx\s+|python3? -m )?(?:pytest|unittest|jest|vitest|playwright test|tsc|eslint)\b)/.test(s))) return "testing";
+  if (parts.some(s => /^(?:apply_patch|patch|tee|touch|mkdir|mv|cp|rm|sed -i|git apply)\b|\s>+\s*[^&]/.test(s))) return "editing";
+  const primary = parts.find(s => !/^(?:cd|pwd|set)(?:\s|$)/.test(s)) ?? parts[0];
+  return /^(?:cat|less|head|tail|rg|grep|ag|find|fd|ls|pwd|wc|stat|sed|awk|tree|git\s+(?:status|diff|show|log|grep|ls-files))\b/.test(primary) ? "reading" : "terminal";
+}
+
+function toolKind(name, input) {
+  const tool = typeof name === "string" ? name.toLowerCase().split(/__|\./).at(-1) : "";
+  if (/^(bash|exec_command|shell|shell_command)$/.test(tool)) return commandKind(input?.command ?? input?.cmd);
+  if (/^(read|search|glob|grep|list|web|fetch|open)/.test(tool)) return "reading";
+  if (/^(edit|multiedit|write_file|write$|apply_patch|notebookedit|create_file)/.test(tool)) return "editing";
+  return /^(run_?)?tests?\b/.test(tool) ? "testing" : "terminal";
+}
+
+// One decoder per process. Never forward tool payloads to mission state.
+export function agentStream(agent, {onActivity, onLimit, onResult, onUsage}) {
+  let pending = "";
+  const seen = new Set();
+  function emit(id, kind) {
+    if (!onActivity || !kind) return;
+    if (typeof id === "string" && id.length <= 256) {
+      if (seen.has(id)) return;
+      seen.add(id);
+      if (seen.size > 1024) seen.delete(seen.values().next().value);
+    }
+    onActivity(kind);
+  }
+  return (chunk) => {
+    const lines = (pending + chunk).split("\n");
+    pending = lines.pop().slice(-2_000_000);
+    for (const line of lines) {
+      let event;
+      try { event = JSON.parse(line); } catch { continue; }
+      if (agent === "claude") {
+        if (event?.type === "rate_limit_event") onLimit?.(event.rate_limit_info);
+        if (event?.type === "result") onResult?.(event);
+        const blocks = event?.message?.content;
+        if (onActivity && event?.type === "assistant" && Array.isArray(blocks)) {
+          for (const block of blocks) if (block?.type === "tool_use") emit(block.id, toolKind(block.name, block.input));
+        }
+      } else {
+        if (event?.type === "turn.completed" && event.usage) onUsage?.(event.usage);
+        if (!onActivity || !["item.started","item.completed"].includes(event?.type)) continue;
+        const item = event.item;
+        switch (item?.type) {
+          case "command_execution": emit(item.id, commandKind(item.command)); break;
+          case "file_change": emit(item.id, "editing"); break;
+          case "web_search": emit(item.id, "reading"); break;
+          case "mcp_tool_call": emit(item.id, toolKind(item.tool, item.arguments)); break;
+        }
+      }
+    }
+  };
+}
+
+// Publish the first change immediately and only the latest in each cooldown.
+export function jobActivity(job, save) {
+  let timer, latest, closed = false;
+  function flush() {
+    timer = undefined;
+    if (closed || job.state !== "working" || latest === job.activity?.kind) return;
+    job.activity = {kind:latest, marker:Date.now()};
+    save();
+    timer = setTimeout(flush, 2500);
+  }
+  return {
+    update(kind) {
+      if (!["reading","testing","editing","terminal"].includes(kind)) return;
+      latest = kind;
+      if (!timer) flush();
+    },
+    close() {
+      closed = true;
+      clearTimeout(timer);
+      delete job.activity;
+    },
+  };
+}
+
+export async function runAgent({agent, model="", review, input, cwd, last, stopped, onUsage, onLimit, onActivity}) {
   if (stopped()) throw new Error("Stopped");
   rmSync(last,{force:true});
   const select=model?["--model",model]:[];
   const args = agent === "codex"
-    ? ["exec", ...select, ...(onUsage ? ["--json"] : []), "--color", "never", "--sandbox", review ? "read-only" : "workspace-write",
+    ? ["exec", ...select, ...(onUsage || onActivity ? ["--json"] : []), "--color", "never", "--sandbox", review ? "read-only" : "workspace-write",
        "--output-last-message", last, "-"]
-    : ["--print", ...select, "--output-format", ...(onLimit?["stream-json","--verbose"]:["json"]), "--strict-mcp-config",
+    : ["--print", ...select, "--output-format", ...(onLimit || onActivity?["stream-json","--verbose"]:["json"]), "--strict-mcp-config",
        "--permission-mode", review ? "dontAsk" : "acceptEdits",
        "--tools", review ? "Read,Glob,Grep" : "Read,Glob,Grep,Edit,Write,Bash"];
   const child = spawn(agent, args, {cwd, detached: true, stdio: "pipe"});
   let output = "", errors = "", timedOut = false;
   child.stdout.setEncoding("utf8");
   child.stderr.setEncoding("utf8");
-  let streamed, pending="";
+  let streamed;
+  const decode = (agent === "claude" ? onLimit : onUsage) || onActivity
+    ? agentStream(agent, {onActivity, onLimit, onUsage, onResult:event=>{streamed=event;}})
+    : undefined;
   child.stdout.on("data", text => {
-    if(agent==="claude" && onLimit) {
-      const lines=(pending+text).split("\n");
-      pending=lines.pop();
-      for(const line of lines) {
-        let event;
-        try {event=JSON.parse(line);} catch {continue;}
-        if(event?.type==="rate_limit_event")onLimit(event.rate_limit_info);
-        if(event?.type==="result")streamed=event;
-      }
-      pending=pending.slice(-2_000_000);
-    }
-    if (agent === "claude" || onUsage) output = (output + text).slice(-2_000_000); });
+    if (decode) decode(text);
+    else if (agent === "claude") output = (output + text).slice(-2_000_000);
+  });
   child.stderr.on("data", text => { errors = (errors + text).slice(-2000); });
   child.stdin.on("error", () => {}); // An early CLI failure can close stdin before the prompt.
   child.stdin.end(input);
@@ -49,22 +125,16 @@ export async function runAgent({agent, model="", review, input, cwd, last, stopp
       child.once("error", reject);
       child.once("close", resolve);
     });
+    decode?.("\n");
     if (timedOut) throw new Error("The agent reached its 30-minute limit.");
     if (stopped()) throw new Error("Stopped");
     let reply;
     if (agent === "claude") {
       let response;
-      try { response = streamed??JSON.parse(pending.trim()||output); } catch { /* report invalid output below */ }
+      try { response = streamed??JSON.parse(output); } catch { /* report invalid output below */ }
       if (response?.is_error) throw new Error(response.result || "Claude reported an error.");
       reply = response?.result;
       if (response?.usage) onUsage?.(response.usage,response.total_cost_usd);
-    }
-    if (agent === "codex" && onUsage) {
-      for (const line of output.split("\n")) {
-        let event;
-        try { event = JSON.parse(line); } catch { continue; }
-        if (event.type === "turn.completed" && event.usage) onUsage(event.usage);
-      }
     }
     if (code !== 0) throw new Error(errors.trim().slice(-700) || agent + " exited without completing the task.");
     if (agent === "codex" && existsSync(last)) reply = readFileSync(last, "utf8");

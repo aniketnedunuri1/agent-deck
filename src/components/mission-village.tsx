@@ -1,6 +1,6 @@
 import { VillageWorld } from "./village-world";
 import { VillageCharacter } from "./village-characters";
-import { STATION_ANCHORS, WORLD_WIDTH, WORLD_HEIGHT, type VillagePoint } from "./village-map";
+import { LANDMARKS, STATION_ANCHORS, WORLD_WIDTH, WORLD_HEIGHT, type VillagePoint } from "./village-map";
 import { villageFrame, villageRoutes, type VillageRoute } from "./village-routes";
 import { Fragment, memo, useEffect, useId, useRef, useState, type CSSProperties, type Ref } from "react";
 import type { Mission } from "@/lib/missions";
@@ -58,6 +58,12 @@ export function ClassicVillage({mission,posts,inspect,showQuestion,ref}:Props & 
 
 const position=({x,y}:VillagePoint)=>({left:x/WORLD_WIDTH*100+"%",top:y/WORLD_HEIGHT*100+"%"});
 const Person=memo(VillageCharacter);
+// Leave room below the archive for both reading badges, including at minimum zoom.
+const landmarks=[
+  {name:"Archive",point:LANDMARKS.reading,offset:200},
+  {name:"Terminal",point:LANDMARKS.terminal,offset:86},
+  {name:"Test grounds",point:LANDMARKS.testing,offset:184},
+];
 
 // Only the traveling sprite samples the monotonic clock between snapshots.
 function Traveler({route,paused,inspect}:{route:VillageRoute;paused:boolean;inspect:Props["inspect"]}) {
@@ -65,19 +71,20 @@ function Traveler({route,paused,inspect}:{route:VillageRoute;paused:boolean;insp
   const {station,role,startedAt,endsAt}=route;
   useEffect(()=>{
     if(paused||endsAt<=startedAt)return;
-    const origin=performance.now();
     let id=requestAnimationFrame(step);
     function step(now:number) {
-      const elapsed=Math.max(0,now-origin);
-      setTime(elapsed);
-      if(elapsed<endsAt)id=requestAnimationFrame(step);
+      setTime(now);
+      if(now<endsAt)id=requestAnimationFrame(step);
     }
     return ()=>cancelAnimationFrame(id);
   },[paused,startedAt,endsAt]);
   const frame=villageFrame(route,paused?endsAt:Math.max(time,startedAt));
+  const away=route.destination!==STATION_ANCHORS[station];
   return <button type="button" className="living-person" style={{...position(frame),zIndex:frame.y}}
-    disabled={route.state==="idle"} aria-label={role} tabIndex={-1} title={role} onClick={()=>inspect(role)}>
+    disabled={route.state==="idle"} aria-label={role} tabIndex={-1} title={[role,route.activity].filter(Boolean).join(" · ")} onClick={()=>inspect(role)}>
     {frame.pose==="carry"&&route.sourceRole&&<span className="living-parcel">From {route.sourceRole}</span>}
+    {away&&(frame.pose==="work"||frame.pose==="wait")&&
+      <span className="living-away">{role}<small>{frame.pose==="wait"?"Question":route.activity}</small></span>}
     <Person station={station} pose={frame.pose} direction={frame.direction} paused={paused}/>
   </button>;
 }
@@ -90,6 +97,7 @@ export function Village({classic,setClassic,active=true,...props}:ViewProps) {
   const viewport=useRef<HTMLDivElement>(null);
   const [visible,setVisible]=useState<boolean>();
   const [reduced,setReduced]=useState(true);
+  const [expanded,setExpanded]=useState(false);
   const [zoom,setZoom]=useState(1);
   const drag=useRef<{x:number;y:number;left:number;top:number;moved:boolean}|null>(null);
   useEffect(()=>{
@@ -114,8 +122,8 @@ export function Village({classic,setClassic,active=true,...props}:ViewProps) {
     };
   },[classic]);
   const paused=!active||!visible||reduced;
-  // Each keyed traveler owns its elapsed clock. Reconcile at t=0 so render
-  // stays deterministic and polling preserves the clock of an existing trip.
+  // Sample the same clock as requestAnimationFrame only on new snapshots.
+  // Stable trips retain absolute leg times across mission and board polls.
   // Until visibility is known, render a static preview without consuming the
   // first trip. Later hidden snapshots do consume trips, including in Classic.
   const instant=paused||classic;
@@ -124,7 +132,8 @@ export function Village({classic,setClassic,active=true,...props}:ViewProps) {
   }));
   if(snapshot.mission!==mission||snapshot.posts!==posts||snapshot.instant!==instant||snapshot.visible!==visible) {
     const previous=snapshot.visible===undefined?[]:snapshot.routes;
-    setSnapshot({mission,posts,instant,visible,routes:villageRoutes(mission,posts,0,previous,instant)});
+    const frameTime=Number(document.timeline?.currentTime ?? 0);
+    setSnapshot({mission,posts,instant,visible,routes:villageRoutes(mission,posts,frameTime,previous,instant)});
   }
   const {routes}=snapshot;
 
@@ -138,17 +147,25 @@ export function Village({classic,setClassic,active=true,...props}:ViewProps) {
     setZoom(next);
   }
 
-  return <div className="living-shell" data-paused={paused}>
+  return <div className="living-shell" data-paused={paused} data-expanded={active&&!classic&&expanded}>
     <div className="living-tools" role="group" aria-label="Village view">
       <button type="button" aria-pressed={!classic} onClick={()=>setClassic(false)}>Living</button>
-      <button type="button" aria-pressed={classic} onClick={()=>{setZoom(1);setClassic(true);}}>Classic</button>
+      <button type="button" aria-pressed={classic} onClick={()=>{setExpanded(false);setZoom(1);setClassic(true);}}>Classic</button>
       {!classic&&<>
+        {mission&&<button type="button" aria-pressed={expanded} onClick={()=>{resize(1);setExpanded(!expanded);}}>
+          {expanded?"Collapse":"Expand"}
+        </button>}
         <button type="button" className="living-minus" aria-label="Zoom out" disabled={zoom<=1} onClick={()=>resize(zoom-.5)}>−</button>
         <button type="button" aria-label="Zoom in" disabled={zoom>=3} onClick={()=>resize(zoom+.5)}>+</button>
         <button type="button" title="Reset zoom and position" onClick={()=>resize(1)}>Reset</button>
       </>}
     </div>
     {classic?<ClassicVillage {...props} ref={viewport}/>:<>
+      {routes.some(r=>r.activity)&&<div className="living-activities">
+        {routes.map(r=>r.activity&&<button type="button" key={r.role} onClick={()=>inspect(r.role)}>
+          {r.role} · {r.activity}
+        </button>)}
+      </div>}
       <div ref={viewport} className="living-viewport" role="group" tabIndex={0}
         aria-label="Mission village. Drag or use arrow keys to pan. Select an agent to inspect."
         onKeyDown={e=>{
@@ -174,17 +191,20 @@ export function Village({classic,setClassic,active=true,...props}:ViewProps) {
         onClickCapture={e=>{if(e.detail&&drag.current?.moved)e.stopPropagation();drag.current=null;}}>
         <div className="living-map">
           <VillageWorld paused={paused}/>
+          {landmarks.map(({name,point,offset})=>
+            <span className="living-landmark" key={name} style={position({...point,y:point.y-offset})}>{name}</span>)}
           {routes.map(route=>{
             const {station,role,state,work,questions}=route;
+            const away=route.destination!==STATION_ANCHORS[station];
             const source=state==="working"&&route.sourceRole?"From "+route.sourceRole:undefined;
-            const label=[role,state,work].filter(Boolean).join(" · ");
+            const label=[role,state,work,route.activity].filter(Boolean).join(" · ");
             return <Fragment key={station}>
-              <Traveler key={route.attempt+":"+route.endsAt} route={route} paused={paused} inspect={inspect}/>
+              <Traveler key={route.attempt} route={route} paused={paused} inspect={inspect}/>
               <div className="living-stop" style={position(STATION_ANCHORS[station])}>
-                <button type="button" className="living-sign" disabled={state==="idle"} data-state={state}
+                <button type="button" className="living-sign" disabled={state==="idle"} data-state={away?"away":state}
                   title={source?label+" · "+source:label} aria-label={"Inspect "+label} aria-describedby={source?descriptionId+station:undefined}
                   onClick={()=>inspect(role)}>
-                  {role}{mission&&<small>{state}</small>}
+                  {away?"Workshop "+station:role}{mission&&!away&&<small>{state}</small>}
                 </button>
                 {source&&<span hidden id={descriptionId+station}>{source}</span>}
                 {!!questions.length&&<button type="button" className="living-query" title={questions[0].text}

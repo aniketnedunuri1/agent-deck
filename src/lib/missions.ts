@@ -9,6 +9,7 @@ export const followUpLimit=2;
 export type Job = {
   size?:"small"|"medium"|"large";
   addedByPlanner?:boolean; reason?:string;
+  activity?:{kind:"reading"|"editing"|"testing"|"terminal"; marker:number};
   workshop?:number; assignment?:Assignment; title:string; depends:number[]; state:"waiting"|"working"|"done"|"failed"|"built";
   commit?:string; report?:string; error?:string; path?:string;
 };

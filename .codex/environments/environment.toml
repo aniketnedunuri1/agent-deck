@@ -1,0 +1,16 @@
+version = 1
+name = "Agent Deck"
+
+[setup]
+script = ""
+
+[[actions]]
+name = "Ship to main"
+icon = "run"
+command = """
+if [ -s "${NVM_DIR:-$HOME/.nvm}/nvm.sh" ]; then
+  . "${NVM_DIR:-$HOME/.nvm}/nvm.sh"
+  nvm use 24 || exit 1
+fi
+npm run ship
+"""

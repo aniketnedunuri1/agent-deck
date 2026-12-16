@@ -8,7 +8,7 @@
   user-select: none;
 }
 
-/* One SVG unit per pixel. Only one boot leaves the ground at a time. */
+/* One SVG unit per pixel. Only one foot leaves the ground at a time. */
 .village-character[data-moving="true"] .vc-step-a,
 .village-character[data-moving="true"] .vc-step-b {
   animation: vc-stride 560ms steps(1) infinite;
@@ -22,20 +22,32 @@
   animation: vc-rise 280ms steps(1) infinite;
 }
 
-.village-character[data-pose="walk"] .vc-swing {
-  animation: vc-swing 560ms steps(1) infinite;
+.village-character .vc-hover {
+  animation: vc-hover 2.4s steps(1) infinite;
 }
 
-.village-character[data-pose="idle"] .vc-head {
+.village-character[data-moving="true"] .vc-hover {
+  animation-duration: 840ms;
+}
+
+.village-character .vc-flame {
+  animation: vc-flicker 480ms steps(1) infinite;
+}
+
+.village-character .vc-sparks {
+  animation: vc-spark 2.8s steps(1) infinite;
+}
+
+.village-character[data-pose="work"] .vc-sparks {
+  animation-duration: 920ms;
+}
+
+.village-character[data-pose="idle"] .vc-body .vc-head {
   animation: vc-rise 3400ms steps(1) infinite;
 }
 
 .village-character[data-pose="wait"] .vc-head {
   animation: vc-glance 4600ms steps(1) infinite;
-}
-
-.village-character[data-pose="work"] .vc-prop {
-  animation: vc-lift 920ms steps(1) infinite;
 }
 
 .village-character[data-pose="work"] .vc-head {
@@ -49,10 +61,21 @@
   75% { transform: none; }
 }
 
-@keyframes vc-swing {
-  0% { transform: translateX(2px); }
-  25%, 75% { transform: none; }
-  50% { transform: translateX(-1px); }
+@keyframes vc-hover {
+  25%, 75% { transform: translateY(-1px); }
+  50% { transform: translateY(-2px); }
+}
+
+@keyframes vc-flicker {
+  25% { transform: translate(-1px, -1px); }
+  50% { transform: translateY(-2px); }
+  75% { transform: translateX(1px); }
+}
+
+@keyframes vc-spark {
+  0%, 35%, 65%, 100% { opacity: 0; }
+  45% { opacity: 1; transform: translateY(1px); }
+  55% { opacity: 1; transform: translateY(-1px); }
 }
 
 @keyframes vc-rise {
@@ -65,20 +88,13 @@
   90% { transform: none; }
 }
 
-@keyframes vc-lift {
-  20% { transform: translate(-1px, -1px); }
-  35% { transform: translate(-1px, -3px); }
-  55% { transform: translateY(1px); }
-  70% { transform: none; }
-}
-
 @keyframes vc-nod {
   55% { transform: translateY(1px); }
   75% { transform: none; }
 }
 
 .village-character[data-paused="true"][data-pose] g {
-  animation-play-state: paused;
+  animation-play-state: paused !important;
 }
 
 @media (prefers-reduced-motion: reduce) {

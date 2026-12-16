@@ -181,7 +181,7 @@
   position:relative;isolation:isolate;aspect-ratio:16/9;container-type:inline-size;
   width:calc(max(100%,400px) * var(--zoom,1));
 }
-.living-person {position:absolute;width:clamp(36px,7cqw,100px);aspect-ratio:1;transform:translate(-50%,-100%)}
+.living-person {position:absolute;width:clamp(39px,8.4cqw,110px);aspect-ratio:1;transform:translate(-50%,-100%)}
 .living-person svg {width:100%;height:100%}
 .living-parcel {
   position:absolute;bottom:100%;left:50%;transform:translateX(-50%);white-space:nowrap;pointer-events:none;

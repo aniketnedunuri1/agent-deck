@@ -1,11 +1,36 @@
 import { spawn } from "node:child_process";
 import { existsSync, readFileSync, rmSync } from "node:fs";
 
+// Only unwrap a single quoted shell program. Inside it, quoted arguments
+// are opaque: separators and redirects in data aren't shell operators.
+function shellParts(command) {
+  if (typeof command !== "string" || command.length > 8192) return [];
+  let shell = command.trim();
+  const wrapper = /^(?:[\w./-]+\/)?(?:bash|zsh|sh)\s+-(?:l?c|cl)\s+/.exec(shell);
+  if (wrapper) {
+    const arg = shell.slice(wrapper[0].length);
+    if (/^'[^']*'$/.test(arg)) shell = arg.slice(1,-1);
+    else if (/^"(?:[^"\\$`]|\\.)*"$/.test(arg)) shell = arg.slice(1,-1).replace(/\\(["\\$`])/g,"$1");
+    else return [];
+  }
+  shell = shell.trim();
+  if (/^(?:[\w./-]+\/)?apply_patch(?:\s|$)/.test(shell)) return ["apply_patch"];
+  if (shell.includes("$(") || shell.includes("`")) return [];
+  const masked = shell.replace(/'[^']*'|"(?:[^"\\]|\\[\s\S])*"|\\[\s\S]/g, token =>
+    /^['"]\/dev\/null['"]$/.test(token) ? "/dev/null" : "_");
+  if (/['"\\`()]|\$\{|<<|(?:^|\s)#/.test(masked)) return [];
+  return masked.toLowerCase().split(/&&|\|\||[;|\n]/)
+    .map(s => s.trim().replace(/^(?:\w+=\S+\s+)*(?:[\w./-]+\/)?/, ""));
+}
+
 function commandKind(command) {
-  const shell = typeof command === "string" ? command.toLowerCase().replace(/^\S*(?:bash|zsh|sh)\s+-[lc]+\s+['"]?/, "") : "";
-  const parts = shell.slice(0,8192).split(/&&|\|\||[;|\n]/).map(s => s.trim().replace(/^(?:\w+=\S+\s+)*(?:[\w./-]+\/)?/, ""));
+  const parts = shellParts(command);
+  if (!parts.length) return "terminal";
   if (parts.some(s => /^(?:(?:npm|pnpm|yarn|bun|cargo|go|swift|deno)\s+(?:run\s+)?(?:test|check|lint|typecheck)\b|node\s+(?:--test|scripts\/test)|(?:npx\s+|python3? -m )?(?:pytest|unittest|jest|vitest|playwright test|tsc|eslint)\b)/.test(s))) return "testing";
-  if (parts.some(s => /^(?:apply_patch|patch|tee|touch|mkdir|mv|cp|rm|sed -i|git apply)\b|\s>+\s*[^&]/.test(s))) return "editing";
+  if (parts.some(s => /^(?:apply_patch|patch|tee|touch|mkdir|mv|cp|rm|sed -i|git apply)\b/.test(s))) return "editing";
+  // Only count stdout writes to ordinary files. Ignore descriptor copies,
+  // stderr logs and discarded output, even alongside a real read or search.
+  if (parts.some(s => /(?:^|\s)1?>{1,2}\s*(?!\/dev\/null(?:\s|$))[\w./~-]/.test(s))) return "editing";
   const primary = parts.find(s => !/^(?:cd|pwd|set)(?:\s|$)/.test(s)) ?? parts[0];
   if (/^(?:rg|grep|ag|find|fd|git grep)\b/.test(primary)) return "search";
   return /^(?:cat|less|head|tail|ls|pwd|wc|stat|sed|awk|tree|git\s+(?:status|diff|show|log|ls-files))\b/.test(primary) ? "reading" : "terminal";

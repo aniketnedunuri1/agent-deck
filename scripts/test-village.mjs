@@ -805,3 +805,66 @@ test("retries remove unfinished traces and keep completed workers and original l
   const html=renderToStaticMarkup(createElement(MissionTrace,{mission:m,role:"Builder 2"}));
   assert.doesNotMatch(html,/report returned|Apply edit/);
 });
+
+test("displaced builders retain a frozen trip until visible and answered",()=>{
+  for (const replyWhileAway of [false,true]) {
+    const m={...mission("running","working","waiting","done","working"),id:"one",runId:"first"};
+    m.jobs.forEach((job,i)=>job.workshop=i%2+1);
+    const worker=m.jobs[3];
+    worker.activity={kind:"reading",marker:1};
+    const q={author:"Builder 4",kind:"question",id:"q"};
+    const answered=[q,{kind:"reply",replyTo:q.id}];
+    let routes=villageRoutes(m,[],0);
+    const at=routes[2].handoffEnd+220;
+    const frame=villageFrame(routes[2],at);
+    assert.equal(frame.pose,"walk");
+    routes=villageRoutes(m,[q],at,routes);
+    m.jobs[1].state="working";
+    worker.activity.kind="terminal";
+    for (let i=1;i<=10;i++) {
+      routes=villageRoutes(structuredClone(m),i>1 && replyWhileAway ? answered : [q],at+i*1000,routes);
+      assert.equal(routes[2].role,"Builder 2");
+      assert.equal(routes[0].displaced.size,1);
+      assert.equal("displaced" in [...routes[0].displaced.values()][0],false);
+    }
+    const later=at+12000;
+    assert.equal(villageRoutes({...m,runId:"retry"},[],later,routes)[0].displaced.size,0);
+    worker.state="done";
+    assert.equal(villageRoutes(m,[],later,routes)[0].displaced.size,0);
+    worker.state="working";
+    m.jobs[1].state="done";
+    if (!replyWhileAway) {
+      routes=villageRoutes(m,[q],later,routes);
+      assert.deepEqual(villageFrame(routes[2],later+500),{...frame,pose:"wait"});
+    }
+    routes=villageRoutes(m,answered,later+1000,routes);
+    assert.equal(routes[0].displaced.size,0);
+    assert.equal(routes[2].role,"Builder 4");
+    assert.deepEqual(villageFrame(routes[2],later+1000),frame);
+    assert.equal(routes[2].activity,"terminal");
+    assert.deepEqual(villageFrame(routes[2],routes[2].endsAt),{...routes[2].destination,pose:"work",direction:"se"});
+  }
+});
+
+test("shell activity distinguishes quoted examples and discarded output from real actions",()=>{
+  const cases=[
+    ['echo "a; npm test"',"terminal"],
+    ["echo 'hello && apply_patch | touch file'","terminal"],
+    [`/bin/zsh -lc 'echo "a; npm test"'`,"terminal"],
+    [String.raw`/bin/bash -lc "echo \"a; touch private\""`,"terminal"],
+    ["echo 'unterminated; npm test","terminal"],
+    ["echo ok > /dev/null 2>&1","terminal"],
+    ["echo ok 2> errors","terminal"],
+    ["cat private 2>> /dev/null","reading"],
+    ["rg 'text > file; npm test' src > /dev/null","reading"],
+    [`/bin/zsh -lc 'cd repo && git diff > /dev/null 2>&1'`,"reading"],
+    ["echo ok > file","editing"],
+    ["apply_patch <<'PATCH'\n+echo hi; npm test\nPATCH","editing"],
+    [`/bin/bash -lc 'echo "example; touch x" && npm test > /dev/null'`,"testing"],
+  ];
+  const codex=cases.map(([command],i)=>({type:"item.started",item:{type:"command_execution",command,id:String(i)}}));
+  const content=cases.map(([command],i)=>({type:"tool_use",id:String(i),name:"Bash",input:{command}}));
+  const expected=cases.map(([,kind])=>kind);
+  assert.deepEqual(streamFixture("codex",codex).kinds,expected);
+  assert.deepEqual(streamFixture("claude",[{type:"assistant",message:{content}}]).kinds,expected);
+});

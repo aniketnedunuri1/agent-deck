@@ -75,7 +75,7 @@ export function ShipProject({ sessionKey }: { sessionKey: string }) {
           <DialogDescription>
             {result
               ? result.message
-              : "Include changes from every session sharing this checkout. Agent Deck commits the files, opens a GitHub PR and requests a merge."}
+              : "Only files that match recorded edits in this chat are included. Shell edits, deletions and mixed changes are skipped. Review the list before merging."}
           </DialogDescription>
         </DialogHeader>
         {busy === "preview" && (
@@ -93,9 +93,12 @@ export function ShipProject({ sessionKey }: { sessionKey: string }) {
                 <div className="break-all font-mono text-xs">{preview.branch} → PR → main</div>
               </div>
               <pre className="max-h-36 overflow-auto border-t bg-muted/50 p-3 text-xs">
-                {preview.files || "No changes to ship."}
+                {preview.files || "No verified changes from this chat."}
               </pre>
             </div>
+            {preview.skipped > 0 && (
+              <p role="status">Skipped {preview.skipped} files that could not be verified.</p>
+            )}
             {preview.files && (
               <>
                 <label className="grid gap-1.5 font-medium">

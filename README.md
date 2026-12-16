@@ -266,6 +266,6 @@ runs independently of the laptop.
 
 ## Ship to main
 
-Use **Ship to main** in the Codex project actions, or run `npm run ship -- "Describe the change"` with Node 24 and an authenticated GitHub CLI. Review `git status` first. This publishes all local commits ahead of origin/main and all working changes, including untracked files that Git doesn't ignore.
+Use **Ship to main** in a Codex or Claude chat and review the file list. With Node 24 and an authenticated GitHub CLI, `npm run ship -- "Describe the change"` uses the active `CODEX_THREAD_ID`. Without a matching transcript it stops.
 
-The action creates a temporary ship branch, runs tests and TypeScript checks, and opens a PR with commit messages, a diff summary and check results. It immediately requests a merge of the tested commit. If checks or GitHub rules block it, address the issue and retry on the ship branch. The action reuses its open PR. Start with a branch that includes the latest origin/main.
+Agent Deck replays successful text edits against origin/main and includes only files whose current contents match. Shell-only edits, deletions, ambiguous patches and files with mixed edits may be skipped. The PR starts at origin/main, excludes unrelated commits and runs checks in a separate directory. After merging, sync manually if your branch or staging area prevents an automatic update.

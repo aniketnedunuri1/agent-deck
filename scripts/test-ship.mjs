@@ -53,19 +53,146 @@ test("preview, reject stale approval, publish reviewed commit and retry a blocke
     };
     return JSON.stringify(pull);
   };
-  const preview = async () => (await shipProject(dir, undefined, run)).preview;
+  const chat = { cwd: dir, sessionId: "chat", agent: "codex", transcript: join(dir, ".git", "chat.jsonl") };
+  function record(text) {
+    writeFileSync(
+      chat.transcript,
+      [
+        { type: "session_meta", payload: { id: "chat", cwd: dir } },
+        {
+          type: "response_item",
+          payload: { type: "message", role: "user", content: [{ text: "other.txt" }] },
+        },
+        {
+          type: "response_item",
+          payload: {
+            type: "custom_tool_call",
+            name: "apply_patch",
+            call_id: "1",
+            input: "*** Begin Patch\n*** Add File: note.txt\n+" + text + "\n*** End Patch",
+          },
+        },
+        {
+          type: "response_item",
+          payload: {
+            type: "custom_tool_call_output",
+            call_id: "1",
+            output: "Success. Updated the following files:",
+          },
+        },
+      ]
+        .map((e) => JSON.stringify(e))
+        .join("\n"),
+    );
+  }
+  record("one");
+  const preview = async () => (await shipProject(chat, undefined, run)).preview;
   assert.equal((await preview()).files, "");
-  writeFileSync(join(dir, "note.txt"), "one");
+  writeFileSync(join(dir, "note.txt"), "one\n");
   const first = await preview();
   assert.equal(git("status", "--porcelain"), "?? note.txt");
-  writeFileSync(join(dir, "note.txt"), "two");
-  await assert.rejects(shipProject(dir, first, run), /changed/);
+  writeFileSync(join(dir, "note.txt"), "two\n");
+  assert.equal((await preview()).files, "");
+  await assert.rejects(shipProject(chat, first, run), /changed/);
   assert.equal(pushed, undefined);
-  const result = await shipProject(dir, { ...(await preview()), description: "Reviewed change" }, run);
+  record("two");
+  writeFileSync(join(dir, "other.txt"), "unrelated");
+  git("add", "other.txt");
+  writeFileSync(join(dir, "untracked.txt"), "private");
+  assert.equal((await preview()).files, "A\tnote.txt");
+  const result = await shipProject(chat, { ...(await preview()), description: "Reviewed change" }, run);
   assert.equal(result.url, "https://github.com/example/project/pull/42");
   assert.equal(result.message, "Required review");
   assert.equal(git("show", pushed + ":note.txt"), "two");
+  assert.equal(git("ls-tree", "--name-only", pushed), "note.txt");
+  assert.equal(git("diff", "--cached", "--name-only"), "other.txt");
+  git("reset", "HEAD", "--", "other.txt");
   blocked = false;
-  assert.equal((await shipProject(dir, await preview(), run)).merged, true);
-  assert.equal(git("status", "--porcelain"), "");
+  assert.equal((await shipProject(chat, await preview(), run)).merged, true);
+  assert.equal(git("status", "--porcelain"), "?? other.txt\n?? untracked.txt");
+});
+
+test("replay only this chat's edits against main, even with local commits", async (t) => {
+  const dir = mkdtempSync(join(realpathSync(tmpdir()), "deck-scope-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const run = async (cwd, [tool, ...args], index) => {
+    if (args[0] === "remote") return "git@github.com:example/project.git";
+    if (args[0] === "fetch") return "";
+    return execFileSync(tool, args, {
+      cwd,
+      encoding: "utf8",
+      env: index ? { ...process.env, GIT_INDEX_FILE: index } : process.env,
+    }).trimEnd();
+  };
+  const git = (...args) => run(dir, ["git", ...args]);
+  await git("init", "-b", "main");
+  await git("config", "user.name", "Test");
+  await git("config", "user.email", "test@example.com");
+  const file = join(dir, "shared.txt");
+  writeFileSync(file, "first\nsecond\n");
+  await git("add", "shared.txt");
+  await git("commit", "-m", "initial");
+  await git("update-ref", "refs/remotes/origin/main", "HEAD");
+  writeFileSync(join(dir, "elsewhere"), "another session");
+  await git("add", "elsewhere");
+  await git("commit", "-m", "unrelated");
+  const chat = { agent: "codex", sessionId: "a", cwd: dir, transcript: join(dir, ".git", "session") };
+  const patch = "*** Begin Patch\n*** Update File: shared.txt\n@@\n-first\n+mine\n second\n*** End Patch";
+  writeFileSync(
+    chat.transcript,
+    [
+      { type: "session_meta", payload: { id: "a", cwd: dir } },
+      {
+        type: "response_item",
+        payload: {
+          type: "custom_tool_call",
+          name: "exec",
+          call_id: "x",
+          input: "text(await tools.apply_patch(`" + patch + "`))",
+        },
+      },
+      {
+        type: "response_item",
+        payload: {
+          type: "custom_tool_call_output",
+          call_id: "x",
+          output: [{ text: "Script completed\nOutput:" }, { text: "{}" }],
+        },
+      },
+    ]
+      .map((e) => JSON.stringify(e))
+      .join("\n"),
+  );
+  const preview = async () => (await shipProject(chat, undefined, run)).preview;
+  writeFileSync(file, "mine\nsecond\n");
+  assert.equal((await preview()).files, "M\tshared.txt");
+  writeFileSync(file, "mine\nother chat\n");
+  assert.equal((await preview()).files, "");
+  await assert.rejects(shipProject({ ...chat, sessionId: "b" }, undefined, run), /does not match/);
+  chat.agent = "claude";
+  writeFileSync(
+    chat.transcript,
+    [
+      {
+        sessionId: "a",
+        type: "assistant",
+        message: {
+          content: [
+            {
+              type: "tool_use",
+              id: "1",
+              name: "Edit",
+              input: { file_path: file, old_string: "first", new_string: "mine" },
+            },
+          ],
+        },
+      },
+      { sessionId: "a", type: "user", message: { content: [{ type: "tool_result", tool_use_id: "1" }] } },
+    ]
+      .map((e) => JSON.stringify(e))
+      .join("\n"),
+  );
+  assert.equal((await preview()).files, "");
+  writeFileSync(file, "mine\nsecond\n");
+  assert.equal((await preview()).files, "M\tshared.txt");
 });

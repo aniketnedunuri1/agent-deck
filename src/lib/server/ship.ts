@@ -43,7 +43,104 @@ async function command(cwd: string, args: string[], index?: string) {
   }
 }
 
-export async function shipProject(cwd: string, input?: Input, run = command) {
+type Chat = { cwd: string; transcript: string; sessionId: string; agent: string };
+type Edit = { file: string; before?: string; after: string; replaceAll?: boolean };
+
+// Only successful file tools count. Paths mentioned in prompts, shell commands and
+// tool output are not evidence that this chat wrote a file.
+async function chatEdits(chat: Chat) {
+  const edits: Edit[] = [];
+  let identified = chat.agent === "claude";
+  const pending = new Map<string, Edit[]>();
+  const file = await fs.open(chat.transcript);
+  try {
+    for await (const line of file.readLines()) {
+      if (!line.trim()) continue;
+      const entry = JSON.parse(line);
+      if (chat.agent === "claude" && entry.sessionId === chat.sessionId && !entry.isSidechain) {
+        for (const block of Array.isArray(entry.message?.content) ? entry.message.content : []) {
+          const input = block.input;
+          if (entry.type === "assistant" && block.type === "tool_use" && input?.file_path) {
+            if (block.name === "Write")
+              pending.set(block.id, [{ file: input.file_path, after: input.content }]);
+            if (block.name === "Edit")
+              pending.set(block.id, [
+                {
+                  file: input.file_path,
+                  before: input.old_string,
+                  after: input.new_string,
+                  replaceAll: input.replace_all,
+                },
+              ]);
+          } else if (entry.type === "user" && block.type === "tool_result" && !block.is_error) {
+            edits.push(...(pending.get(block.tool_use_id) ?? []));
+            pending.delete(block.tool_use_id);
+          }
+        }
+      }
+      if (chat.agent !== "codex") continue;
+      const p = entry.payload;
+      if (
+        entry.type === "session_meta" &&
+        (p.id !== chat.sessionId || path.resolve(p.cwd) !== path.resolve(chat.cwd))
+      )
+        throw Error("The transcript does not match this chat.");
+      if (entry.type === "session_meta") identified = true;
+      if (!identified || entry.type !== "response_item" || !p?.call_id) continue;
+      if (p.type === "custom_tool_call" || p.type === "function_call") {
+        let patch = "";
+        if (p.name === "apply_patch") patch = p.input ?? JSON.parse(p.arguments).input;
+        if (p.name === "exec") {
+          // Decode a literal tools.apply_patch call without evaluating transcript code.
+          const literal = p.input
+            ?.trim()
+            .match(/^(?:text\()?await tools\.apply_patch\(`((?:\\[\s\S]|[^`\\])*)`\)\)?;?$/)?.[1];
+          if (literal && !literal.includes("${"))
+            patch = literal.replace(/\\([\\`nt])/g, (_: string, c: string) =>
+              c === "n" ? "\n" : c === "t" ? "\t" : c,
+            );
+        }
+        if (patch) pending.set(p.call_id, patchEdits(patch));
+      } else if (p.type === "custom_tool_call_output" || p.type === "function_call_output") {
+        const output =
+          typeof p.output === "string" ? p.output : p.output?.map((b: { text: string }) => b.text).join("\n");
+        if (/Success\. Updated the following files|^Script completed[\s\S]*\n\{\}\s*$/.test(output))
+          edits.push(...(pending.get(p.call_id) ?? []));
+        pending.delete(p.call_id);
+      }
+    }
+  } finally {
+    await file.close();
+  }
+  if (!identified) throw Error("Missing chat identity in transcript.");
+  return edits;
+}
+
+function patchEdits(patch: string) {
+  const edits: Edit[] = [];
+  for (const match of patch.matchAll(/^\*\*\* (Add|Update) File: (.+)\n([\s\S]*?)(?=^\*\*\* )/gm)) {
+    const [, kind, file, body] = match;
+    if (kind === "Add") {
+      edits.push({ file, after: body.replace(/^\+/gm, "") });
+      continue;
+    }
+    for (const chunk of body.split(/^@@.*\n/gm).filter(Boolean)) {
+      const lines = chunk.replace(/\n$/, "").split("\n");
+      const side = (skip: string) =>
+        lines
+          .filter((l) => !l.startsWith(skip))
+          .map((l) => l.slice(1))
+          .join("\n");
+      edits.push({ file, before: side("+"), after: side("-") });
+    }
+  }
+  return edits;
+}
+
+export async function shipProject(chat: Chat, input?: Input, run = command) {
+  const { cwd } = chat;
+  if (!chat.transcript || !chat.sessionId || !["codex", "claude"].includes(chat.agent))
+    throw Error("Shipping requires a Codex or Claude chat with a saved transcript.");
   const root = await run(cwd, ["git", "rev-parse", "--show-toplevel"]);
   if (busy.has(root)) throw Error("This checkout is already shipping.");
   if (input) busy.add(root);
@@ -78,54 +175,95 @@ export async function shipProject(cwd: string, input?: Input, run = command) {
     if ((await git("merge-base", base, head)) !== base)
       throw Error("Update this checkout with origin/main and try again.");
 
-    // Snapshot untracked and modified files without staging anything in the user's index.
+    // Reconstruct each file from main. A path match alone could leak another
+    // session's hunks, staged content, or changes from local commits.
     async function snapshot() {
+      const groups = new Map<string, Edit[]>();
+      for (const edit of await chatEdits(chat)) {
+        const name = path.relative(root, path.resolve(cwd, edit.file));
+        if (!name || name.startsWith("../") || name === ".." || /[\0\r\n]/.test(name)) continue;
+        if (!groups.has(name)) groups.set(name, []);
+        groups.get(name)!.push(edit);
+      }
       const dir = await fs.mkdtemp(path.join(os.tmpdir(), "agent-deck-ship-"));
       const temp = (...args: string[]) => run(root, ["git", ...args], path.join(dir, "index"));
+      const paths: string[] = [];
+      let skipped = 0;
       try {
-        await temp("read-tree", head);
-        await temp("add", "-A");
-        return await temp("write-tree");
+        await temp("read-tree", base);
+        for (const [name, edits] of groups) {
+          const full = path.join(root, name);
+          if ((await fs.realpath(full).catch(() => "")) !== full || !(await fs.stat(full)).isFile()) {
+            skipped++;
+            continue;
+          }
+          const old = await git("--literal-pathspecs", "ls-tree", base, "--", name);
+          if (old && !/^100(644|755) blob /.test(old)) continue;
+          if (
+            !old &&
+            !(await temp("--literal-pathspecs", "ls-files", "--others", "--exclude-standard", "--", name))
+          )
+            continue;
+          let expected = old
+            ? (
+                await promisify(execFile)("git", ["cat-file", "blob", old.split(/\s+/)[2]], {
+                  cwd: root,
+                  maxBuffer: 8000000,
+                })
+              ).stdout
+            : "";
+          const actual = await fs.readFile(full, "utf8");
+          if (actual === expected) continue;
+          for (const edit of edits) {
+            if (edit.before === undefined) expected = edit.after;
+            else if (edit.before && (edit.replaceAll || expected.split(edit.before).length === 2))
+              expected = expected.replaceAll(edit.before, () => edit.after);
+          }
+          if (expected !== actual || actual.includes("\0") || actual.includes("\uFFFD")) {
+            skipped++;
+            continue;
+          }
+          await temp("--literal-pathspecs", "add", "--", name);
+          const staged = await temp("--literal-pathspecs", "ls-files", "-s", "--", name);
+          const hash = createHash(base.length === 40 ? "sha1" : "sha256")
+            .update("blob " + Buffer.byteLength(expected) + "\0")
+            .update(expected)
+            .digest("hex");
+          if (!staged.startsWith((old.slice(0, 6) || "100644") + " " + hash + " "))
+            throw Error("File content or mode changed. Refresh the preview.");
+          paths.push(name);
+        }
+        return { tree: await temp("write-tree"), paths, skipped };
       } finally {
         await fs.rm(dir, { recursive: true, force: true });
       }
     }
-    const tree = await snapshot();
-    const staged = await git("write-tree");
-    if (staged !== tree && staged !== (await git("rev-parse", "HEAD^{tree}")))
-      throw Error(
-        "This checkout has a partial staging selection. Commit or unstage it before shipping all changes.",
-      );
+    const { tree, paths, skipped } = await snapshot();
     const files = await git("diff", "--name-status", base, tree);
-    const commits = await git("log", "--format=%s", base + ".." + head);
     const checks = ["git diff --check"];
-    const pkg = await fs.readFile(path.join(root, "package.json"), "utf8").catch(() => "");
-    if (pkg && JSON.parse(pkg).scripts?.test) checks.push("npm test");
+    const manifests = (
+      await git("ls-tree", "--name-only", tree, "--", "package.json", "tsconfig.json")
+    ).split("\n");
     if (
-      (await fs.access(path.join(root, "tsconfig.json")).then(
-        () => true,
-        () => false,
-      )) &&
-      (await fs.access(path.join(root, "node_modules/.bin/tsc")).then(
-        () => true,
-        () => false,
-      ))
+      manifests.includes("package.json") &&
+      JSON.parse(await git("show", tree + ":package.json")).scripts?.test
+    )
+      checks.push("npm test");
+    if (
+      manifests.includes("tsconfig.json") &&
+      (await fs.stat(path.join(root, "node_modules/.bin/tsc")).catch(() => false))
     )
       checks.push("node_modules/.bin/tsc --noEmit");
     const token = createHash("sha256")
-      .update(JSON.stringify([root, origin, branch, base, head, tree, checks]))
+      .update(JSON.stringify([chat.sessionId, root, origin, branch, base, head, tree, checks]))
       .digest("hex");
-    const dirty = tree !== (await git("rev-parse", "HEAD^{tree}"));
-    const paths = files.split("\n").map((line) => line.split("\t").at(-1));
     const title = (
-      dirty
-        ? "Update " +
-          paths.slice(0, 2).join(", ") +
-          (paths.length > 2 ? " and " + (paths.length - 2) + " more files" : "")
-        : commits.split("\n")[0]
+      "Update " +
+      paths.slice(0, 2).join(", ") +
+      (paths.length > 2 ? " and " + (paths.length - 2) + " more files" : "")
     ).slice(0, 140);
-    const description = [dirty ? title : "", commits].filter(Boolean).join("\n").slice(0, 4000);
-    if (!input) return { preview: { repo, root, branch, files, title, description, token, checks } };
+    const description = title;
+    if (!input) return { preview: { repo, root, branch, files, title, description, token, checks, skipped } };
     if (!files || input.token !== token) throw Error("The checkout or main changed. Refresh the preview.");
     if (
       !input.title?.trim() ||
@@ -135,34 +273,36 @@ export async function shipProject(cwd: string, input?: Input, run = command) {
     )
       throw Error("Enter a PR title and description.");
     await git("diff", "--check", base, tree);
-    for (const check of checks.slice(1)) {
-      await run(root, [
-        "/bin/zsh",
-        "-lc",
-        'if [ -s "$HOME/.nvm/nvm.sh" ]; then . "$HOME/.nvm/nvm.sh"; fi; exec "$@"',
-        "deck",
-        ...check.split(" "),
-      ]);
+    if (checks.length > 1) {
+      const dir = await fs.mkdtemp(path.join(os.tmpdir(), "deck-checks-"));
+      try {
+        const checkout = path.join(dir, "checkout");
+        await fs.mkdir(checkout);
+        const index = path.join(dir, "index");
+        await run(root, ["git", "read-tree", tree], index);
+        await run(root, ["git", "checkout-index", "--all", "--prefix=" + checkout + "/"], index);
+        if (await fs.stat(path.join(root, "node_modules")).catch(() => false))
+          await fs.symlink(path.join(root, "node_modules"), path.join(checkout, "node_modules"));
+        for (const check of checks.slice(1)) {
+          await run(checkout, [
+            "/bin/zsh",
+            "-lc",
+            'if [ -s "$HOME/.nvm/nvm.sh" ]; then . "$HOME/.nvm/nvm.sh"; fi; exec "$@"',
+            "deck",
+            ...check.split(" "),
+          ]);
+        }
+      } finally {
+        await fs.rm(dir, { recursive: true, force: true });
+      }
     }
     if (
-      (await snapshot()) !== tree ||
-      (await git("write-tree")) !== staged ||
+      (await snapshot()).tree !== tree ||
       (await git("rev-parse", "HEAD")) !== head ||
       (await git("branch", "--show-current")) !== branch
     )
       throw Error("The checkout changed during checks. Refresh the preview.");
-    if (dirty) {
-      await git("add", "-A");
-      if ((await git("write-tree")) !== tree) throw Error("Staged files changed. Review the checkout.");
-      await git("commit", "-m", input.title.trim());
-    }
-    const sha = await git("rev-parse", "HEAD");
-    if (
-      (await git("rev-parse", sha + "^{tree}")) !== tree ||
-      (dirty ? (await git("rev-parse", sha + "^")) !== head : sha !== head)
-    )
-      throw Error("The commit changed. Nothing was pushed.");
-    const ref = "ship/deck-" + sha.slice(0, 16);
+    const ref = "ship/deck-" + token.slice(0, 16);
     const api = async (suffix: string, ...args: string[]) =>
       JSON.parse(
         await run(root, ["gh", "api", "repos/" + repo + suffix, "--hostname", "github.com", ...args]),
@@ -175,6 +315,14 @@ export async function shipProject(cwd: string, input?: Input, run = command) {
     const existing = await api(
       "/pulls?state=open&base=main&head=" + encodeURIComponent(repo.split("/")[0] + ":" + ref),
     );
+    const sha =
+      existing[0]?.head.sha ?? (await git("commit-tree", tree, "-p", base, "-m", input.title.trim()));
+    if (
+      !/^[a-f0-9]{40,64}$/.test(sha) ||
+      (await git("rev-parse", sha + "^{tree}")) !== tree ||
+      (await git("rev-list", "--parents", "-1", sha)) !== sha + " " + base
+    )
+      throw Error("The PR no longer matches this chat.");
     if (!existing.length) await git("push", origin, sha + ":refs/heads/" + ref);
     const pr =
       existing[0] ??
@@ -207,12 +355,18 @@ export async function shipProject(cwd: string, input?: Input, run = command) {
     try {
       await git("fetch", "origin", "main");
       if (
-        (await git("rev-parse", "HEAD")) !== sha ||
+        head !== base ||
+        branch !== "main" ||
+        (await git("rev-parse", "HEAD")) !== head ||
         (await git("branch", "--show-current")) !== branch ||
-        (await git("status", "--porcelain"))
+        (await git("write-tree")) !== (await git("rev-parse", "HEAD^{tree}")) ||
+        (await git("rev-parse", "origin/main^{tree}")) !== tree ||
+        (await snapshot()).tree !== tree
       )
         throw Error("Checkout changed");
-      await git("merge", "--ff-only", "origin/main");
+      // Advance main without writing any working files.
+      await git("update-ref", "refs/heads/main", "refs/remotes/origin/main", head);
+      await git("--literal-pathspecs", "reset", "HEAD", "--", ...paths);
       return { url, merged: true, message: "Merged into main and updated this checkout." };
     } catch {
       return { url, merged: true, message: "Merged on GitHub. Sync your local checkout separately." };

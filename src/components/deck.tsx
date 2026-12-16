@@ -28,6 +28,7 @@ import {
   Users,
   Map as MissionMap,
 } from "lucide-react";
+import { RenameChat } from "./rename-session";
 import { Missions, useMissionHistory } from "./missions";
 import { TeamTasks, useTeamHistory } from "./team-tasks";
 import { runningTeam } from "@/lib/teams";
@@ -405,6 +406,7 @@ export function Deck() {
                   selected={selected}
                   onSelect={setSelected}
                   onDeleteChat={deleteChat}
+                  refresh={load}
                   deleting={deleting}
                   now={now}
                   home={meta.home}
@@ -527,6 +529,7 @@ function SessionList({
   selected,
   onSelect,
   onDeleteChat,
+  refresh,
   deleting,
   now,
   home,
@@ -539,6 +542,7 @@ function SessionList({
   selected: string | null;
   onSelect: (k: string) => void;
   deleting: boolean;
+  refresh: () => void;
   onDeleteChat: (session: ClientSession) => void;
   now: number;
   home: string;
@@ -570,6 +574,7 @@ function SessionList({
           </span>
           {s.live && !s.terminalId && <span className="unlinked" title="Not matched to a Ghostty tab">{s.tty || "Unlinked"}</span>}
         </button>
+        <RenameChat session={s} refresh={refresh} />
         <Button
           variant="ghost"
           size="icon-sm"

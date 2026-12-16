@@ -242,3 +242,9 @@ Leave DECK_PREVIEW unset. Check that an unauthenticated request to
 Connect the phone to Tailscale, open the private HTTPS URL and use Add to
 Home Screen. Test with the laptop asleep. Only work started on the server
 runs independently of the laptop.
+
+## Ship to main
+
+Use **Ship to main** in the Codex project actions, or run `npm run ship -- "Describe the change"` with Node 24 and an authenticated GitHub CLI. Review `git status` first. This publishes all local commits ahead of origin/main and all working changes, including untracked files that Git doesn't ignore.
+
+The action creates a temporary ship branch, runs tests and TypeScript checks, and opens a PR with commit messages, a diff summary and check results. It immediately requests a merge of the tested commit. If checks or GitHub rules block it, address the issue and retry on the ship branch. The action reuses its open PR. Start with a branch that includes the latest origin/main.

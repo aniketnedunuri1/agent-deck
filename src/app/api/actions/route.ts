@@ -3,6 +3,7 @@ import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import os from "node:os";
 import path from "node:path";
+import { renameSession, validName } from "@/lib/server/session-names";
 import { deleteChat } from "@/lib/server/delete-chat";
 import { guard } from "@/lib/server/guard";
 import { osascript } from "@/lib/server/sh";
@@ -69,6 +70,7 @@ export async function POST(req: Request) {
   if (body.action === "delete") {
     try {
       await deleteChat(body);
+      try { renameSession(body.key, ""); } catch { /* Chat already deleted. */ }
       return Response.json({ ok: true });
     } catch (error) {
       return fail(error instanceof Error ? error.message : "Couldn’t delete the chat", 409);
@@ -95,6 +97,16 @@ export async function POST(req: Request) {
 
   const session = await findSession(String(body.key ?? ""));
   if (!session) return fail("Session not found", 404);
+
+  if (body.action === "rename") {
+    if (!validName(body.name)) return fail("Use a single line of up to 120 characters.");
+    try {
+      renameSession(session.key, body.name, session.sessionId ? undefined : session.startedAt);
+      return Response.json({ ok: true });
+    } catch {
+      return fail("Couldn’t save the session name.", 500);
+    }
+  }
 
   if (body.action === "preview-file") {
     try {

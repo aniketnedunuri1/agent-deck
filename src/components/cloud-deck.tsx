@@ -2,13 +2,14 @@
 
 import { useEffect, useRef, useState } from "react";
 import { ArrowLeft, ArrowUp, ChevronRight, Cloud, Laptop, Plus } from "lucide-react";
+import { RenameSession } from "./rename-session";
 import { CompanionDex } from "./companion-dex";
 import { DeckLogo, Companion } from "./party";
 import { toast } from "sonner";
 
 import type { Partner } from "@/lib/progression";
 
-type Snapshot = { partners?: (Partner | null)[]; workspace: string; sessions: { id: string; started: number }[]; output: string };
+type Snapshot = { partners?: (Partner | null)[]; workspace: string; sessions: { id: string; name?: string; started: number }[]; output: string };
 const label = (id: string) => (id.startsWith("claude") ? "Claude Code" : "Codex");
 const button = "min-h-11 rounded-lg bg-muted px-3 font-medium active:bg-accent disabled:opacity-50";
 const controls = [
@@ -39,6 +40,7 @@ export function CloudDeck({ remote }: { remote: boolean }) {
   const [drafts, edit] = useState<Record<string, string>>({});
   const pane = useRef<HTMLPreElement>(null);
   const follow = useRef(true);
+  const name = data?.sessions.find(s => s.id === id)?.name;
   const draft = drafts[id] ?? "";
   const Icon = remote ? Cloud : Laptop;
 
@@ -104,13 +106,17 @@ export function CloudDeck({ remote }: { remote: boolean }) {
           <DeckLogo/>
         )}
         <div className="min-w-0 flex-1">
-          <h1 className="text-xl font-bold tracking-tight">{id ? label(id) : "Agent Deck"}</h1>
+          <h1 className="truncate text-xl font-bold tracking-tight">{id ? name || label(id) : "Agent Deck"}</h1>
           <p className="flex items-center gap-1 truncate text-xs text-muted-foreground">
             <Icon size={13}/>
             {remote ? "Cloud" : "Local preview"} · {data?.workspace ?? "Connecting…"}{" "}
             {id && "· " + id.slice(-5)}
           </p>
         </div>
+        {id && <RenameSession key={id} title={name || label(id)} custom={!!name} save={async next => {
+          await request(id, { action: "rename", name: next });
+          update(prev => prev && { ...prev, sessions: prev.sessions.map(s => s.id === id ? { ...s, name: next } : s) });
+        }}/>}
         {!id && <button className="dex-open" onClick={()=>showDex("all")} aria-label="Companion Dex">Dex</button>}
         {id && (
           <button
@@ -158,7 +164,8 @@ export function CloudDeck({ remote }: { remote: boolean }) {
               className="party-card mb-3 flex w-full items-center gap-3 text-left"
             >
               <Companion id={s.id} partner={data.partners?.find(p => p?.agent === s.id.split("-")[0]) ?? undefined}/>
-              <span className="flex-1 font-semibold">
+              <span className="min-w-0 flex-1 font-semibold">
+                {s.name && <span className="block truncate">{s.name}</span>}
                 {label(s.id)} <span className="text-muted-foreground">· {s.id.slice(-5)}</span>
               </span>
               <span className="text-xs text-muted-foreground">

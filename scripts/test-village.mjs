@@ -204,3 +204,161 @@ test("retry pairings keep the dependent builder across the road through integrat
     }
   }
 });
+
+// Resolve the same extensionless imports as Next for the pure route module.
+const {registerHooks}=await import("node:module");
+const routeHooks=registerHooks({
+  resolve(name,context,next) {
+    return next(["./village-map","./village-state"].includes(name)?name+".ts":name,context);
+  },
+});
+const {villageFrame,villageRoutes}=await import("../src/components/village-routes.ts");
+routeHooks.deregister();
+const {STATION_ANCHORS,villagePath}=await import("../src/components/village-map.ts");
+
+function assertTrip(route,from,to,pose="carry") {
+  assert.equal(route.from,from);
+  assert.equal(route.station,to);
+  assert.ok(route.endsAt>route.startedAt);
+  const path=villagePath(from,to);
+  assert.deepEqual(route.legs.map(l=>l.end),path.slice(1));
+  let elapsed=0;
+  const total=route.legs.reduce((sum,l)=>sum+l.length,0);
+  for(const [i,leg] of route.legs.entries()) {
+    const a=path[i], b=path[i+1];
+    const t=(elapsed+leg.length/2)/total;
+    const frame=villageFrame(route,route.startedAt+t*(route.endsAt-route.startedAt));
+    assert.equal(frame.pose,pose);
+    assert.ok(Math.abs(frame.x-(a.x+b.x)/2)<=0.51);
+    assert.ok(Math.abs(frame.y-(a.y+b.y)/2)<=0.51);
+    assert.equal(frame.direction[0],b.y<a.y?"n":"s");
+    if(b.x!==a.x) assert.equal(frame.direction[1],b.x<a.x?"w":"e");
+    elapsed+=leg.length;
+  }
+  const {x,y,pose:arrived}=villageFrame(route,route.endsAt);
+  assert.deepEqual({x,y},STATION_ANCHORS[to]);
+  assert.equal(arrived,"work");
+}
+
+test("walk to first task, carry integrated work across workshops, bridge and review",()=>{
+  const m=mission("running","working","waiting");
+  m.jobs[1].depends=[1];
+  let routes=villageRoutes(m,[],0);
+  assertTrip(routes[1],0,1,"walk");
+  m.jobs[0].state="built";
+  m.jobs[1].state="working";
+  routes=villageRoutes(m,[],2000,routes);
+  assert.deepEqual(routes.slice(1,3).map(r=>villageFrame(r,2000).pose),["wait","wait"]);
+  m.jobs[0].state="done";
+  routes=villageRoutes(m,[],3000,routes);
+  assertTrip(routes[2],1,2);
+  m.status="verifying";
+  assert.deepEqual(moving(m),[]);
+  m.jobs[1].state="done";
+  m.events.push({role:"Builder 2"},{role:"QA"});
+  routes=villageRoutes(m,[],6000,routes);
+  assertTrip(routes[3],2,3);
+  m.status="reviewing";
+  m.checks=[{name:"Unit",status:"failed"}];
+  routes=villageRoutes(m,[],9000,routes);
+  assert.equal(villageFrame(routes[3],9000).pose,"wait");
+  assertTrip(routes[4],3,4);
+  m.status="ready";
+  m.verdict="Changes required";
+  assert.equal(villageFrame(villageRoutes(m,[],9100,routes)[4],9100).pose,"wait");
+  m.verdict="Checks passed";
+  m.checks[0].status="passed";
+  assert.ok(villageRoutes(m,[],9200,routes).every(r=>villageFrame(r,9200).pose==="idle"));
+});
+
+test("direct review uses the last completed builder and bypasses QA",()=>{
+  const m=mission("reviewing","done","done");
+  m.events=[{role:"Builder 2"},{role:"Builder 1"},{role:"Reviewer"}];
+  const routes=villageRoutes(m,[],10);
+  assertTrip(routes[4],1,4);
+  assert.equal(villageFrame(routes[3],10).pose,"idle");
+});
+
+test("polls, logs and reduced motion do not replay a trip, retries and new missions can",()=>{
+  const m={...mission("running","working"),id:"one",runId:"first"};
+  let routes=villageRoutes(m,[],100);
+  const first=routes[1];
+  for(const time of [150,500,4000,9000]) {
+    m.events.push({role:"Builder 1",time});
+    routes=villageRoutes(structuredClone(m),[],time,routes);
+    assert.equal(routes[1].endsAt,first.endsAt);
+    assert.deepEqual(villageFrame(routes[1],time),villageFrame(first,time));
+  }
+  m.runId="retry";
+  routes=villageRoutes(m,[],9100,routes);
+  assertTrip(routes[1],0,1,"walk");
+  assert.equal(routes[1].startedAt,9100);
+  routes=villageRoutes(m,[],9200,routes,true);
+  routes=villageRoutes(m,[],9300,routes);
+  assert.equal(villageFrame(routes[1],9300).pose,"work");
+  m.id="two";
+  assertTrip(villageRoutes(m,[],9400,routes)[1],0,1,"walk");
+});
+
+test("questions stop travel without changing task status or triggering a second trip",()=>{
+  const m=mission("running","working","working");
+  const q={author:"Builder 1",kind:"question",id:"q"};
+  const posts=[q,{...q,id:"other"},{kind:"note",replyTo:"q"}];
+  let routes=villageRoutes(m,[],0);
+  routes=villageRoutes(m,posts,100,routes);
+  assert.equal(routes[1].state,"working");
+  assert.equal(villageFrame(routes[1],100).pose,"wait");
+  assert.equal(villageFrame(routes[2],100).pose,"walk");
+  posts.push({kind:"reply",replyTo:"other"});
+  routes=villageRoutes(m,posts,200,routes);
+  assert.deepEqual(routes[1].questions,[q]);
+  posts.push({kind:"reply",replyTo:"q"});
+  routes=villageRoutes(m,posts,300,routes);
+  assert.equal(villageFrame(routes[1],300).pose,"work");
+});
+
+test("serial tasks in one workshop exchange a parcel locally, old questions stay at HQ",()=>{
+  const m=mission("running","done","working");
+  m.jobs[0].workshop=m.jobs[1].workshop=1;
+  m.jobs[1].depends=[1];
+  const q={author:"Builder 1",kind:"question",id:"old"};
+  const routes=villageRoutes(m,[q],0);
+  assert.deepEqual(routes[0].questions,[q]);
+  assert.equal(new Set(routes.map(r=>r.role)).size,5);
+  assert.equal(routes[1].role,"Builder 2");
+  assert.equal(villageFrame(routes[1],0).pose,"carry");
+  assert.equal(villageFrame(routes[1],routes[1].endsAt).pose,"work");
+  assert.deepEqual(routes[1].legs,[]);
+});
+
+test("interrupted, blocked and replanning snapshots cancel stale work immediately",()=>{
+  const m=mission("running","done","working");
+  m.jobs[1].depends=[1];
+  const before=villageRoutes(m,[],0);
+  for(const change of [{stopping:true},{replanning:true},...["paused","stopped","failed"].map(status=>({status}))]) {
+    const routes=villageRoutes({...m,...change},[],100,before);
+    assert.equal(villageFrame(routes[2],100).pose,"wait");
+    assert.equal(villageFrame(routes[0],100).pose,change.replanning?"work":"idle");
+  }
+  m.jobs[0].state="failed";
+  assert.equal(villageRoutes(m,[],100,before)[2].state,"blocked");
+});
+
+test("live builders take precedence over pending merges when concurrency exceeds two",()=>{
+  const m=mission("running","built","working","working");
+  m.jobs.forEach((job,i)=>job.workshop=i%2+1);
+  assert.deepEqual(moving(m),["Builder 3","Builder 2"]);
+  m.pausing=true; // Pause drains running workers before the checkpoint.
+  assert.deepEqual(moving(m),["Builder 3","Builder 2"]);
+  m.status="paused";
+  assert.deepEqual(moving(m),[]);
+});
+
+test("partial verification results do not report success after interruption",()=>{
+  const m=mission("stopped","done");
+  m.checks=[{name:"Unit",status:"passed"}];
+  assert.equal(villageStations(m)[3].state,"waiting");
+  m.checks.push({name:"Integration",status:"skipped"});
+  m.status="reviewing";
+  assert.equal(villageStations(m)[3].state,"blocked");
+});

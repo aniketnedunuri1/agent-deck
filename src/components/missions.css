@@ -92,7 +92,7 @@
   .mission-panel .mission-gold {font-size:12px;padding-inline:8px}
 }
 
-.mission-panel.mission-selected {height:min(700px,94dvh)}
+.mission-panel.mission-selected {height:min(820px,94dvh)}
 .mission-selected > .mission-desk {flex:1;min-height:0;display:flex;flex-direction:column}
 .mission-tabs {display:flex;gap:18px;border-bottom:1px solid var(--border);padding-inline:20px;overflow-x:auto;flex:none}
 .mission-tabs button {border-bottom:3px solid transparent;padding:10px 2px;color:var(--muted-foreground);font-weight:500;white-space:nowrap;font-size:13px}
@@ -100,7 +100,7 @@
 .mission-tabs i {display:inline-block;width:6px;height:6px;border-radius:50%;background:#ed9946;vertical-align:middle;margin-left:5px}
 .mission-scroll {flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:20px;overflow-wrap:anywhere}
 .mission-scroll section[hidden] {display:none}
-.mission-overview {display:grid;grid-template-columns:1.2fr 1fr;gap:22px}
+.mission-overview {display:grid;grid-template-columns:1.85fr minmax(280px,1fr);gap:22px}
 .mission-overview .village-window {border:2px solid var(--border);border-radius:10px}
 .mission-overview .station {font-size:14px;padding:2px 4px}
 .mission-overview .station svg {width:10px}
@@ -160,4 +160,52 @@
   .mission-track {padding:8px 12px;gap:5px}
   .mission-track li {flex-direction:column;gap:3px;font-size:11px;flex:1}
   .mission-track li::after {display:none}
+}
+
+.living-shell {container-type:inline-size;min-width:0;background:#20213c;color:#fff6df}
+.mission-overview .living-shell {border-radius:10px;overflow:hidden;border:2px solid var(--border)}
+.mission-overview .living-shell .village-window {border:0;border-radius:0}
+.living-shell[data-paused=true] .village * {animation-play-state:paused!important}
+.living-tools {display:flex;align-items:center;flex-wrap:wrap;padding:5px;gap:3px;font-size:12px;font-weight:600}
+.living-tools button {padding:5px 8px;min-height:32px;min-width:32px;border-radius:5px;background:#383955}
+.living-tools button[aria-pressed=true] {background:#ffcf59;color:#232440;box-shadow:inset 0 -2px #df9444}
+.living-tools button:disabled {opacity:.5}
+.living-tools .living-minus {margin-left:auto}
+.living-tools button[aria-label] {font-size:18px;line-height:1}
+.living-viewport {
+  overflow:auto;user-select:none;cursor:grab;scrollbar-width:thin;scrollbar-color:#9295ba #252543;
+  height:max(225px,56.25cqw);
+}
+.living-viewport:active {cursor:grabbing}
+.living-map {
+  position:relative;isolation:isolate;aspect-ratio:16/9;container-type:inline-size;
+  width:calc(max(100%,400px) * var(--zoom,1));
+}
+.living-person {position:absolute;width:clamp(36px,7cqw,100px);aspect-ratio:1;transform:translate(-50%,-100%)}
+.living-person svg {width:100%;height:100%}
+.living-stop {position:absolute;z-index:550;transform:translate(-50%,3px);white-space:nowrap}
+.living-sign {
+  display:block;background:#20213cf5;color:#fff6df;padding:3px 7px;font-size:clamp(12px,2cqw,16px);
+  line-height:1.18;font-weight:650;box-shadow:0 2px #141329;border:1px solid #464064;border-radius:4px;
+}
+.living-sign small {display:block;text-transform:capitalize;font-size:.92em;font-weight:500;color:#dedffb}
+.living-sign[data-state=working],.living-query {background:#ffcf59;color:#232440}
+.living-sign[data-state=working] small {color:inherit}
+.living-sign[data-state=blocked] small {color:#ffab94}
+.living-sign[data-state=done] small {color:#83edc9}
+.living-query {position:absolute;bottom:calc(100% + 8px);left:calc(50% + max(18px,3.6cqw));width:28px;height:28px;border:2px solid #232440;border-radius:50%;font-weight:bold}
+.living-question {display:block;width:100%;padding:8px 12px;font-size:13px;text-align:left;border-top:1px solid #464064;overflow-wrap:anywhere}
+.living-question strong {color:#ffcf59}
+.living-shell :is(button,.living-viewport):focus-visible {outline:3px solid white;box-shadow:0 0 0 5px #24174e}
+.living-shell .living-viewport:focus-visible {outline-offset:-3px}
+.living-shell button:enabled:hover {filter:brightness(1.2)}
+
+/* Extend the sign hit area over its building without covering passing agents. */
+.living-sign:enabled::before {
+  content:"";position:absolute;left:50%;transform:translateX(-50%);
+  bottom:calc(100% + max(38px,7cqw));width:13cqw;height:8cqw;
+}
+@container (max-width:500px) {
+  .living-sign {font-size:11px;padding:2px 4px}
+  .living-sign small {font-size:11px}
 }

@@ -1,0 +1,32 @@
+.village-world {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .village-world .vw-water { animation: vw-flow 6s steps(19) infinite; }
+  .village-world .vw-smoke { animation: vw-rise 5s steps(10) infinite; }
+  .village-world .vw-bough { animation: vw-sway 8s steps(2) infinite; }
+  .village-world .vw-night { animation: vw-dusk 180s steps(48) infinite; }
+  .village-world[data-paused="true"] * { animation-play-state: paused; }
+}
+
+@keyframes vw-flow {
+  to { stroke-dashoffset: -76; }
+}
+@keyframes vw-rise {
+  0%, 100% { opacity: 0; }
+  25% { opacity: .8; }
+  100% { transform: translate(12px,-24px); }
+}
+@keyframes vw-sway {
+  0%, 55%, 100% { transform: translateX(0); }
+  75% { transform: translateX(4px); }
+}
+@keyframes vw-dusk {
+  0%, 25%, 100% { opacity: 0; }
+  65%, 75% { opacity: .32; }
+}

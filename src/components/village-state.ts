@@ -1,0 +1,109 @@
+import type { Mission } from "@/lib/missions";
+
+type State = "idle" | "waiting" | "working" | "blocked" | "done" | "skipped";
+export type Post = {
+  id:string; author:string; time:number; kind:string; text:string; replyTo?:string;
+};
+
+export function unanswered(posts:Post[]) {
+  const answered=new Set(posts.map(p=>p.replyTo));
+  return posts.filter(p=>p.kind==="question"&&!answered.has(p.id));
+}
+
+// The worker uses one-based plan indices as permanent job IDs, even on retries.
+export function taskStates(m:Mission):State[] {
+  const states:State[]=[];
+  for(const job of m.jobs) {
+    if(job.state==="done") states.push("done");
+    else if(job.state==="failed" || job.depends.some(id=>states[id-1]==="blocked")) states.push("blocked");
+    else if(job.state==="working" && m.status==="running") states.push("working");
+    else states.push("waiting"); // Includes built patches awaiting integration.
+  }
+  return states;
+}
+
+// Replay the worker's two-at-a-time selection. Two eligible IDs can have
+// the same parity, so an off-map builder's ID alone cannot identify its home.
+function plannedLocations(jobs:Mission["jobs"]) {
+  const locations=new Map<number,number>();
+  const ids=jobs.map((_,i)=>i+1);
+  while(locations.size<jobs.length) {
+    const wave=ids.filter(id=>!locations.has(id)&&jobs[id-1].depends.every(d=>locations.has(d))).slice(0,2);
+    if(!wave.length) break;
+    // Prefer the usual odd/even placement on ties. A job can receive
+    // work from any prerequisite in the opposite workshop.
+    const handoffs=(first:number)=>wave.filter((id,i)=>{
+      const opposite=i===0?3-first:first;
+      return jobs[id-1].depends.some(d=>locations.get(d)===opposite);
+    }).length;
+    const preferred=wave[0]%2?1:2;
+    const first=handoffs(3-preferred)>handoffs(preferred)?3-preferred:preferred;
+    locations.set(wave[0],jobs[wave[0]-1].workshop??first);
+    if(wave[1]) locations.set(wave[1],jobs[wave[1]-1].workshop??3-first);
+  }
+  return locations;
+}
+
+export function villageStations(m?:Mission) {
+  const jobs=m?.jobs??[];
+  const states=m?taskStates(m):[];
+  const status=m?.status;
+  const pending=m?"waiting":"idle";
+  const planner:State=status==="planning"?"working":jobs.length?"done":status==="failed"?"blocked":pending;
+  const reviewed=status==="ready"||status==="approved";
+  const checks=m?.checks??[];
+  const qa:State=status==="verifying"?"working":
+    !checks.length?(reviewed||status==="reviewing"?"skipped":pending):
+    checks.every(c=>c.status==="skipped")?"skipped":
+    checks.every(c=>c.status==="passed")?"done":"blocked";
+  const checkSummary=checks.map(c=>c.name+" · "+c.status).join(", ");
+  const reviewer:State=status==="reviewing"?"working":
+    reviewed?(m?.verdict==="Checks passed"||m?.verdict==="Review only"?"done":"blocked"):pending;
+
+  // Keep both members of a wave visible while one waits for the other's patch.
+  const priority={working:0,built:0,failed:1,waiting:2,done:3};
+  // Dependencies can make a lower-numbered task finish in a later wave.
+  const lastActivity=new Map(m?.events.map((event,i)=>[event.role,i]));
+  const recent=(id:number)=>lastActivity.get("Builder "+id)??-1;
+  const ids=jobs.map((_,i)=>i+1).sort((a,b)=>{
+    const left=jobs[a-1],right=jobs[b-1];
+    return priority[left.state]-priority[right.state] || (left.state==="done"?recent(b)-recent(a)||b-a:a-b);
+  });
+  const locations=plannedLocations(jobs);
+  // Fill each workshop from its own history. A recent completion in an
+  // occupied workshop must not move either builder to the other one.
+  const slots=[0,0];
+  for(const id of ids) {
+    const home=(locations.get(id)??(id%2?1:2))-1;
+    if(!slots[home]) slots[home]=id;
+    else if(priority[jobs[id-1].state]<=1) {
+      // A retry can pair unfinished jobs from different planned waves.
+      const other=slots[home];
+      const needsHome=(n:number)=>jobs[n-1].depends.some(d=>locations.get(d)===2-home);
+      const move=needsHome(id)&&!needsHome(other)?other:id;
+      slots[home]=move===id?other:id;
+      slots[1-home]=move;
+      locations.set(move,2-home);
+    }
+    if(slots[0]&&slots[1]) break;
+  }
+  const builders=slots.map((id,i)=>{
+    const job=jobs[id-1];
+    const source=job?.depends.find(d=>locations.get(d)===2-i)??job?.depends[0];
+    return {
+      role:"Builder "+(id||i+1), state:states[id-1]??"idle",
+      work:job?.title??"No task assigned", from:locations.get(source)??0,
+    };
+  });
+  const lastBuilder=m?.events.findLast(event=>builders.some(b=>b.role===event.role));
+  const handoff=builders.findIndex(b=>b.role===lastBuilder?.role);
+  const lastWorkshop=handoff>=0?handoff+1:slots[1]?2:1;
+  return [
+    {role:"Planner",state:planner,work:m?.goal,from:0},
+    ...builders,
+    {role:"QA",state:qa,work:checkSummary||(qa==="skipped"?"No verification ran":"Verify combined work"),
+      from:lastWorkshop},
+    {role:"Reviewer",state:reviewer,work:m?.verdict||(qa==="skipped"?"Review combined work":"Review combined work and QA results"),
+      from:qa==="skipped"?lastWorkshop:3},
+  ];
+}

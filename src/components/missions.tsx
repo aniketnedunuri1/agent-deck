@@ -19,6 +19,8 @@ import { AgentSettings, CrewSettings, defaults, useCrewDefaults } from "./missio
 import { defaultCrew, assignmentLabel, validAssignment, type Crew } from "@/lib/mission-agents";
 import { ProjectMemory } from "./project-memory";
 import { Results } from "./verification-report";
+import { Village } from "./mission-village";
+import { taskStates, villageStations } from "./village-state";
 import "./missions.css";
 
 type Summary=Pick<Mission,"id"|"status"|"goal"|"branch">&{questions?:string[];verdict?:string;total?:number;completed?:number};
@@ -62,7 +64,7 @@ function MissionBoard({mission,posts,update,linked}:{linked:boolean;mission:Miss
     } catch(e) {setError((e as Error).message);}
     finally {setSending(false);}
   }
-  return <details open={expanded} onToggle={e=>toggle(e.currentTarget.open)} className="mb-4 rounded-lg border px-3 py-1">
+  return <details id="mission-board" open={expanded} onToggle={e=>toggle(e.currentTarget.open)} className="mb-4 rounded-lg border px-3 py-1">
     <summary className="text-sm font-medium">
       Mission board <span className="mission-note ml-1">{posts.length}</span>
       {!!open.length&&<span className="ml-2 rounded bg-amber-400/20 px-2 py-1 text-xs">{open.length} unanswered</span>}
@@ -77,7 +79,7 @@ function MissionBoard({mission,posts,update,linked}:{linked:boolean;mission:Miss
       <div className={posts.length>1?"max-h-[50dvh] divide-y overflow-y-auto":"divide-y"} ref={feed} aria-live="polite">
         {(questions?open:posts).slice().reverse().map(p=>{
           const parent=p.replyTo&&posts.find(q=>q.id===p.replyTo);
-          return <article key={p.id} className="space-y-1 py-2">
+          return <article id={"mission-post-"+p.id} tabIndex={-1} key={p.id} className="space-y-1 py-2">
             <div className="flex flex-wrap items-center gap-2 text-xs">
               <strong>{p.author}</strong>
               <span className="rounded bg-accent px-1.5 py-0.5 capitalize">{p.kind}</span>
@@ -166,30 +168,6 @@ export function useMissionHistory(open:string,select:(id:string)=>void) {
   const running=history.filter(m=>activeMission(m)&&!needsAttention(m));
   const past=history.filter(m=>!activeMission(m)&&!needsAttention(m));
   return {history:[...waiting,...running,...past],waiting:waiting.length,running:running.length,unavailable};
-}
-
-const stations=["Planner","Builder 1","Builder 2","QA","Reviewer"];
-const positions=[11,29.75,48.75,73.5,90];
-const sprites=["d","a","g","c","e"];
-function Village({mission:m,inspect}:{mission?:Mission;inspect?:(role:string)=>void}) {
-  const checks=m?outcome(m).checks:[];
-  const builders=m?.jobs.map((j,i)=>j.state==="working"?i+1:0).filter(Boolean)??[];
-  return <div className="village-window">
-    <div className="village" aria-label="Mission village">
-      {stations.map((label,i)=>{
-        const job=builders.length===1&&builders[0]===2 ? (i===2?2:0) : builders[i-1];
-        const role=i===1||i===2 ? "Builder "+(job||i) : label;
-        const moving=m && activeMission(m) && [m.status==="planning",!!job,!!job,m.status==="verifying",m.status==="reviewing"][i];
-        const complete=m && [!!m.jobs.length,m.jobs[0]?.state==="done",m.jobs[1]?.state==="done",m.resolvedMode!=="code"&&checks.length>0&&checks.every(c=>c.status==="passed"),/^VERDICT: PASS\s*$/i.test(m.review?.split("\n")[0]??"")][i];
-        return <button key={role+i+String(moving)} type="button" aria-label={role} disabled={!inspect}
-          onClick={()=>inspect?.(role)} className="traveler" data-moving={!!moving}
-          style={{left:positions[i]+"%","--journey":((positions[i-1]??0)-positions[i])*100/8+"%"} as React.CSSProperties}>
-          <Companion id={sprites[i]} active={!!moving}/>
-          <span className="station">{complete&&!moving&&<Check size={12}/>}{role}</span>
-        </button>;
-      })}
-    </div>
-  </div>;
 }
 
 function Choice({label,value,items,change}:{label:string;value:string;items:Record<string,string>;change:(v:string)=>void}) {
@@ -294,6 +272,17 @@ function Board({m,busy,send,role,inspect,installed,posts,update,error,page,setPa
   const canCheck=finished&&checks.some(c=>["Browser","Desktop","Mobile"].includes(c.name))&&!!m.jobs[flow]?.report;
   const go=(next:Page)=>{setPage(next);content.current?.scrollTo(0,0);};
   const {stage,start,working,previous}=missionProgress(m);
+  const states=taskStates(m);
+  const village={...m,checks};
+  const inspected=villageStations(village).find(s=>s.role===role);
+  function showQuestion(id:string) {
+    go("Board");
+    requestAnimationFrame(()=>{
+      const board=document.querySelector<HTMLDetailsElement>("#mission-board");
+      if(board)board.open=true;
+      document.getElementById("mission-post-"+id)?.focus();
+    });
+  }
   const mode=m.resolvedMode??"code";
   const checkLabel=mode==="full"?"Project checks":reviewModes[mode];
   const [now,tick]=useState(()=>Date.now());
@@ -346,7 +335,7 @@ function Board({m,busy,send,role,inspect,installed,posts,update,error,page,setPa
       <section hidden={page!=="Overview"}>
         <div className="mission-overview">
           <div className="min-w-0">
-            <Village mission={m} inspect={inspect}/>
+            <Village mission={village} {...{posts,inspect,showQuestion}}/>
             <div className="flex items-center justify-between gap-3 py-2">
               <strong className="text-xs">Tasks · {completed}/{m.jobs.length}</strong>
               <div className="flex flex-1 gap-1">{m.jobs.map((j,i)=><span key={i} className="mission-meter" data-state={j.state}/>)}</div>
@@ -402,7 +391,7 @@ function Board({m,busy,send,role,inspect,installed,posts,update,error,page,setPa
             <summary>
               <span className="mission-number">{job.state==="done"?<Check size={14}/>:i+1}</span>
               <span className="min-w-0 flex-1 truncate">{brief(job.title)}</span>
-              <span className="mission-note capitalize">{job.state}</span><ChevronRight size={15}/>
+              <span className="mission-note capitalize">{states[i]}{job.state==="built"&&" · integration"}</span><ChevronRight size={15}/>
             </summary>
             <div className="space-y-2 px-2 pb-3">
               <p className="mission-note">{assignmentLabel(assignments[i]??crew.builder)} · {job.depends.length?"After "+job.depends.map(d=>"#"+d).join(", "):"Independent"} {job.commit&&" · "+job.commit.slice(0,8)}</p>
@@ -465,6 +454,7 @@ function Board({m,busy,send,role,inspect,installed,posts,update,error,page,setPa
       </section>
       <section hidden={page!=="Activity"}>
         <h3>{role||"All agents"} · Activity log</h3>
+        {inspected&&<p className="break-words"><strong className="capitalize">{inspected.state}</strong> · {inspected.work}</p>}
         <p className="mission-note my-2">Planner · {assignmentLabel(crew.planner)} / Reviewer · {assignmentLabel(reviewAssignment)}</p>
         <p className="mission-note">{total?total.toLocaleString()+" reported tokens":"Token usage unavailable"} · {costs.length?"$"+costs.reduce((n,e)=>n+(e.cost||0),0).toFixed(3)+" across "+costs.length+" calls":"Cost unavailable"}</p>
         {role&&<Button variant="ghost" size="sm" onClick={()=>inspect("")}>Show all</Button>}
@@ -574,7 +564,7 @@ export function Missions({close,installed,home,folder,initial,monitor}:{initial:
       </div>
       {m?<Board key={m.id+m.status} {...{m,busy,send,role,inspect,installed,page,setPage,error}}
         posts={board.id===m.id?board.posts:[]} update={posts=>{if(currentView.current===m.id)setBoard({id:m.id,posts});}}/>:<>
-      <Village/>
+      <Village posts={[]} inspect={inspect} showQuestion={()=>{}}/>
       <div className="min-w-0 p-5" key={view}>
         {error&&<p className="mb-3" role="alert">{error}</p>}
         {view==="new"?<Launch {...{installed,folder,home,busy,send}}/>:view==="list"?<>

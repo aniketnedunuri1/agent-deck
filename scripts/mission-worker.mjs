@@ -149,6 +149,11 @@ async function execute() {
       if (m.jobs.some(j=>j.state!=="done")) throw Error("No runnable task. Check dependencies.");
       break;
     }
+    // Pin the actual wave before either builder can publish a snapshot.
+    const score=first=>wave.filter((j,i)=>j.depends.some(id=>m.jobs[id-1].workshop===(i?first:3-first))).length;
+    const preferred=m.jobs.indexOf(wave[0])%2+1;
+    const first=score(3-preferred)>score(preferred)?3-preferred:preferred;
+    wave.forEach((job,i)=>{job.workshop=i?3-first:first;});
     await Promise.all(wave.map(build));
     if (stopped()) throw Error("Stopped");
     for (const job of wave) if (job.state==="built") integrate(job);

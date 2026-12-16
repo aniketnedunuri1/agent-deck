@@ -6,7 +6,7 @@ export const missionLabels = {
   reviewing:"Reviewing", failed:"Blocked", stopped:"Stopped", ready:"Review result", approved:"Approved",
 };
 export type Job = {
-  assignment?:Assignment; title:string; depends:number[]; state:"waiting"|"working"|"done"|"failed"|"built";
+  workshop?:number; assignment?:Assignment; title:string; depends:number[]; state:"waiting"|"working"|"done"|"failed"|"built";
   commit?:string; report?:string; error?:string; path?:string;
 };
 export type Mission = {

@@ -6,7 +6,7 @@ export type Post = {
 };
 
 export function unanswered(posts:Post[]) {
-  const answered=new Set(posts.map(p=>p.replyTo));
+  const answered=new Set(posts.filter(p=>p.kind==="reply").map(p=>p.replyTo));
   return posts.filter(p=>p.kind==="question"&&!answered.has(p.id));
 }
 
@@ -16,14 +16,15 @@ export function taskStates(m:Mission):State[] {
   for(const job of m.jobs) {
     if(job.state==="done") states.push("done");
     else if(job.state==="failed" || job.depends.some(id=>states[id-1]==="blocked")) states.push("blocked");
-    else if(job.state==="working" && m.status==="running") states.push("working");
+    else if(job.state==="working" && m.status==="running" && !m.stopping && !m.replanning
+      && job.depends.every(id=>states[id-1]==="done")) states.push("working");
     else states.push("waiting"); // Includes built patches awaiting integration.
   }
   return states;
 }
 
-// Replay the worker's two-at-a-time selection. Two eligible IDs can have
-// the same parity, so an off-map builder's ID alone cannot identify its home.
+// Trust recorded workshops. Simulate two-slot waves for older plans and
+// unassigned jobs, since two eligible IDs can have the same parity.
 function plannedLocations(jobs:Mission["jobs"]) {
   const locations=new Map<number,number>();
   const ids=jobs.map((_,i)=>i+1);
@@ -47,21 +48,23 @@ function plannedLocations(jobs:Mission["jobs"]) {
 export function villageStations(m?:Mission) {
   const jobs=m?.jobs??[];
   const states=m?taskStates(m):[];
-  const status=m?.status;
+  const status=m?.stopping?"stopped":m?.status;
   const pending=m?"waiting":"idle";
   const planner:State=status==="planning"||(status==="running"&&m?.replanning)?"working":jobs.length?"done":status==="failed"?"blocked":pending;
   const reviewed=status==="ready"||status==="approved";
   const checks=m?.checks??[];
-  const qa:State=status==="verifying"?"working":
+  const integrated=states.every(state=>state==="done");
+  const qa:State=status==="verifying"&&integrated?"working":
     !checks.length?(reviewed||status==="reviewing"?"skipped":pending):
     checks.every(c=>c.status==="skipped")?"skipped":
-    checks.every(c=>c.status==="passed")?"done":"blocked";
+    checks.some(c=>c.status!=="passed")?"blocked":
+    status==="reviewing"||reviewed?"done":pending;
   const checkSummary=checks.map(c=>c.name+" · "+c.status).join(", ");
-  const reviewer:State=status==="reviewing"?"working":
+  const reviewer:State=status==="reviewing"&&integrated?"working":
     reviewed?(m?.verdict==="Checks passed"||m?.verdict==="Review only"?"done":"blocked"):pending;
 
   // Keep both members of a wave visible while one waits for the other's patch.
-  const priority={working:0,built:0,failed:1,waiting:2,done:3};
+  const priority={working:0,built:1,failed:2,waiting:3,done:4};
   // Dependencies can make a lower-numbered task finish in a later wave.
   const lastActivity=new Map(m?.events.map((event,i)=>[event.role,i]));
   const recent=(id:number)=>lastActivity.get("Builder "+id)??-1;
@@ -76,7 +79,7 @@ export function villageStations(m?:Mission) {
   for(const id of ids) {
     const home=(locations.get(id)??(id%2?1:2))-1;
     if(!slots[home]) slots[home]=id;
-    else if(priority[jobs[id-1].state]<=1) {
+    else if(priority[jobs[id-1].state]<=priority.failed) {
       // A retry can pair unfinished jobs from different planned waves.
       const other=slots[home];
       const needsHome=(n:number)=>jobs[n-1].depends.some(d=>locations.get(d)===2-home);
@@ -87,17 +90,19 @@ export function villageStations(m?:Mission) {
     }
     if(slots[0]&&slots[1]) break;
   }
+  // A single reused workshop can otherwise leave a duplicate Builder 2
+  // placeholder for an off-screen job.
   const builders=slots.map((id,i)=>{
     const job=jobs[id-1];
     const source=job?.depends.find(d=>locations.get(d)===2-i)??job?.depends[0];
     return {
-      role:"Builder "+(id||i+1), state:states[id-1]??"idle",
+      role:!id&&jobs[i]?"Workshop "+(i+1):"Builder "+(id||i+1), state:states[id-1]??"idle",
       work:job?.title??"No task assigned", from:locations.get(source)??0,
     };
   });
-  const lastBuilder=m?.events.findLast(event=>builders.some(b=>b.role===event.role));
-  const handoff=builders.findIndex(b=>b.role===lastBuilder?.role);
-  const lastWorkshop=handoff>=0?handoff+1:slots[1]?2:1;
+  // The last worker can be off screen when several jobs shared a workshop.
+  const completed=ids.find(id=>jobs[id-1].state==="done");
+  const lastWorkshop=completed?locations.get(completed)??1:slots[1]?2:1;
   return [
     {role:"Planner",state:planner,work:m?.goal,from:0},
     ...builders,

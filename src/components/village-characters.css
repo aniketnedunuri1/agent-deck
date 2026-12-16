@@ -1,0 +1,88 @@
+.village-character {
+  position: absolute;
+  bottom: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  overflow: visible;
+  pointer-events: none;
+  user-select: none;
+}
+
+/* One SVG unit per pixel. Only one boot leaves the ground at a time. */
+.village-character[data-moving="true"] .vc-step-a,
+.village-character[data-moving="true"] .vc-step-b {
+  animation: vc-stride 560ms steps(1) infinite;
+}
+
+.village-character[data-moving="true"] .vc-step-b {
+  animation-delay: -280ms;
+}
+
+.village-character[data-moving="true"] .vc-body {
+  animation: vc-rise 280ms steps(1) infinite;
+}
+
+.village-character[data-pose="walk"] .vc-swing {
+  animation: vc-swing 560ms steps(1) infinite;
+}
+
+.village-character[data-pose="idle"] .vc-head {
+  animation: vc-rise 3400ms steps(1) infinite;
+}
+
+.village-character[data-pose="wait"] .vc-head {
+  animation: vc-glance 4600ms steps(1) infinite;
+}
+
+.village-character[data-pose="work"] .vc-prop {
+  animation: vc-lift 920ms steps(1) infinite;
+}
+
+.village-character[data-pose="work"] .vc-head {
+  animation: vc-nod 920ms steps(1) infinite;
+}
+
+@keyframes vc-stride {
+  0% { transform: translate(-2px, -1px); }
+  25% { transform: translate(0, -2px); }
+  50% { transform: translate(2px, 0); }
+  75% { transform: none; }
+}
+
+@keyframes vc-swing {
+  0% { transform: translateX(2px); }
+  25%, 75% { transform: none; }
+  50% { transform: translateX(-1px); }
+}
+
+@keyframes vc-rise {
+  50% { transform: translateY(-1px); }
+}
+
+@keyframes vc-glance {
+  65% { transform: translate(-1px, 0); }
+  78% { transform: translate(0, 1px); }
+  90% { transform: none; }
+}
+
+@keyframes vc-lift {
+  20% { transform: translate(-1px, -1px); }
+  35% { transform: translate(-1px, -3px); }
+  55% { transform: translateY(1px); }
+  70% { transform: none; }
+}
+
+@keyframes vc-nod {
+  55% { transform: translateY(1px); }
+  75% { transform: none; }
+}
+
+.village-character[data-paused="true"][data-pose] g {
+  animation-play-state: paused;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .village-character g {
+    animation: none !important;
+  }
+}

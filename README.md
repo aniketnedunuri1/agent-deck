@@ -40,6 +40,24 @@ Mission records, combined worktrees and interrupted worktrees persist under
 when retiring worktrees. After packaging, `node scripts/test-missions.mjs`
 exercises the worker with a temporary repository and stand-in providers.
 
+### Project memory
+
+Open **New mission → Project memory** to save up to 4,000 characters of project
+conventions, decisions or recurring pitfalls. Worktrees sharing the same Git
+common directory share one notebook on this Mac. Separate clones are independent.
+The notebook lives under `~/Library/Application Support/Agent Deck/memory-v1`.
+It is keyed by the canonical Git directory path, so moving the repository changes
+the lookup path.
+
+Saved notes are included by default. Uncheck **Use for this mission** to omit them.
+The planner, builders and reviewer receive the same snapshot, including on retry.
+Keep secrets out. Editing or clearing notes affects future missions. Existing
+mission history and provider inputs retain the original copies.
+
+A reviewer can propose a lesson. **Add to draft** lets you edit the suggestion.
+Only **Save notes** writes it to the notebook. Approving a mission alone never
+adds a lesson. If the notebook changes in another window, reload before saving.
+
 ## Team tasks
 
 On desktop, choose **New task → Add reviewer** or **Team tasks → New team task**.

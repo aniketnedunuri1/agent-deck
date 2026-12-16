@@ -5,11 +5,13 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import { projectKey, readMemory } from "@/lib/server/project-memory";
+import { validAssignment,validCrew } from "@/lib/mission-agents";
+import { deliver } from "@/lib/server/mission-delivery";
 import { guard } from "@/lib/server/guard";
 import { activeMission, type Mission } from "@/lib/missions";
 import { teamAgents, reviewModes } from "@/lib/teams";
 import { boardMessages, publish } from "../../../../scripts/mission-board.mjs";
-import { resolveMode } from "../../../../scripts/qa-plan.mjs";
+import { resolveMissionMode } from "../../../../scripts/qa-plan.mjs";
 
 const root=path.join(os.homedir(),"Library","Application Support","Agent Deck","missions-v1");
 const valid=(id:string)=>typeof id==="string" && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(id);
@@ -33,6 +35,10 @@ async function read(id:string) {
   }
   return m;
 }
+function gitHead(m:Mission) {
+  return promisify(execFile)("git",["-C",m.cwd,"rev-parse","refs/heads/"+m.branch]).then(r=>r.stdout.trim(),()=>"");
+}
+
 export async function GET(req:Request) {
   const denied=guard(req,{write:true});
   if(denied) return denied;
@@ -50,11 +56,40 @@ export async function GET(req:Request) {
     }
     const shot=params.get("shot");
     if(shot) {
-      if(!/^(desktop|mobile)\.png$/.test(shot)||!m.checks?.some(c=>c.screenshot===shot)) return fail("Unknown capture",404);
-      const data=await fs.readFile(path.join(root,id,shot)).catch(()=>null);
+      const retry=params.get("retry");
+      if(retry&&(!valid(retry)||retry!==m.recheck?.id))return fail("Unknown browser run",404);
+      const checks=retry?m.recheck?.checks:m.checks;
+      if(!/^(desktop|mobile)\.png$/.test(shot)||!checks?.some(c=>c.screenshot===shot)) return fail("Unknown capture",404);
+      const data=await fs.readFile(path.join(root,id,retry||"",shot)).catch(()=>null);
       return data ? new Response(data,{headers:{"Content-Type":"image/png","Cache-Control":"no-store"}}) : fail("Missing capture",404);
     }
-    return reply({mission:m,messages:boardMessages(path.join(root,id))});
+    const messages=boardMessages(path.join(root,id));
+    for(const post of messages) {
+      if(post.author!=="Planner" || post.kind!=="update" || post.text.length!==600)continue;
+      const tasks=m.jobs.slice(0,4).map((job,i)=>(i+1)+". "+job.title);
+      const original=m.events.find(e=>e.role==="Planner"&&e.text.trim().replace(/^```(?:json)?\s*/i,"").startsWith("["));
+      let count=tasks.length;
+      if(original) {
+        try {
+          const plan=JSON.parse(original.text.trim().replace(/^```(?:json)?\s*/i,"").replace(/\s*```$/,""));
+          if(Array.isArray(plan))count=plan.length;
+        } catch { /* Fall back to the stored tasks. */ }
+      }
+      if(tasks.join(" · ").startsWith(post.text))post.text=tasks.slice(0,count).join("\n\n");
+    }
+    if(activeMission(m)) {
+      m.heartbeat=(await fs.stat(path.join(root,id,"state.json"))).mtimeMs;
+      const edits:Record<number,string[]>={};
+      await Promise.all(m.jobs.map(async(job,i)=>{
+        if(m.status!=="running"||job.state!=="working"||!job.path)return;
+        try {
+          const {stdout}=await promisify(execFile)("git",["--no-optional-locks","-C",job.path,"status","--porcelain","-z","--no-renames","--untracked-files=normal"],{timeout:1500,maxBuffer:256000});
+          edits[i]=stdout.split("\0").filter(Boolean).map(line=>line.slice(3)).filter(name=>!name.startsWith(".deck-"));
+        } catch { /* A completed builder may have removed its worktree. */ }
+      }));
+      m.edits=edits;
+    }
+    return reply({mission:m,messages});
   }
   const list=[];
   for(const id of await fs.readdir(root).catch(()=>[])) {
@@ -63,7 +98,7 @@ export async function GET(req:Request) {
       const messages=["approved","stopped"].includes(m.status)?[]:boardMessages(path.join(root,id));
       const answered=new Set(messages.map(p=>p.replyTo));
       const questions=messages.filter(p=>p.kind==="question" && p.author!=="You" && !answered.has(p.id)).map(p=>p.id);
-      list.push({id,goal:m.goal.slice(0,140),status:m.status,updated:m.updated,branch:m.branch,questions});
+      list.push({id,goal:m.goal.slice(0,140),status:m.status,updated:m.updated,branch:m.branch,questions,verdict:m.verdict,completed:m.jobs.filter(j=>j.state==="done").length,total:m.jobs.length});
     }
   }
   return reply({missions:list.sort((a,b)=>b.updated-a.updated)});
@@ -92,6 +127,8 @@ export async function POST(req:Request) {
       if(typeof b.cwd!=="string" || typeof b.goal!=="string" || !b.goal.trim() || b.goal.length>8000 ||
          !teamAgents.includes(b.builder)||!teamAgents.includes(b.reviewer)||typeof b.mode!=="string"||!Object.hasOwn(reviewModes,b.mode))
         return fail("Choose a repository, objective, agents and verification.");
+      if(b.crew!==undefined && (!validCrew(b.crew)||b.builder!==b.crew.builder.agent||b.reviewer!==b.crew.reviewer.agent))
+        return fail("Check the provider and model for each role.");
       const folder=b.cwd.trim().replace(/^~(?=$|\/)/,os.homedir());
       if(!path.isAbsolute(folder)) return fail("Enter an absolute repository path.");
       const git=async (...args:string[])=>(await promisify(execFile)("git",["-C",folder,...args],{timeout:5000})).stdout.trim();
@@ -104,13 +141,25 @@ export async function POST(req:Request) {
         if(saved.version!==b.memoryVersion) return fail("Project memory changed. Reload the notes before starting.",409);
         memory=saved.notes;
       }
-      m={id,cwd,base,memory,goal:b.goal.trim(),builder:b.builder,reviewer:b.reviewer,created:Date.now(),updated:Date.now(),
-        resolvedMode:resolveMode(b.mode,b.goal),install:b.install===true && resolveMode(b.mode,b.goal)!=="code",branch:"mission/"+id.slice(0,12),
+      const resolvedMode=resolveMissionMode(b.mode,b.goal);
+      m={id,cwd,base,memory,crew:b.crew,goal:b.goal.trim(),builder:b.builder,reviewer:b.reviewer,created:Date.now(),updated:Date.now(),
+        resolvedMode,install:b.install===true && resolvedMode!=="code",branch:"mission/"+id.slice(0,12),
         workspace:path.join(await fs.realpath(dir),"combined"),jobs:[],events:[],status:"planning"};
     } else {
       const current=await read(id);
       if(!current) return fail("Mission not found",404);
       m=current;
+      if(b.action==="delivery") {
+        try {
+          const delivery=await deliver(m,b);
+          if(b.step!=="status"){
+            m.updated=Date.now();
+            m.events.push({role:"You",time:m.updated,text:"GitHub · "+b.step+" · "+delivery.repo+" · "+m.head?.slice(0,8)+(delivery.pull?" · #"+delivery.pull.number:"")});
+            await write(m);
+          }
+          return reply({delivery});
+        } catch(error){return fail((error as Error).message,409);}
+      }
       if(b.action==="post") {
         if(m.status==="approved")return fail("This mission has been approved.",409);
         if(b.kind==="update")return fail("Invalid message type.");
@@ -123,13 +172,44 @@ export async function POST(req:Request) {
         await fs.writeFile(path.join(dir,b.action),"");
         return reply({mission:await read(id)});
       }
-      if(b.action==="approve" && m.status==="ready") {
-        const head=await promisify(execFile)("git",["-C",m.cwd,"rev-parse","refs/heads/"+m.branch]).then(r=>r.stdout.trim(),()=>"");
-        if(!m.head || head!==m.head) return fail("The branch changed since review. Inspect it before approval.",409);
-        m.status="approved";m.updated=Date.now();await write(m);
+      if(b.action==="recheck" && ["ready","approved"].includes(m.status)) {
+        if(!["browser","full"].includes(m.resolvedMode||"")||!Number.isInteger(b.job)||!m.jobs[b.job]?.report)
+          return fail("Select a builder with a browser flow.");
+        if(!m.head||await gitHead(m)!==m.head)return fail("The branch changed since review.",409);
+        const run=randomUUID();
+        const output=path.join(dir,run);
+        await fs.mkdir(output,{mode:0o700});
+        const worker=path.join(process.cwd(),"scripts","browser-recheck.mjs");
+        const {stdout}=await promisify(execFile)("/bin/zsh",["-lic",'exec node "$1" "$2" "$3" "$4"',"agent-deck",worker,dir,output,String(b.job)]);
+        const result=JSON.parse(stdout.trim().split("\n").at(-1)||"{}");
+        if(result.error||!result.checks?.length)return fail(result.error||"Browser returned no evidence.",409);
+        m.recheck={id:run,time:Date.now(),job:b.job,checks:result.checks};
+        m.updated=Date.now();
+        m.events.push({role:"QA",time:m.updated,text:"Browser recheck · Builder "+(b.job+1)+" · "+result.checks.map((c:{name:string;status:string})=>c.name+" "+c.status).join(", ")});
+        await write(m);
+        return reply({mission:m});
+      }
+      if((b.action==="approve"&&m.status==="ready")||(b.action==="reopen"&&m.status==="approved")) {
+        if(!m.head||await gitHead(m)!==m.head)return fail("The branch changed since review. Inspect it before continuing.",409);
+        m.status=b.action==="approve"?"approved":"ready";
+        m.updated=Date.now();
+        m.events.push({role:"You",time:m.updated,text:(m.status==="approved"?"Approved locally":"Reopened for review")+" · "+m.head.slice(0,8)});
+        await write(m);
         return reply({mission:m});
       }
       if(b.action!=="resume" || !["paused","planned","failed","stopped","ready"].includes(m.status)) return fail("Cannot resume this mission.");
+      if(b.assignments!==undefined) {
+        if(m.status!=="planned"||!Array.isArray(b.assignments)||b.assignments.length!==m.jobs.length||
+          !b.assignments.every(validAssignment)||!validAssignment(b.reviewAssignment))
+          return fail("Choose a valid agent and model for each task and the review.");
+        m.jobs.forEach((job,i)=>{job.assignment=b.assignments[i];});
+        m.crew={
+          planner:m.crew?.planner??{agent:m.reviewer,model:""},
+          builder:m.crew?.builder??{agent:m.builder,model:""},
+          reviewer:b.reviewAssignment
+        };
+        m.reviewer=b.reviewAssignment.agent;
+      }
       const guidance=typeof b.guidance==="string"?b.guidance.trim().slice(0,4000):"";
       if(m.status==="ready") {
         if(!guidance) return fail("Describe the changes to request.");
@@ -140,9 +220,13 @@ export async function POST(req:Request) {
         m.events.push({role:"You",time:Date.now(),text:guidance});
       }
       for(const marker of ["stop","pause"]) await fs.rm(path.join(dir,marker),{force:true});
-      delete m.checks;
+      // Convert archived browser missions only when the next run starts.
+      m.resolvedMode=resolveMissionMode(m.resolvedMode,m.goal);
+      if(m.resolvedMode==="code")m.install=false;
+      delete m.recheck;delete m.checks;
       delete m.pausing;delete m.stopping;delete m.error;delete m.review;delete m.lesson;delete m.verdict;
       m.status=m.jobs.length?"running":"planning";
+      m.stageStarted=Date.now();
       m.updated=Date.now();
     }
     const worker=path.join(process.cwd(),"scripts","mission-worker.mjs");

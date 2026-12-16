@@ -11,30 +11,153 @@
 .mission-panel > * {flex:none}
 .mission-panel > :first-child {position:relative;z-index:3;background:var(--popover)}
 .mission-panel [data-slot=dialog-close] {z-index:4}
-.village-window {overflow-x:auto;background:#87ce67;border-block:2px solid #161934}
-.village {position:relative;aspect-ratio:400/150;min-width:0;background:center/cover url(/mission-village.png);image-rendering:pixelated;overflow:hidden}
-.village .traveler {width:8%;position:absolute;top:64%;transform:translate(-50%,-50%);display:grid;justify-items:center;cursor:pointer}
-.village .traveler:disabled {cursor:default}
-.village .traveler .buddy {display:block;grid-row:auto;width:100%;height:auto;aspect-ratio:1;filter:drop-shadow(0 2px 0 #28183435)}
+/* Keep the 400 × 150 road and window coordinates aligned with mission-art.mjs. */
+.village-window {container-type:inline-size;overflow-x:auto;background:#252543;border-block:2px solid #161934}
+.village {
+  position:relative;isolation:isolate;container-type:inline-size;
+  aspect-ratio:400/150;min-width:320px;
+  background:center/cover url(/mission-village.png);image-rendering:pixelated;
+}
+.village :is(.village-building,.traveler,.station) {
+  position:absolute;left:var(--home-x);transform:translateX(-50%);
+}
+.village :is(.village-building,.traveler) {
+  padding:0;border:0;background:transparent;border-radius:5px;
+}
+.village :is(.village-building,.traveler,.station):enabled {cursor:pointer}
+.village :is(.village-building,.traveler,.station):focus-visible,
+.village :is(.village-building,.station):enabled:hover {
+  outline:2px solid white;box-shadow:0 0 0 4px #28213f;
+}
+.village .village-building {width:14%;top:9%;height:39%}
+/* Two six-pixel panes, with the dark mullions left visible. */
+.village .village-building[data-active=true]::before,
+.village .village-building[data-active=true]::after {
+  content:"";position:absolute;bottom:2.5cqw;width:1.5cqw;height:1.75cqw;
+  background:linear-gradient(to right,transparent 33%,#693c35 33% 50%,transparent 50%),
+    linear-gradient(#fffec2 43%,#ffc541 43%);
+  box-shadow:0 0 1cqw .35cqw #ffb321;
+}
+.village .village-building::before {left:1.5cqw}
+.village .village-building::after {left:7.25cqw}
+
+.village .traveler {top:62%;width:clamp(34px,9%,74px);transform:translate(-50%,-50%)}
+.village .traveler .buddy {
+  display:block;width:100%;height:auto;aspect-ratio:1;
+  filter:saturate(.65) drop-shadow(0 2px 0 #28183435);
+}
+.village .traveler .buddy > span {animation:none}
+.village .traveler[data-moving=true] {z-index:1}
+.village .traveler[data-moving=true] .buddy {filter:drop-shadow(0 0 2px #ffef8b)}
 .village .traveler:enabled:hover .buddy {filter:drop-shadow(0 0 4px white)}
-.village .station {position:absolute;top:99%;display:flex;align-items:center;justify-content:center;gap:3px;background:#252543f5;border:1px solid #11142c;border-radius:5px;padding:1px 7px;color:white;white-space:nowrap;font:clamp(15px,2vw,19px)/1.1 "Jersey 10",monospace;box-shadow:0 2px #13163155}
-.village .station svg {color:#89f9a7}
-.village [data-moving=true] {z-index:2}
-.village [data-moving=true] .station {background:#ffcf59;color:#232440}
+/* A sealed work packet travels with the sprite and stays at the destination. */
+.village .traveler[data-moving=true] .buddy::after {
+  content:"";position:absolute;right:0;bottom:12%;width:31%;height:24%;
+  border:clamp(1px,.25cqw,2px) solid #393350;
+  background:linear-gradient(90deg,transparent 37%,#d94845 37% 63%,transparent 63%),
+    linear-gradient(#fff5c0 50%,#e6a350 50%);
+  box-shadow:0 2px #39335055;
+}
+
+.village .station {
+  top:76%;display:grid;justify-items:center;gap:1px;white-space:nowrap;
+  padding:2px clamp(2px,1cqw,9px);border:1px solid #11142c;border-radius:5px;
+  background:#252543;color:white;box-shadow:0 2px #13163166;
+  font:clamp(15px,3.3cqw,21px)/1 "Jersey 10",sans-serif;
+}
+.village .station small {font-size:clamp(14px,2.6cqw,17px);color:#d3dbff}
+.village .traveler[data-moving=true] + .station {background:#ffcf59;color:#232440}
+.village .traveler[data-moving=true] + .station small {color:inherit}
+/* Reserve room below the road for both lines at narrow widths. */
+@container (max-width:460px) {
+  .village {margin-bottom:max(0px, 39px - 8.25cqw)}
+  .village .station {padding-inline:2px;top:78%}
+}
+
 @media(prefers-reduced-motion:no-preference) {
-  .traveler[data-moving=true] {animation:arrive 1.6s steps(30) both,explore 6s 1.6s steps(45) infinite}
-  .traveler[data-moving=true] .buddy {animation:footsteps .32s steps(3) infinite}
-  .traveler[data-moving=false] .buddy {animation:rest 3.6s steps(2) infinite}
-  .traveler:nth-child(even) .buddy {animation-delay:-1.3s}
-  @keyframes arrive {from {translate:var(--journey) 0} to {translate:0 0}}
-  @keyframes explore {0%,100%{translate:0 0}20%,34%{translate:0 -60%}52%{translate:0 0}72%,80%{translate:43% 0}}
-  @keyframes footsteps {50%{translate:0 -4px;rotate:4deg}}
-  @keyframes rest {50%{translate:0 -2px}}
+  .village .traveler[data-moving=true] {animation:village-walk 2.4s steps(60) backwards}
+  .village .traveler[data-moving=true] .buddy {animation:village-stride .3s steps(3) 8}
+  @keyframes village-walk {
+    from {left:var(--from-x)}
+    to {left:var(--home-x)}
+  }
+  @keyframes village-stride {
+    25% {translate:0 -7%;rotate:-5deg}
+    50% {translate:0 0}
+    75% {translate:0 -7%;rotate:5deg}
+  }
 }
 @media(max-width:540px) {
   .mission-panel [data-slot=dialog-title] {font-size:22px}
   .mission-panel .mission-gold {font-size:12px;padding-inline:8px}
-  .village .station {font-size:12px;padding:1px 2px;gap:0}
-  .village .station svg {width:9px}
-  .village .traveler .buddy {width:125%}
+}
+
+.mission-panel.mission-selected {height:min(700px,94dvh)}
+.mission-selected > .mission-desk {flex:1;min-height:0;display:flex;flex-direction:column}
+.mission-tabs {display:flex;gap:18px;border-bottom:1px solid var(--border);padding-inline:20px;overflow-x:auto;flex:none}
+.mission-tabs button {border-bottom:3px solid transparent;padding:10px 2px;color:var(--muted-foreground);font-weight:500;white-space:nowrap;font-size:13px}
+.mission-tabs button[aria-pressed=true] {border-color:#917cf8;color:var(--foreground)}
+.mission-tabs i {display:inline-block;width:6px;height:6px;border-radius:50%;background:#ed9946;vertical-align:middle;margin-left:5px}
+.mission-scroll {flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:20px;overflow-wrap:anywhere}
+.mission-scroll section[hidden] {display:none}
+.mission-overview {display:grid;grid-template-columns:1.2fr 1fr;gap:22px}
+.mission-overview .village-window {border:2px solid var(--border);border-radius:10px}
+.mission-overview .station {font-size:14px;padding:2px 4px}
+.mission-overview .station svg {width:10px}
+.mission-meter {height:6px;flex:1;border-radius:3px;background:var(--border)}
+.mission-meter[data-state=done] {background:#44ba97}
+.mission-meter[data-state=working] {background:#9183ed}
+.mission-meter[data-state=failed] {background:#f18363}
+.desk-status {font-size:17px;line-height:1.3;font-weight:650}
+.desk-summary,.desk-branch,.desk-warning,.mission-panel .desk-job summary {display:flex;align-items:center;gap:9px;min-width:0;text-align:left}
+.desk-summary,.desk-branch,.desk-warning {border-radius:8px;border:1px solid var(--border);padding:10px 12px;width:100%;font-size:13px}
+.desk-summary b {margin-left:auto;color:var(--primary);font-weight:550}
+.desk-summary b[data-warn=true],.desk-warning {color:#994c09}
+.dark .desk-summary b[data-warn=true],.dark .desk-warning {color:#ffd091}
+.desk-summary:hover,.desk-branch:hover,.desk-job>summary:hover {background:var(--accent)}
+.desk-branch,.desk-warning {flex-wrap:wrap;margin-top:12px}
+.desk-branch span {color:var(--muted-foreground);font-size:12px}
+.desk-branch svg:last-child {margin-left:auto}
+.desk-warning {background:#eda44314;border-color:#e9a55257}
+.desk-warning span {flex:1}
+.desk-job {border-bottom:1px solid var(--border)}
+.mission-panel .desk-job>summary {padding:9px 4px;border-radius:6px;font-size:13px}
+.desk-job[open]>summary>svg {transform:rotate(90deg)}
+.desk-footer {border-top:1px solid var(--border);padding:12px 20px;flex:none;max-height:50%;overflow:auto}
+.desk-footer:has(>details:not([open])) {display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap}
+.mission-panel button:enabled {cursor:pointer}
+@media(max-width:740px) {
+  .mission-overview {grid-template-columns:1fr;gap:10px}
+  .mission-tabs {gap:0;justify-content:space-between;padding-inline:10px}
+  .mission-tabs button {font-size:11px}
+  .mission-tabs i {width:4px;height:4px;margin-left:2px}
+  .mission-scroll {padding:12px}
+  .desk-footer {padding:10px 12px}
+  .desk-footer button {font-size:12px;padding-inline:8px}
+  .mission-selected .village .station {font-size:12px;padding:1px 2px}
+  .mission-selected [data-slot=dialog-title] {font-size:20px}
+  .desk-branch svg:last-child {display:none}
+}
+.mission-track {display:flex;flex:none;gap:8px;padding:12px 20px;align-items:center;background:#747cb00d;border-bottom:1px solid var(--border)}
+.mission-track li {display:flex;align-items:center;gap:7px;font-size:12px;font-weight:550;color:var(--muted-foreground)}
+.mission-track li:not(:last-child) {flex:1}
+.mission-track li:not(:last-child)::after {content:"";height:2px;flex:1;background:var(--border)}
+.mission-track li>span:first-child {display:grid;place-items:center;width:20px;height:20px;border-radius:50%;border:1px solid var(--border);font-size:11px}
+.mission-track li[data-step=current],.mission-track li[data-step=done] {color:var(--foreground)}
+.mission-track li[data-step=current]>span:first-child {color:#252442;background:#ffcf59;box-shadow:0 0 0 3px #ffcf5926}
+.mission-track li[data-step=warn]>span:first-child {color:#252442;background:#ffa966}
+.mission-track li[data-step=done]>span:first-child {background:#50d6ac;color:#18273c}
+.mission-track li[data-step=done]::after {background:#44ba9785}
+.mission-clock {font-size:12px;color:var(--foreground);font-variant-numeric:tabular-nums;margin-left:auto}
+.mission-clock::before {content:"";display:inline-block;width:7px;height:7px;background:#50d6ac;border-radius:50%;margin-right:6px}
+.mission-clock[data-stale=true]::before {background:#ffa966}
+.mission-now .desk-summary b {text-align:right}
+.mission-now .desk-summary small {font-size:11px}
+.mission-now .desk-summary svg {flex:none}
+.mission-now details summary {padding:0 0 3px}
+@media(max-width:740px){
+  .mission-now {grid-row:1}
+  .mission-track {padding:8px 12px;gap:5px}
+  .mission-track li {flex-direction:column;gap:3px;font-size:11px;flex:1}
+  .mission-track li::after {display:none}
 }

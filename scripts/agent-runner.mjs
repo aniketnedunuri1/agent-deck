@@ -1,13 +1,14 @@
 import { spawn } from "node:child_process";
 import { existsSync, readFileSync, rmSync } from "node:fs";
 
-export async function runAgent({agent, review, input, cwd, last, stopped, onUsage}) {
+export async function runAgent({agent, model="", review, input, cwd, last, stopped, onUsage}) {
   if (stopped()) throw new Error("Stopped");
   rmSync(last,{force:true});
+  const select=model?["--model",model]:[];
   const args = agent === "codex"
-    ? ["exec", ...(onUsage ? ["--json"] : []), "--color", "never", "--sandbox", review ? "read-only" : "workspace-write",
+    ? ["exec", ...select, ...(onUsage ? ["--json"] : []), "--color", "never", "--sandbox", review ? "read-only" : "workspace-write",
        "--output-last-message", last, "-"]
-    : ["--print", "--output-format", "json", "--strict-mcp-config",
+    : ["--print", ...select, "--output-format", "json", "--strict-mcp-config",
        "--permission-mode", review ? "dontAsk" : "acceptEdits",
        "--tools", review ? "Read,Glob,Grep" : "Read,Glob,Grep,Edit,Write,Bash"];
   const child = spawn(agent, args, {cwd, detached: true, stdio: "pipe"});

@@ -1,3 +1,4 @@
+import type { Assignment, Crew } from "./mission-agents";
 import type { Check, TeamAgent, TeamTask } from "./teams";
 
 export const missionLabels = {
@@ -5,14 +6,16 @@ export const missionLabels = {
   reviewing:"Reviewing", failed:"Blocked", stopped:"Stopped", ready:"Review result", approved:"Approved",
 };
 export type Job = {
-  title:string; depends:number[]; state:"waiting"|"working"|"done"|"failed"|"built";
+  workshop?:number; assignment?:Assignment; title:string; depends:number[]; state:"waiting"|"working"|"done"|"failed"|"built";
   commit?:string; report?:string; error?:string; path?:string;
 };
 export type Mission = {
   id:string; runId?:string; goal:string; cwd:string; base:string; branch:string; workspace:string;
-  builder:TeamAgent; reviewer:TeamAgent; status:keyof typeof missionLabels;
+  crew?:Crew; builder:TeamAgent; reviewer:TeamAgent; status:keyof typeof missionLabels;
+  heartbeat?:number; stageStarted?:number; edits?:Record<number,string[]>;
   created:number; updated:number; jobs:Job[]; error?:string; pausing?:boolean; stopping?:boolean;
   memory?:string; lesson?:string;
+  recheck?:{id:string;time:number;job:number;checks:Check[]};
   head?:string; diff?:string; review?:string; verdict?:string; checks?:Check[]; resolvedMode:TeamTask["resolvedMode"];
   install:boolean; events:{time:number;role:string;text:string;tokens?:number;cost?:number}[];
 };

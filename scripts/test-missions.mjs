@@ -1,6 +1,7 @@
 // Exercise the packaged server and detached worker with local stand-in CLIs.
 
 import test from "node:test";
+import {outcome,problem,missionProgress,reviewFindings} from "../src/lib/mission-summary.ts";
 import assert from "node:assert/strict";
 import { spawn, execFileSync } from "node:child_process";
 import fs from "node:fs/promises";
@@ -23,9 +24,15 @@ test("missions use isolated worktrees, dependencies, checkpoints and combined QA
 const fs = require("node:fs");
 const input=fs.readFileSync(0,"utf8");
 const args=process.argv;
+if(input.includes("check routing")) {
+  const expected=input.startsWith("Plan a coding")?"planner-id":input.startsWith("Independently")?"review-id":input.includes("Assignment\\nbeta\\n")?"second-id":"builder-id";
+  const provider=expected==="second-id"?"claude":"codex";
+  if(!args[1].endsWith("/"+provider)||!args.includes("--model")||args[args.indexOf("--model")+1]!==expected)process.exit(14);
+}
 let result;
 if(input.startsWith("Plan a coding")) {
   result=JSON.stringify([{title:"alpha",depends:[]},{title:"beta",depends:[]},{title:"combine",depends:[1,2]}]);
+  if(input.includes("long plan"))result=JSON.stringify([{title:"x".repeat(900)},{title:"y".repeat(980)}]);
 } else if(input.startsWith("Independently")) {
   if(!fs.existsSync("combined.txt")) process.exit(8);
   result="VERDICT: PASS\\nPROJECT LESSON: Test the combined result.";
@@ -152,8 +159,17 @@ setTimeout(()=>{
   await post({action:"resume",id,guidance:"revision"});
   await until(id,"ready");
   assert.equal(git("show",ready.branch+":revision.txt"),"sample");
+  const approved=await post({action:"approve",id});
+  assert.equal(approved.status,"approved");
+  const unsupported=await fetch(url,{method:"POST",headers,body:JSON.stringify({action:"recheck",id,job:0})});
+  assert.equal(unsupported.status,400);
+  const reopened=await post({action:"reopen",id});
+  assert.equal(reopened.status,"ready");
+  assert.equal(reopened.head,approved.head);
+  assert.deepEqual(reopened.jobs,approved.jobs);
+  assert.equal(reopened.review,approved.review);
   assert.equal((await post({action:"approve",id})).status,"approved");
-  const second=await post({...start,goal:"simulate failure"});
+  const second=await post({...start,goal:"simulate failure",mode:"full"});
   const optedOut=await until(second.id,"planned");
   assert.equal(optedOut.memory,undefined);
   assert.ok(!optedOut.events.some(e=>e.text.includes(newer.notes)));
@@ -162,7 +178,8 @@ setTimeout(()=>{
   await post({id:second.id,action:"resume"});
   await until(second.id,"failed");
   await post({id:second.id,action:"resume",guidance:"recover"});
-  await until(second.id,"ready");
+  const full=await until(second.id,"ready");
+  assert.deepEqual(full.checks.map(c=>c.name),["Test files changed","Tests","Build","Lint","Type check"]);
   const conflict=await post({...start,goal:"collision"});
   await until(conflict.id,"planned");
   await post({id:conflict.id,action:"resume"});
@@ -193,6 +210,10 @@ setTimeout(()=>{
   assert.equal(q?.author,"Builder 1",JSON.stringify(data.messages));
   assert.equal(data.messages.find(m=>m.kind==="reply")?.replyTo,q.id);
   assert.equal(data.mission.jobs.filter(j=>j.state==="working").length,2);
+  assert.ok(data.mission.heartbeat>=data.mission.stageStarted);
+  assert.equal(missionProgress(data.mission).stage,1);
+  assert.equal(Object.keys(data.mission.edits).length,2);
+  assert.ok(Object.values(data.mission.edits).flat().every(f=>!f.startsWith(".deck-")));
   const human=await boardPost({kind:"decision",author:"Planner",text:"Confirmed payload"});
   assert.equal(human.message.author,"You");
   const questions=async()=> (await (await fetch(url,{headers})).json()).missions.find(m=>m.id===live.id).questions;
@@ -208,6 +229,34 @@ setTimeout(()=>{
   assert.equal((await snapshot(live.id)).messages.filter(m=>m.kind==="question").length,2);
   assert.ok(!(await snapshot(id)).messages.some(m=>m.text.includes("Confirmed payload")));
   await boardPost({id,kind:"note",text:"Late edit"},409);
+  const long=await post({...start,goal:"long plan"});
+  await until(long.id,"planned");
+  const longPlan=await snapshot(long.id);
+  assert.ok(longPlan.messages[0].text.endsWith("y".repeat(980)));
+  const codex=model=>({agent:"codex",model});
+  const crew={planner:codex("planner-id"),builder:codex("builder-id"),reviewer:codex("review-id")};
+  const setDefaults=body=>fetch(url+"/defaults",{method:"POST",headers,body:JSON.stringify(body)});
+  assert.equal((await setDefaults({...crew,planner:codex("--bad")})).status,400);
+  assert.equal((await setDefaults(crew)).status,200);
+  assert.deepEqual((await (await fetch(url+"/defaults",{headers})).json()).crew,crew);
+  const routed=await post({...start,goal:"check routing UI",mode:"auto",install:true,reviewer:"codex",crew});
+  assert.equal(routed.resolvedMode,"code");
+  assert.equal(routed.install,false);
+  await until(routed.id,"planned");
+  await post({action:"resume",id:routed.id,assignments:[crew.builder,{agent:"claude",model:"second-id"},crew.builder],reviewAssignment:crew.reviewer});
+  const complete=await until(routed.id,"ready");
+  assert.equal(complete.jobs[1].assignment.agent,"claude");
+  assert.equal(complete.verdict,"Review only");
+  assert.deepEqual(complete.checks,[]);
+  assert.ok(!complete.events.some(e=>e.text.includes("deck-browser")));
+  // Simulate a saved mission from before the browser step was retired.
+  const state=path.join(path.dirname(complete.workspace),"state.json");
+  const old=JSON.parse(await fs.readFile(state,"utf8"));
+  await fs.writeFile(state,JSON.stringify({...old,resolvedMode:"browser",install:true}));
+  const revision=await post({action:"resume",id:routed.id,guidance:"revision"});
+  assert.equal(revision.resolvedMode,"code");
+  assert.equal(revision.install,false);
+  assert.deepEqual((await until(routed.id,"ready")).checks,[]);
   const third=await post(start);
   await until(third.id,"planned");
   await post({id:third.id,action:"resume"});
@@ -217,4 +266,34 @@ setTimeout(()=>{
   assert.equal(git("rev-parse","HEAD"),base);
   assert.equal(git("status","--porcelain"),"M README");
   assert.equal(await fs.readFile(path.join(project,"README"),"utf8"),"local edits");
+});
+
+test("browser retries preserve independent findings and original evidence",()=>{
+  const m={jobs:[],review:"VERDICT: CHANGES REQUIRED\n1. **Missing handoff**",
+    checks:[{name:"Browser",status:"failed",detail:"distDirRoot"},{name:"Tests",status:"passed"}]};
+  assert.match(problem(outcome(m).issue),/preview couldn’t start/);
+  m.recheck={checks:[{name:"Desktop",status:"passed"},{name:"Mobile",status:"passed"}]};
+  const result=outcome(m);
+  assert.equal(result.issue,undefined);
+  assert.equal(result.unresolved,true);
+  assert.deepEqual(result.findings,["Missing handoff"]);
+  assert.match(result.suggestion,/Missing handoff/);
+  assert.deepEqual(result.checks.map(c=>c.name),["Tests","Desktop","Mobile"]);
+  assert.equal(m.checks[0].status,"failed");
+  assert.equal(outcome({...m,review:"VERDICT: PASS"}).unresolved,false);
+});
+
+test("a revision keeps prior feedback separate until the new verdict",()=>{
+  const prior={role:"Reviewer",time:10,text:"VERDICT: CHANGES REQUIRED\n1. **Incorrect total**"};
+  const m={status:"running",jobs:[{state:"working"}],events:[prior,{role:"Builder 1",time:15,text:"Build"}]};
+  assert.equal(missionProgress(m).start,15);
+  assert.deepEqual(reviewFindings(missionProgress(m).previous.text),["Incorrect total"]);
+  m.jobs[0].state="done";
+  m.status="reviewing";
+  assert.equal(missionProgress(m).stage,3);
+  m.review="VERDICT: PASS";
+  m.events.push({role:"Reviewer",text:m.review,time:21});
+  m.status="ready";
+  assert.equal(missionProgress(m).stage,4);
+  assert.equal(missionProgress(m).previous,prior);
 });

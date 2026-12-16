@@ -9,7 +9,7 @@ function Screenshot({id, name, api}: {id:string;name:string;api:string}) {
   useEffect(()=>{
     let disposed=false;
     let blobUrl="";
-    fetch(api+"?id="+encodeURIComponent(id)+"&shot="+encodeURIComponent(name), {
+    fetch(api+(api.includes("?")?"&":"?")+"id="+encodeURIComponent(id)+"&shot="+encodeURIComponent(name), {
       headers:{"x-agent-deck":"1"},
     }).then(async res=>{
       if (!res.ok) throw new Error();

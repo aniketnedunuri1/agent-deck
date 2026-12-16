@@ -73,7 +73,16 @@ token counts and costs only where providers report them. Pause takes effect
 after the current stage. Stop interrupts running agents. Retry uses fresh
 worktrees for unfinished tasks. Conflicting merges stop for guidance.
 
-Verification runs in the combined worktree. The optional npm install uses
+New verified missions run the selected tests (plus build, lint and type checks
+in full mode) once on a separate checkout of the original commit after plan
+approval. Builders and reviewers receive the baseline summary. Inspect **Preflight**
+in the activity log for details. Existing test failures allow repair work to proceed.
+A failed requested install blocks launch. Missing example environment variables
+are advisory and no values are copied. Code-only missions skip setup and checks.
+
+Combined verification runs again after integration. The mission form enables
+locked npm installation by default for verified missions. Uncheck it to skip
+installation in all checkouts. The optional npm install uses
 `npm ci --include=dev --ignore-scripts` when a package lock is present. Other dependencies
 and services may need separate setup. The reviewer receives check outcomes and
 up to 48,000 characters of diff. Inspect the combined diff and request changes
@@ -269,3 +278,32 @@ runs independently of the laptop.
 Use **Ship to main** in a Codex or Claude chat and review the file list. With Node 24 and an authenticated GitHub CLI, `npm run ship -- "Describe the change"` uses the active `CODEX_THREAD_ID`. Without a matching transcript it stops.
 
 Agent Deck replays successful text edits against origin/main and includes only files whose current contents match. Shell-only edits, deletions, ambiguous patches and files with mixed edits may be skipped. The PR starts at origin/main, excludes unrelated commits and runs checks in a separate directory. After merging, sync manually if your branch or staging area prevents an automatic update.
+
+### Workflow inbox (optional desktop feature)
+
+The sidebar inbox appears when a local workflow scanner is installed. It looks
+for recurring follow-up work across repositories in local Claude, Codex, Cursor
+and Devin histories. The scanner reads user turns and repository metadata,
+keeps aggregate counts in ~/.agents/workflow-review and sends nothing over the
+network. Only use this feature on accounts whose histories you want reviewed.
+
+With Python 3.9+ on macOS, run these commands from the repository root.
+If you already have a workflow-review skill, compare the scripts before updating it.
+
+```sh
+scanner="$HOME/.agents/skills/workflow-review/scripts"
+mkdir -p "$scanner"
+cp -n scripts/workflow-review/review.py "$scanner/"
+python3 -IB "$scanner/review.py" scan
+```
+
+Reopen Agent Deck. Run the scanner again to refresh, or schedule it locally
+with the argument `daily` to skip repeat scans on the same calendar day.
+The desktop API looks for Python in /usr/local/bin, /opt/homebrew/bin and /usr/bin.
+
+A proposal requires a supported pattern in at least two repositories and four
+sessions across three days in the last month, including recent evidence.
+Only existing shared skills under ~/.agents/skills qualify. You may see no
+suggestions. Approval backs up the prior SKILL.md under ~/.agents/workflow-review
+and adds the displayed text to that skill. Dismissal permanently hides that topic.
+Test the scanner with `python3 -B scripts/workflow-review/test_review.py`.

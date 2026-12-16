@@ -197,7 +197,7 @@ function Launch({installed,folder,home,busy,send}:{installed:AgentId[];folder?:s
   const [goal,setGoal]=useState("");
   const [cwd,setFolder]=useState(shortPath(folder,home));
   const [memoryBusy,setMemoryBusy]=useState(true);
-  const [install,setInstall]=useState(false);
+  const [install,setInstall]=useState(true);
   const plan=resolveMissionMode(mode,goal) as Exclude<ReviewMode,"auto"|"browser">;
   async function browse() {
     try {
@@ -227,9 +227,9 @@ function Launch({installed,folder,home,busy,send}:{installed:AgentId[];folder?:s
     </div>:<p>Install Codex or Claude Code to start a mission.</p>}
     {plan!=="code"&&<label className="flex items-center gap-2 text-xs">
       <input type="checkbox" checked={install} onChange={e=>setInstall(e.target.checked)}/>
-      Run npm ci in each builder and the combined workspace when a lockfile exists (lifecycle scripts disabled)
+      Run npm ci on the baseline, each builder and combined workspace with an npm lockfile (install scripts disabled)
     </label>}
-    <p className="mission-note">Browser QA is off. New worktrees exclude ignored node_modules. {plan==="code"?"No automated installs or tests.":!install?"Dependency installation is off.":""}</p>
+    <p className="mission-note">Browser QA is off. New worktrees exclude ignored node_modules. {plan==="code"?"No automated installs or tests.":"After approval, selected checks run on the original commit before builders start and again after integration."}</p>
     <p className="mission-note flex gap-2"><ShieldCheck size={16} className="shrink-0"/>Choose a trusted repo. Agents use your CLI accounts and checks run locally. Approve the plan before builders start making local commits.</p>
     <div className="flex items-center justify-end gap-3 border-t pt-4">
       <Button type="submit" disabled={busy||memoryBusy||!goal.trim()||!cwd.trim()||!canLaunch}>Create plan <ChevronRight/></Button>
@@ -410,7 +410,8 @@ function Board({classic,setClassic,m,busy,send,role,inspect,installed,posts,upda
               <b data-warn={!!issue}>{browserPassed?"Desktop + mobile passed":checkText}</b><ChevronRight size={15}/></button>
             <button className="desk-summary" onClick={()=>go("Review")}><ClipboardCheck size={16}/><span>Code review<small className="mission-note block">{assignmentLabel(reviewAssignment)} · Read-only</small></span>
               <b data-warn={changes||unverified}>{findings.length&&changes?findings.length+(findings.length===1?" finding":" findings"):reviewText}</b><ChevronRight size={15}/></button>
-            {planned&&mode!=="code"&&<p className="mission-note">{m.npmLock?(m.install?"Locked npm install enabled.":"Install off. Worktrees start without ignored dependencies."):"No npm lockfile detected. Automatic install unavailable."}</p>}
+            {m.preflightResult&&<p className="mission-note">{m.preflightResult}</p>}
+            {planned&&mode!=="code"&&<p className="mission-note">{m.npmLock?(m.install?"Locked npm install enabled for baseline, builders and combined checks.":"Install off. Worktrees start without ignored dependencies."):"No npm lockfile detected. Automatic install unavailable."}</p>}
             <p className="mission-note">{delta&&delta+" · "}{coverage}{finished&&" · Worker idle"}</p>
             {!!openQuestions&&<button className="text-xs font-semibold text-primary" onClick={()=>go("Board")}>{openQuestions} unanswered on the board →</button>}
           </div>

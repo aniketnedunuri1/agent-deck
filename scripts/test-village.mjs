@@ -1,3 +1,4 @@
+import { agentStream, jobActivity } from "./agent-runner.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { taskStates, unanswered, villageStations } from "../src/components/village-state.ts";
@@ -495,9 +496,9 @@ test("map visibility controls animation independently of questions across live s
   const posts=[{kind:"question",author:"Builder 1",id:"q",text:"Which layout?"}];
   const m=mission("running","working","working");
   const opened=[];
-  function Overview(){
+  function Overview({current=m}){
     const [classic,setClassic]=useState(false);
-    return createElement(Village,{classic,setClassic,mission:m,posts,inspect:role=>opened.push(role),showQuestion:id=>opened.push(id)});
+    return createElement(Village,{classic,setClassic,mission:current,posts,inspect:role=>opened.push(role),showQuestion:id=>opened.push(id)});
   }
   t.after(async()=>{
     root.unmount();
@@ -539,4 +540,143 @@ test("map visibility controls animation independently of questions across live s
   assert.deepEqual(opened,["Planner","q","Planner"]);
   flushSync(()=>{media.matches=true;media.dispatchEvent(new Event("change"));});
   assert.equal(paused(),"true");
+  const current=mission("running","working","working");
+  for(const job of current.jobs)job.activity={kind:"testing",marker:2};
+  flushSync(()=>root.render(createElement(Overview,{current})));
+  const viewport=find("living-viewport");
+  const positions=[];
+  viewport.scrollTo=(x,y)=>positions.push([x,y]);
+  switchTo("Expand");
+  assert.equal(find("living-shell").getAttribute("data-expanded"),"true");
+  switchTo("Collapse");
+  assert.equal(find("living-shell").getAttribute("data-expanded"),"false");
+  assert.deepEqual(positions,[[0,0],[0,0]]);
+  assert.equal(container.getElementsByClassName("living-away").length,2);
+  assert.equal(container.getElementsByClassName("living-landmark").length,3);
+  assert.equal(frames.size,0);
+  switchTo("Workshop 1");
+  switchTo("Builder 2 · testing");
+  click(find("living-query"));
+  assert.deepEqual(opened.slice(-3),["Builder 1","Builder 2","q"]);
+  switchTo("Classic");
+  assert.equal(find("living-away"),null);
+  assert.equal(find("living-activities"),null);
+});
+
+function streamFixture(agent,events) {
+  const kinds=[],limits=[],results=[],usage=[];
+  const decode=agentStream(agent,{
+    onActivity:kind=>kinds.push(kind),onLimit:v=>limits.push(v),
+    onResult:v=>results.push(v),onUsage:v=>usage.push(v),
+  });
+  const text="bad line\n"+events.map(e=>JSON.stringify(e)).join("\n");
+  for(let i=0;i<text.length;i+=7)decode(text.slice(i,i+7));
+  decode("\n");
+  return {kinds,limits,results,usage};
+}
+
+test("Codex JSONL keeps tool details private, handles chunking and ignores late completions",()=>{
+  const command={type:"command_execution",id:"a",command:"/bin/zsh -lc 'cd /private/path && rg secret src'"};
+  const started=item=>({type:"item.started",item});
+  const completed=item=>({type:"item.completed",item});
+  const {kinds,usage}=streamFixture("codex",[
+    started(command),started(command),
+    completed({type:"file_change",id:"b",changes:[{path:"private"}]}),
+    completed({...command,aggregated_output:"sensitive"}),
+    started({...command,id:"c",command:"npm run test:unit"}),
+    completed({type:"mcp_tool_call",id:"d",tool:"read_file",arguments:{path:"private"}}),
+    completed({type:"mcp_tool_call",id:"e",tool:"exec_command",arguments:{cmd:"git branch"}}),
+    completed({type:"agent_message",text:"npm test"}),{type:"turn.completed",usage:{output_tokens:10}},
+  ]);
+  assert.deepEqual(kinds,["reading","editing","testing","reading","terminal"]);
+  assert.deepEqual(usage,[{output_tokens:10}]);
+});
+
+test("Claude tool blocks preserve limit and result events without exposing inputs",()=>{
+  const tool=(id,name,command)=>({type:"tool_use",id,name,input:{command,path:"private"}});
+  const assistant=content=>({type:"assistant",message:{content}});
+  const first=tool("1","Grep");
+  const result={type:"result",result:"report",usage:{input_tokens:7},total_cost_usd:1};
+  const {kinds,limits,results}=streamFixture("claude",[
+    assistant([first,{type:"text",text:"npm test"},tool("2","Edit")]),
+    {type:"rate_limit_event",rate_limit_info:{status:"allowed"}},
+    assistant([first,tool("3","Bash","apply_patch <<'PATCH'"),tool("4","Bash","python3 -m pytest"),
+      tool("5","Bash","git diff -- private"),tool("6","Bash","npm install")]),result,
+  ]);
+  assert.deepEqual(kinds,["reading","editing","editing","testing","reading","terminal"]);
+  assert.deepEqual(limits,[{status:"allowed"}]);
+  assert.deepEqual(results,[result]);
+});
+
+test("activity writes are bounded, coalesced, private and cancelled on finish",t=>{
+  t.mock.timers.enable({apis:["setTimeout","Date"],now:100});
+  const job={state:"working"};
+  const saved=[];
+  const activity=jobActivity(job,()=>saved.push(structuredClone(job.activity)));
+  activity.update("raw command");
+  activity.update("reading");
+  activity.update("editing");
+  activity.update("testing");
+  assert.equal(saved.length,1);
+  t.mock.timers.tick(2500);
+  activity.update("testing");
+  t.mock.timers.tick(3000);
+  assert.deepEqual(saved,[{kind:"reading",marker:100},{kind:"testing",marker:2600}]);
+  activity.update("terminal");
+  activity.update("editing");
+  activity.close();
+  t.mock.timers.tick(5000);
+  assert.equal(saved.length,3);
+  assert.deepEqual(job,{state:"working"});
+});
+
+test("activity follows the assigned workshop across polls and redirects on the road",()=>{
+  const m=mission("running","done","done","working","working");
+  m.jobs[2].depends=[2];
+  for(const job of m.jobs.slice(2))job.activity={kind:"reading",marker:1};
+  let routes=villageRoutes(m,[],0);
+  const first=routes[1];
+  assert.equal(first.role,"Builder 3");
+  assert.equal(first.sourceRole,"Builder 2");
+  assert.equal(villageFrame(first,20).pose,"carry");
+  assert.equal(villageFrame(first,first.handoffEnd+10).pose,"walk");
+  assert.notDeepEqual(first.destination,routes[2].destination);
+  assert.equal(first.destination.y,routes[2].destination.y);
+  const time=first.handoffEnd+150;
+  m.jobs[2].activity.marker++;
+  routes=villageRoutes(structuredClone(m),[],time,routes);
+  assert.equal(routes[1].legs,first.legs);
+  m.jobs[2].activity.kind="testing";
+  routes=villageRoutes(m,[],time,routes);
+  assert.deepEqual(villageFrame(routes[1],time),villageFrame(first,time));
+  const arrived=routes[1].destination;
+  assert.notDeepEqual(arrived,first.destination);
+  m.jobs[2].activity.kind="terminal";
+  routes=villageRoutes(m,[],routes[1].endsAt+1,routes);
+  assert.deepEqual(routes[1].legs[0].start,arrived);
+  const terminal=routes[1].destination;
+  m.jobs[2].activity.kind="editing";
+  routes=villageRoutes(m,[],routes[1].endsAt+1,routes);
+  assert.deepEqual(routes[1].legs[0].start,terminal);
+  assert.deepEqual(routes[1].destination,STATION_ANCHORS[1]);
+  assert.equal(routes[1].legs.every(l=>!l.carry),true);
+});
+
+test("hidden snapshots, questions, stops and legacy jobs don't replay activity",()=>{
+  const m=mission("running","working");
+  m.jobs[0].activity={kind:"testing",marker:1};
+  let routes=villageRoutes(m,[],10,[],true);
+  assert.equal(routes[1].legs.length,0);
+  assert.notDeepEqual(routes[1].destination,STATION_ANCHORS[1]);
+  routes=villageRoutes(m,[{author:"Builder 1",kind:"question",id:"q"}],20,routes);
+  assert.equal(villageFrame(routes[1],20).pose,"wait");
+  routes=villageRoutes(m,[],30,routes);
+  assert.equal(villageFrame(routes[1],30).pose,"work");
+  for(const status of ["stopped","paused","failed"]){
+    const r=villageRoutes({...m,status},[],40,routes)[1];
+    assert.equal(r.activity,undefined);
+    assert.equal(r.legs.length,0);
+  }
+  delete m.jobs[0].activity;
+  assertTrip(villageRoutes(m,[],50)[1],0,1,"walk");
 });

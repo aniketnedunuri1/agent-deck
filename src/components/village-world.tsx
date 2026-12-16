@@ -1,23 +1,24 @@
 import { memo } from "react";
-import { BRIDGE, ROADS, STATION_ANCHORS, WORLD_HEIGHT, WORLD_WIDTH } from "./village-map";
+import { BRIDGE, LANDMARKS, ACTIVITY_STOPS, ROADS, STATION_ANCHORS, WORLD_HEIGHT, WORLD_WIDTH } from "./village-map";
 import "./village-world.css";
 
 const ink = "#383446";
-const river = "M480 -36L616 32 496 92 564 126 552 212 560 300 504 328 636 394 544 440 592 464 400 560";
+const river = "M480 -36L616 32 496 92 564 126 552 212 560 300 504 328 544 400 448 448 520 484 340 574 464 636 196 770";
 const paving = ROADS.map(road => "M" + road.map(p => p.x + " " + p.y).join("L")).join(" ");
-const cliffs = "M-8 144L108 202 272 120 272 -8H-8Z M640 -8V64L752 120 968 12V-8Z M-8 400L104 456 176 420 432 548H-8Z M680 548V476L840 396 904 428 968 396V548Z";
+const cliffs = "M-8 144L108 202 272 120 272 -8H-8Z M640 -8V64L752 120 992 0V-8Z M-8 400L104 456 176 420 328 496 220 550 272 576 -8 716Z M1352 308L1272 348 1272 408 1352 448Z M944 764V688L1008 656 1144 724 1352 620V764Z";
 
 // Combine scattered details into a few paths. Integer placement is identical
 // on the server and client, even when Missions refreshes during a handoff.
-const meadow = Array.from({length: 460}, (_, i) =>
-  'M' + (i * 137 % 240) * 4 + ' ' + (i * i * 19 + i * 13) % 135 * 4 +
-  (i % 3 ? 'h8v4h-8z' : 'v-6h4v6h4v-4h4v8H' + (i * 137 % 240) * 4 + 'z')
+const meadow = Array.from({length: 884}, (_, i) =>
+  'M' + (i * 137 % 336) * 4 + ' ' + (i * i * 19 + i * 13) % 189 * 4 +
+  (i % 3 ? 'h8v4h-8z' : 'v-6h4v6h4v-4h4v8H' + (i * 137 % 336) * 4 + 'z')
 ).join("");
 
+const pads = [...STATION_ANCHORS,...Object.values(ACTIVITY_STOPS).flat()];
 function Terrain() {
   return <>
-    <path fill="#97c86d" d="M0 0H960V540H0Z"/>
-    <path fill="#aad574" d="M0 248L272 112 480 216 216 348Z M592 364L960 180V344L760 444Z"/>
+    <path fill="#97c86d" d="M0 0H1344V756H0Z"/>
+    <path fill="#aad574" d="M0 248L272 112 480 216 216 348Z M592 364L960 180V344L760 444Z M960 164L1288 0H1344V124L1136 228Z M512 600L800 456 1072 592 784 736Z M0 752L224 640 344 700 232 756Z"/>
     <path fill="#77b66a" d={meadow}/>
     <path fill="#b8df7c" transform="translate(36 26)" d={meadow}/>
     <path fill="#5b8862" transform="translate(0 36)" d={cliffs}/>
@@ -39,8 +40,8 @@ function Terrain() {
       <path d={paving} stroke="#f2ce85" strokeWidth="26"/>
       <path d={paving} stroke="#ffdf99" strokeDasharray="8 28 16 36" strokeWidth="6"/>
     </g>
-    <path fill="#dbb274" d={STATION_ANCHORS.map(({x,y}) => `M${x} ${y+18}l-56-28 56-28 56 28z`).join("")}/>
-    <path fill="#ffe1a0" d={STATION_ANCHORS.map(({x,y}) => `M${x} ${y+14}l-52-26 52-26 52 26z`).join("")}/>
+    <path fill="#dbb274" d={pads.map(({x,y}) => `M${x} ${y+18}l-56-28 56-28 56 28z`).join("")}/>
+    <path fill="#ffe1a0" d={pads.map(({x,y}) => `M${x} ${y+14}l-52-26 52-26 52 26z`).join("")}/>
   </>;
 }
 
@@ -66,9 +67,11 @@ const groves = [
   [12,36],[96,52],[182,56],[262,28],[704,50],[936,64],
   [50,100],[136,116],[216,108],[660,108],[746,106],
   [-4,156],[76,168],[196,144],[938,172],[6,230],
-  [314,286],[960,294],[900,432],[20,350],[784,452],[952,402],
-  [64,434],[128,452],[732,492],[842,480],[912,466],
-  [-8,492],[222,484],[104,528],[668,544],[792,548],[888,536],[978,544],
+  [314,286],[912,446],[20,350],[1012,488],[964,468],
+  [64,434],[128,452],[874,496],[934,522],[992,540],
+  [-8,492],[222,484],[104,528],[72,610],[196,572],[128,664],[16,724],[456,744],[548,716],
+  [988,124],[1040,80],[1248,108],[1308,124],[1316,204],[1296,392],
+  [1260,736],[1000,720],[1320,620],[1320,532],[948,246],[980,206],
 ];
 
 function Pine({index}: {index:number}) {
@@ -92,10 +95,12 @@ const roofs = [
   ["#8a452f","#c87836","#ffcf66"],
   ["#28606a","#309d92","#80e0bc"],
   ["#623d79","#955a9a","#e397c4"],
+  ["#814031","#bb5240","#ffcb70"],
+  ["#324569","#50719a","#7bdddd"],
 ];
 
 function Station({index}: {index:number}) {
-  const {x,y} = STATION_ANCHORS[index];
+  const {x,y} = [...STATION_ANCHORS,LANDMARKS.reading,LANDMARKS.terminal][index];
   const [shade, tile, shine] = roofs[index];
   return <g transform={`translate(${x} ${y})`}>
     {index === 4 && <g transform="translate(38 -138)">
@@ -151,6 +156,18 @@ function Station({index}: {index:number}) {
         <path fill="#ab6034" d="M68 -41l14-7v14l-14 7z"/>
         </g>
       </>}
+      {index === 5 && <>
+        <path fill={ink} d="M-42 -146v-42h74v42zM-52 -116h38v28h-38z"/>
+        <path fill="#fff3c7" d="M-36 -182h62v8h-62zM-36 -168h62v6h-62zM-36 -156h62v6h-62z"/>
+        <path fill="#56bab6" d="M-42 -186h12v14h-12zM-42 -158h12v12h-12zM-48 -112h6v20h-6z"/>
+        <path fill="#ffa64f" d="M20 -172h12v14h-12zM-38 -108h6v16h-6zM-28 -112h8v20h-8z"/>
+      </>}
+      {index === 6 && <>
+        <path fill={ink} d="M-50 -192h96v68h-40v10h18v6h-52v-6h18v-10h-40z"/>
+        <path fill="#83d9dc" d="M-44 -186h84v56h-84z"/>
+        <path fill="#232840" d="M-40 -182h76v48h-76z"/>
+        <path fill="#88f7b7" d="M-28 -174h8v6h8v6h8v8h-8v6h-8v6h-8v-8h8v-6h6v-4h-6v-6h-8zM2 -150h22v8h-22z"/>
+      </>}
       {index === 4 && <>
         <path fill={ink} d="M-52 -118H-12V-94H-52Z"/>
         <path fill="#fff3c7" d="M-48 -114h8v3h6v14h-6v-3h-8zM-16 -114h-8v3h-6v14h6v-3h8z"/>
@@ -176,14 +193,33 @@ function Observatory() {
   </>;
 }
 
+function TestingGrounds() {
+  const {x,y} = LANDMARKS.testing;
+  return <g transform={`translate(${x} ${y})`}>
+    <path fill="#539060" d="M-108 -72L0 -126 108 -72 0 -18Z"/>
+    <path fill="#e6c071" d="M-96 -72L0 -120 96 -72 0 -24Z"/>
+    <path fill="#80bc6d" d="M-68 -72L0 -106 68 -72 0 -38Z"/>
+    {[-72,72].map(dx=><g key={dx} transform={`translate(${dx} -68)`}>
+      <path fill={ink} d="M-12 0v-12h6v-96h12v96h6v12z"/>
+      <path fill="#f2b155" d="M-2 -8v-96h4v96z"/>
+      <path fill="#f65547" d="M6 -108h36l-12 12 12 12H6z"/>
+    </g>)}
+    <path fill={ink} d="M-80 -144H80V-96H-80Z"/>
+    {Array.from({length:9},(_,i)=><path key={i} fill="#fff8d7"
+      d={`M${-72+i*16} ${i%2?-120:-136}h16v16h-16z`}/>)}
+    <path fill={ink} d="M-28 -100h56v44h-56z"/>
+    <path fill="#94ef83" d="M-18 -80h8v8h6v-8h8v-8h8v-6h8v12h-8v8h-8v8h-6v4h-8v-6h-8z"/>
+  </g>;
+}
+
 export const VillageWorld = memo(function VillageWorld({paused=false}: {paused?:boolean}) {
   return <svg aria-hidden="true" className="village-world" data-paused={paused}
     viewBox={`0 0 ${WORLD_WIDTH} ${WORLD_HEIGHT}`} shapeRendering="crispEdges">
     <Terrain/>
     <Bridge/>
     {[[26,292],[98,396],[168,378],[276,172],[258,198],[456,144],[504,184],
-      [632,120],[764,190],[792,306],[692,368],[696,444],[476,432],[374,512],
-      [272,456],[214,444],[566,528],[934,358],[120,494]].map(([x,y],i) =>
+      [632,120],[764,190],[792,306],[692,368],[696,444],[396,490],[374,512],
+      [272,456],[214,444],[540,604],[934,358],[700,738],[888,694],[1160,696],[1172,336],[1296,368],[1132,466],[280,638],[84,704],[464,552],[980,616],[800,448],[1220,380],[120,494]].map(([x,y],i) =>
       <g key={x} transform={`translate(${x} ${y})`}>
         <path fill="#558a46" d="M-10 0v-8h4v4h4v8h8v-12h4v8h4v-4h4v8h-28z"/>
         <path fill={i%2 ? "#fff5cc" : "#ff805e"} d="M-10 -8v-6h6v6zM4 -8v-6h6v6zM14 -4v-4h4v4z"/>
@@ -191,6 +227,9 @@ export const VillageWorld = memo(function VillageWorld({paused=false}: {paused?:
     )}
     {groves.map((_,i) => <Pine key={i} index={i}/>)}
     {STATION_ANCHORS.map((_,i) => <Station key={i} index={i}/>)}
+    <Station index={5}/>
+    <Station index={6}/>
+    <TestingGrounds/>
     <rect className="vw-night" width={WORLD_WIDTH} height={WORLD_HEIGHT} fill="#282556" opacity="0"/>
   </svg>;
 });

@@ -101,6 +101,8 @@
 .mission-scroll {flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:20px;overflow-wrap:anywhere}
 .mission-scroll section[hidden] {display:none}
 .mission-overview {display:grid;grid-template-columns:1.85fr minmax(280px,1fr);gap:22px}
+.mission-overview:has(.living-map) {grid-template-columns:minmax(0,1fr);gap:10px}
+.mission-panel.mission-selected:has(.living-shell[data-expanded=true]) {max-width:96vw;height:94dvh}
 .mission-overview .village-window {border:2px solid var(--border);border-radius:10px}
 .mission-overview .station {font-size:14px;padding:2px 4px}
 .mission-overview .station svg {width:10px}
@@ -174,12 +176,12 @@
 .living-tools button[aria-label] {font-size:18px;line-height:1}
 .living-viewport {
   overflow:auto;user-select:none;cursor:grab;scrollbar-width:thin;scrollbar-color:#9295ba #252543;
-  height:max(225px,56.25cqw);
+  height:max(382.5px,56.25cqw);
 }
 .living-viewport:active {cursor:grabbing}
 .living-map {
   position:relative;isolation:isolate;aspect-ratio:16/9;container-type:inline-size;
-  width:calc(max(100%,400px) * var(--zoom,1));
+  width:calc(max(100%,680px) * var(--zoom,1));
 }
 .living-person {position:absolute;width:clamp(39px,8.4cqw,110px);aspect-ratio:1;transform:translate(-50%,-100%)}
 .living-person svg {width:100%;height:100%}
@@ -187,7 +189,7 @@
   position:absolute;bottom:100%;left:50%;transform:translateX(-50%);white-space:nowrap;pointer-events:none;
   background:#20213c;color:#ffcf59;padding:2px 5px;border-radius:3px;font-size:clamp(11px,1.7cqw,14px);
 }
-.living-stop {position:absolute;z-index:550;transform:translate(-50%,3px);white-space:nowrap}
+.living-stop {position:absolute;z-index:780;transform:translate(-50%,3px);white-space:nowrap}
 .living-sign {
   display:block;background:#20213cf5;color:#fff6df;padding:3px 7px;font-size:clamp(12px,2cqw,16px);
   line-height:1.18;font-weight:650;box-shadow:0 2px #141329;border:1px solid #464064;border-radius:4px;
@@ -213,3 +215,16 @@
   .living-sign {font-size:11px;padding:2px 4px}
   .living-sign small {font-size:11px}
 }
+
+.living-shell[data-expanded=true] .living-map {width:calc(max(100%,960px) * var(--zoom,1))}
+.living-shell[data-expanded=true] .living-viewport {height:min(76dvh,max(540px,56.25cqw))}
+.living-activities {display:flex;flex-wrap:wrap;gap:4px;padding:0 6px 5px}
+.living-activities button {border-radius:4px;background:#353755;color:#ffdf94;padding:3px 8px;font-size:12px}
+.living-landmark,.living-away {
+  position:absolute;pointer-events:none;white-space:nowrap;transform:translate(-50%,0);
+  font-size:clamp(11px,1.45cqw,16px);line-height:1.25;padding:3px 5px;
+  background:#284036;color:#fff7c8;box-shadow:0 2px #142923;border-radius:4px;font-weight:600;
+}
+.living-landmark {transform:translate(-50%,-100%)}
+.living-away {top:100%;left:50%;background:#ffcf59;color:#232440}
+.living-away small {display:block;text-transform:capitalize;font-size:inherit;font-weight:500}

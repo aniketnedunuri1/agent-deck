@@ -103,6 +103,7 @@ export function villageStations(m?:Mission) {
     return {
       role:!id&&jobs[i]?"Workshop "+(i+1):"Builder "+(id||i+1), state:states[id-1]??"idle",
       work:job?.title??"No task assigned", from:locations.get(source)??0,
+      activity:job?.activity?.kind,
       sourceRole:source?"Builder "+source:undefined,
     };
   });

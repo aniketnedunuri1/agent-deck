@@ -16,6 +16,8 @@ import { resolveMode } from "../../scripts/qa-plan.mjs";
 import { Companion } from "./party";
 import { ProjectMemory } from "./project-memory";
 import { Results } from "./verification-report";
+import { Village } from "./mission-village";
+import { taskStates, unanswered, villageStations, type Post } from "./village-state";
 import "./missions.css";
 
 type Summary=Pick<Mission,"id"|"status"|"goal"|"branch">&{questions?:string[]};
@@ -29,9 +31,6 @@ async function request(body?:object,id?:string) {
   return result;
 }
 
-type Post = {
-  id:string; author:string; time:number; kind:string; text:string; replyTo?:string;
-};
 const postKinds={note:"Note",decision:"Decision",contract:"Contract",question:"Question",warning:"Warning"};
 
 function MissionBoard({mission,posts,update,linked}:{linked:boolean;mission:Mission;posts:Post[];update:(posts:Post[])=>void}) {
@@ -44,7 +43,7 @@ function MissionBoard({mission,posts,update,linked}:{linked:boolean;mission:Miss
   const box=useRef<HTMLTextAreaElement>(null);
   const feed=useRef<HTMLDivElement>(null);
   const answered=new Set(posts.map(p=>p.replyTo));
-  const open=posts.filter(p=>p.kind==="question"&&!answered.has(p.id));
+  const open=unanswered(posts);
   const archived=mission.status==="approved";
   const [expanded,toggle]=useState(linked&&open.length>0);
   async function submit(e:React.FormEvent) {
@@ -59,7 +58,7 @@ function MissionBoard({mission,posts,update,linked}:{linked:boolean;mission:Miss
     } catch(e) {setError((e as Error).message);}
     finally {setSending(false);}
   }
-  return <details open={expanded} onToggle={e=>toggle(e.currentTarget.open)} className="mb-4 rounded-lg border px-3 py-1">
+  return <details id="mission-board" open={expanded} onToggle={e=>toggle(e.currentTarget.open)} className="mb-4 rounded-lg border px-3 py-1">
     <summary className="text-sm font-medium">
       Mission board <span className="mission-note ml-1">{posts.length}</span>
       {!!open.length&&<span className="ml-2 rounded bg-amber-400/20 px-2 py-1 text-xs">{open.length} unanswered</span>}
@@ -74,7 +73,7 @@ function MissionBoard({mission,posts,update,linked}:{linked:boolean;mission:Miss
       <div className="max-h-60 divide-y overflow-y-auto overscroll-contain" ref={feed} aria-live="polite">
         {(questions?open:posts).slice().reverse().map(p=>{
           const parent=p.replyTo&&posts.find(q=>q.id===p.replyTo);
-          return <article key={p.id} className="space-y-1 py-2">
+          return <article id={"mission-post-"+p.id} tabIndex={-1} key={p.id} className="space-y-1 py-2">
             <div className="flex flex-wrap items-center gap-2 text-xs">
               <strong>{p.author}</strong>
               <span className="rounded bg-accent px-1.5 py-0.5 capitalize">{p.kind}</span>
@@ -161,29 +160,6 @@ export function useMissionHistory(open:string,select:(id:string)=>void) {
   return {history:[...waiting,...running,...past],waiting:waiting.length,running:running.length,unavailable};
 }
 
-const stations=["Planner","Builder 1","Builder 2","QA","Reviewer"];
-const positions=[11,29.75,48.75,73.5,90];
-const sprites=["d","a","g","c","e"];
-function Village({mission:m,inspect}:{mission?:Mission;inspect?:(role:string)=>void}) {
-  const builders=m?.jobs.map((j,i)=>j.state==="working"?i+1:0).filter(Boolean)??[];
-  return <div className="village-window">
-    <div className="village" aria-label="Mission village">
-      {stations.map((label,i)=>{
-        const job=builders.length===1&&builders[0]===2 ? (i===2?2:0) : builders[i-1];
-        const role=i===1||i===2 ? "Builder "+(job||i) : label;
-        const moving=m && activeMission(m) && [m.status==="planning",!!job,!!job,m.status==="verifying",m.status==="reviewing"][i];
-        const complete=m && [!!m.jobs.length,m.jobs[0]?.state==="done",m.jobs[1]?.state==="done",m.checks?.some(c=>c.status==="passed")&&!m.checks.some(c=>c.status!=="passed"),m.verdict==="Checks passed"||m.verdict==="Review only"][i];
-        return <button key={role+i+String(moving)} type="button" aria-label={role} disabled={!inspect}
-          onClick={()=>inspect?.(role)} className="traveler" data-moving={!!moving}
-          style={{left:positions[i]+"%","--journey":((positions[i-1]??0)-positions[i])*100/8+"%"} as React.CSSProperties}>
-          <Companion id={sprites[i]} active={!!moving}/>
-          <span className="station">{complete&&!moving&&<Check size={12}/>}{role}</span>
-        </button>;
-      })}
-    </div>
-  </div>;
-}
-
 function Choice({label,value,items,change}:{label:string;value:string;items:Record<string,string>;change:(v:string)=>void}) {
   return <div className="grid gap-1.5">
     <span className="text-xs font-medium">{label}</span>
@@ -263,6 +239,10 @@ function Board({m,busy,send,role,inspect}:{m:Mission;busy:boolean;send:(body:obj
   const costs=m.events.filter(e=>typeof e.cost==="number");
   const events=m.events.filter(e=>!role||role===e.role);
   const canResume=!active&&m.status!=="approved";
+  const states=taskStates(m);
+  const selected=villageStations(m).find(s=>s.role===role);
+  const index=m.jobs.findIndex((_,i)=>role==="Builder "+(i+1));
+  const work=index>=0?{state:states[index],work:m.jobs[index].title}:selected;
   const completed=m.jobs.filter(j=>j.state==="done").length;
   return <div className="space-y-4">
     <div className="flex flex-wrap items-center justify-between gap-2">
@@ -279,7 +259,7 @@ function Board({m,busy,send,role,inspect}:{m:Mission;busy:boolean;send:(body:obj
           <span className="min-w-0 flex-1 break-words">{job.title}
             <small className="mission-note block">{job.depends.length?"After "+job.depends.map(d=>"#"+d).join(", "):"Independent"} {job.commit&&" · "+job.commit.slice(0,8)}</small>
           </span>
-          <span className="mission-note capitalize">{job.state}</span>
+          <span className="mission-note capitalize">{states[i]}{job.state==="built"&&" · integration"}</span>
         </button>
         {job.error&&<p className="mt-2 text-xs break-all">{job.error} {job.path}</p>}
         {job.report&&<details><summary>Builder report</summary><pre>{job.report}</pre></details>}
@@ -305,6 +285,7 @@ function Board({m,busy,send,role,inspect}:{m:Mission;busy:boolean;send:(body:obj
     </div>
     <details id="mission-inspect" key={role} open={!!role}>
       <summary>{role||"All agents"} · Activity log</summary>
+      {work&&<p className="break-words"><strong className="capitalize">{work.state}</strong> · {work.work}</p>}
       {role&&<Button variant="ghost" size="sm" onClick={()=>inspect("")}>Show all</Button>}
       {!events.length&&<p className="mission-note">No activity yet.</p>}
       {events.slice().reverse().map((event,i)=><details key={i}>
@@ -371,9 +352,21 @@ export function Missions({close,installed,home,folder,initial,monitor}:{initial:
     finally {setBusy(false);}
   }
   function open(v:string) {setRole("");setError("");setView(v);}
+  const posts=m&&board.id===m.id?board.posts:[];
+  function showQuestion(id:string) {
+    const details=document.querySelector<HTMLDetailsElement>("#mission-board");
+    if(details) details.open=true;
+    document.getElementById("mission-post-"+id)?.focus();
+  }
   function inspect(r:string) {
     setRole(r);
-    requestAnimationFrame(()=>document.getElementById("mission-inspect")?.scrollIntoView({block:"nearest"}));
+    requestAnimationFrame(()=>{
+      const details=document.querySelector<HTMLDetailsElement>("#mission-inspect");
+      if(!details)return;
+      details.open=!!r;
+      details.querySelector("summary")?.focus();
+      details.scrollIntoView({block:"nearest"});
+    });
   }
   return <Dialog open onOpenChange={v=>{if(!v)close();}}>
     <DialogContent className="mission-panel task-launcher max-h-[94dvh] gap-0 overflow-y-auto p-0 sm:max-w-[820px]">
@@ -386,7 +379,7 @@ export function Missions({close,installed,home,folder,initial,monitor}:{initial:
         {view==="list"&&<Button className="mission-gold" size="sm" onClick={()=>open("new")}><Plus/>New mission</Button>}
         {m&&<span className="mission-note">{missionLabels[m.status]}</span>}
       </div>
-      <Village mission={m} inspect={m?inspect:undefined}/>
+      <Village mission={m} {...{posts,inspect,showQuestion}}/>
       <div className="min-w-0 p-5" key={view}>
         {error&&<p className="mb-3" role="alert">{error}</p>}
         {view==="new"?<Launch {...{installed,folder,home,busy,send}}/>:view==="list"?<>
@@ -402,7 +395,7 @@ export function Missions({close,installed,home,folder,initial,monitor}:{initial:
             <span className={needsAttention(item)?"text-xs font-semibold text-primary":"text-xs"}>{item.questions?.length?"Question pending":missionLabels[item.status]}</span><ChevronRight size={15}/>
           </button>)}
         </>:m?<>
-          <MissionBoard mission={m} linked={view===initial} posts={board.id===m.id?board.posts:[]}
+          <MissionBoard mission={m} linked={view===initial} posts={posts}
             update={posts=>{if(currentView.current===m.id)setBoard({id:m.id,posts});}}/>
           <Board key={m.status} {...{m,busy,send,role,inspect}}/>
         </>:"Loading…"}

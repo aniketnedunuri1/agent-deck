@@ -2,7 +2,7 @@ import { VillageWorld } from "./village-world";
 import { VillageCharacter } from "./village-characters";
 import { STATION_ANCHORS, WORLD_WIDTH, WORLD_HEIGHT, type VillagePoint } from "./village-map";
 import { villageFrame, villageRoutes, type VillageRoute } from "./village-routes";
-import { Fragment, memo, useEffect, useId, useRef, useState, type CSSProperties } from "react";
+import { Fragment, memo, useEffect, useId, useRef, useState, type CSSProperties, type Ref } from "react";
 import type { Mission } from "@/lib/missions";
 import { Companion } from "./party";
 import { unanswered, villageStations, type Post } from "./village-state";
@@ -18,10 +18,10 @@ type Props = {
   showQuestion:(id:string)=>void;
 };
 
-export function ClassicVillage({mission,posts,inspect,showQuestion}:Props) {
+export function ClassicVillage({mission,posts,inspect,showQuestion,ref}:Props & {ref?:Ref<HTMLDivElement>}) {
   const stations=villageStations(mission);
   const questions=unanswered(posts).filter(p=>/^Builder \d+$/.test(p.author));
-  return <div className="village-window">
+  return <div className="village-window" ref={ref}>
     <div className="village" role="group" aria-label="Mission village">
       {stations.map(({role,state,work,from},i)=>{
         const active=state==="working";
@@ -87,7 +87,6 @@ type ViewProps=Props & {classic:boolean;setClassic:(classic:boolean)=>void;activ
 export function Village({classic,setClassic,active=true,...props}:ViewProps) {
   const {mission,posts,inspect,showQuestion}=props;
   const descriptionId=useId();
-  const root=useRef<HTMLDivElement>(null);
   const viewport=useRef<HTMLDivElement>(null);
   const [visible,setVisible]=useState<boolean>();
   const [reduced,setReduced]=useState(true);
@@ -104,7 +103,7 @@ export function Village({classic,setClassic,active=true,...props}:ViewProps) {
       intersecting=entry.isIntersecting;
       update();
     });
-    if(observer)observer.observe(root.current!);
+    if(observer)observer.observe(viewport.current!);
     else update();
     document.addEventListener("visibilitychange",update);
     media.addEventListener("change",update);
@@ -113,7 +112,7 @@ export function Village({classic,setClassic,active=true,...props}:ViewProps) {
       document.removeEventListener("visibilitychange",update);
       media.removeEventListener("change",update);
     };
-  },[]);
+  },[classic]);
   const paused=!active||!visible||reduced;
   // Each keyed traveler owns its elapsed clock. Reconcile at t=0 so render
   // stays deterministic and polling preserves the clock of an existing trip.
@@ -139,7 +138,7 @@ export function Village({classic,setClassic,active=true,...props}:ViewProps) {
     setZoom(next);
   }
 
-  return <div className="living-shell" ref={root} data-paused={paused}>
+  return <div className="living-shell" data-paused={paused}>
     <div className="living-tools" role="group" aria-label="Village view">
       <button type="button" aria-pressed={!classic} onClick={()=>setClassic(false)}>Living</button>
       <button type="button" aria-pressed={classic} onClick={()=>{setZoom(1);setClassic(true);}}>Classic</button>
@@ -149,7 +148,7 @@ export function Village({classic,setClassic,active=true,...props}:ViewProps) {
         <button type="button" title="Reset zoom and position" onClick={()=>resize(1)}>Reset</button>
       </>}
     </div>
-    {classic?<ClassicVillage {...props}/>:<>
+    {classic?<ClassicVillage {...props} ref={viewport}/>:<>
       <div ref={viewport} className="living-viewport" role="group" tabIndex={0}
         aria-label="Mission village. Drag or use arrow keys to pan. Select an agent to inspect."
         onKeyDown={e=>{

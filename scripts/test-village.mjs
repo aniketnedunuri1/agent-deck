@@ -437,3 +437,104 @@ test("Living and Classic use the same mission, task roles and board questions",a
   assert.equal(render(false),living);
   assert.deepEqual({m,posts},original);
 });
+
+test("interrupted review preserves passed QA only after this run's checks",()=>{
+  const m=mission("reviewing","done");
+  m.checks=[{name:"Unit",status:"passed"}];
+  m.events=[{role:"QA"},{role:"Reviewer"}];
+  for(const change of [{stopping:true},{status:"failed"},{status:"stopped"}]) {
+    const stations=villageStations({...m,...change});
+    assert.equal(stations[3].state,"done");
+    assert.equal(stations[4].state,"waiting");
+  }
+  m.status="failed";
+  m.runId="retry";
+  m.events.push({role:"QA"});
+  assert.equal(villageStations(m)[3].state,"waiting");
+  m.events.push({role:"Reviewer"});
+  assert.equal(villageStations(m)[3].state,"done");
+  m.checks.push({name:"Integration",status:"failed"});
+  assert.equal(villageStations(m)[3].state,"blocked");
+});
+
+test("map visibility controls animation independently of questions across live switches",async t=>{
+  const {Village}=await loadVillage();
+  const {createElement,useState}=await import("react");
+  const {flushSync}=await import("react-dom");
+  const {DOMImplementation}=await import("@xmldom/xmldom");
+  // Mount React in memory. Supply only the host APIs used by this view.
+  const doc=new DOMImplementation().createDocument("http://www.w3.org/1999/xhtml","div",null);
+  const container=doc.documentElement;
+  const clicks=new EventTarget();
+  container.addEventListener=(type,listener,capture)=>{
+    if(type==="click"&&!capture) clicks.addEventListener(type,listener);
+  };
+  doc.addEventListener=doc.removeEventListener=()=>{};
+  for(const name of ["createElement","createElementNS"]) {
+    const create=doc[name].bind(doc);
+    doc[name]=(...args)=>Object.assign(create(...args),{style:{setProperty(){}},addEventListener(){}});
+  }
+  const targets=new Map();
+  class IntersectionObserver {
+    constructor(callback){this.callback=callback;}
+    observe(el){targets.set(el,this.callback);}
+    disconnect(){for(const [el,cb] of targets)if(cb===this.callback)targets.delete(el);}
+  }
+  const media=Object.assign(new EventTarget(),{matches:false});
+  const frames=new Set();
+  const globals={
+    document:doc,window:{document:doc,HTMLIFrameElement:class {},matchMedia:()=>media,IntersectionObserver},
+    IntersectionObserver,
+    requestAnimationFrame:cb=>{frames.add(cb);return cb;},cancelAnimationFrame:cb=>frames.delete(cb),
+  };
+  Object.assign(globalThis,globals);
+  const {createRoot}=await import("react-dom/client");
+  const root=createRoot(container);
+  const posts=[{kind:"question",author:"Builder 1",id:"q",text:"Which layout?"}];
+  const m=mission("running","working","working");
+  const opened=[];
+  function Overview(){
+    const [classic,setClassic]=useState(false);
+    return createElement(Village,{classic,setClassic,mission:m,posts,inspect:role=>opened.push(role),showQuestion:id=>opened.push(id)});
+  }
+  t.after(async()=>{
+    root.unmount();
+    // Let React finish queued work before removing its host environment.
+    await new Promise(resolve=>setImmediate(resolve));
+    for(const key of Object.keys(globals))delete globalThis[key];
+  });
+  flushSync(()=>root.render(createElement(Overview)));
+  const find=name=>container.getElementsByClassName(name).item(0);
+  const click=target=>flushSync(()=>{
+    const event=new Event("click");
+    Object.defineProperty(event,"target",{value:target});
+    clicks.dispatchEvent(event);
+  });
+  const switchTo=name=>click(Array.from(container.getElementsByTagName("button")).find(b=>b.textContent===name));
+  const scroll=visible=>flushSync(()=>{
+    for(const [el,notify] of targets)notify([{target:el,isIntersecting:visible||el===find("living-shell")}]);
+  });
+  const paused=()=>find("village-world").getAttribute("data-paused");
+  scroll(true);
+  assert.equal(paused(),"false");
+  assert.ok(frames.size);
+  scroll(false);
+  assert.ok(find("living-question"));
+  assert.equal(paused(),"true");
+  assert.equal(frames.size,0);
+  scroll(true);
+  assert.equal(paused(),"false");
+  switchTo("Classic");
+  assert.deepEqual([...targets.keys()],[find("village-window")]);
+  click(find("station"));
+  switchTo("Living");
+  assert.deepEqual([...targets.keys()],[find("living-viewport")]);
+  scroll(true);
+  assert.equal(paused(),"false");
+  assert.equal(frames.size,0);
+  click(find("living-question"));
+  click(find("living-sign"));
+  assert.deepEqual(opened,["Planner","q","Planner"]);
+  flushSync(()=>{media.matches=true;media.dispatchEvent(new Event("change"));});
+  assert.equal(paused(),"true");
+});

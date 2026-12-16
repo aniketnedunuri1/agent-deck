@@ -141,7 +141,8 @@ async function loadVillage() {
   const hooks=registerHooks({
     resolve(name,context,next) {
       if(name==="./party") return next("./party.tsx",context);
-      if(name==="./village-state") return next("./village-state.ts",context);
+      if(["./village-state","./village-map","./village-routes"].includes(name)) return next(name+".ts",context);
+      if(["./village-world","./village-characters"].includes(name)) return next(name+".tsx",context);
       if(name.startsWith("@/lib/")) {
         return next("../lib/"+name.slice(6)+(name.endsWith(".json")?"":".ts"),context);
       }
@@ -157,12 +158,12 @@ async function loadVillage() {
       return {shortCircuit:true,format:"module",source:outputText};
     },
   });
-  try { return (await import("../src/components/mission-village.tsx")).Village; }
+  try { return await import("../src/components/mission-village.tsx"); }
   finally { hooks.deregister(); }
 }
 
 test("station, traveler and workshop inspect the same task and questions open separately",async()=>{
-  const Village=await loadVillage();
+  const {ClassicVillage:Village}=await loadVillage();
   const {renderToStaticMarkup}=await import("react-dom/server");
   const inspected=[],opened=[];
   const props={
@@ -361,4 +362,42 @@ test("partial verification results do not report success after interruption",()=
   m.checks.push({name:"Integration",status:"skipped"});
   m.status="reviewing";
   assert.equal(villageStations(m)[3].state,"blocked");
+});
+
+test("Living and Classic use the same mission, task roles and board questions",async()=>{
+  const {Village}=await loadVillage();
+  const {createElement}=await import("react");
+  const {renderToStaticMarkup}=await import("react-dom/server");
+  const m=mission("running","done","done","working","working");
+  m.jobs[2].depends=[2];
+  const posts=[
+    {id:"old",kind:"question",author:"Builder 1",text:"Earlier wave?"},
+    {id:"q",kind:"question",author:"Builder 3",text:"Which layout?"},
+    {id:"other",kind:"question",author:"Builder 3",text:"Which size?"},
+    {id:"r",kind:"reply",replyTo:"other",author:"User",text:"Small"},
+  ];
+  const original=structuredClone({m,posts});
+  const render=classic=>renderToStaticMarkup(createElement(Village,{
+    mission:m,posts,classic,active:false,setClassic(){},inspect(){},showQuestion(){},
+  }));
+  const living=render(false);
+  assert.match(living,/aria-pressed="true">Living/);
+  assert.match(living,/class="village-world" data-paused="true"/);
+  assert.equal(living.match(/class="village-character"/g)?.length,5);
+  assert.equal(living.match(/data-pose="wait" data-paused="true"/g)?.length,3);
+  assert.match(living,/aria-label="Inspect Builder 3 · working · Task 3"/);
+  assert.match(living,/aria-label="Inspect Builder 4 · working · Task 4"/);
+  assert.match(living,/aria-label="Zoom in"/);
+  assert.match(living,/aria-label="Zoom out"/);
+  assert.match(living,/Earlier wave\?/);
+  assert.match(living,/Which layout\?/);
+  assert.doesNotMatch(living,/Which size\?/);
+  const classic=render(true);
+  assert.match(classic,/aria-pressed="true">Classic/);
+  assert.match(classic,/class="village-window"/);
+  assert.match(classic,/aria-label="Inspect Builder 3"/);
+  assert.match(classic,/Which layout\?/);
+  assert.doesNotMatch(classic,/village-world|living-viewport/);
+  assert.equal(render(false),living);
+  assert.deepEqual({m,posts},original);
 });

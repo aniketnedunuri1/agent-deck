@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { GitBranch, MonitorCheck, ClipboardCheck, TriangleAlert, ArrowLeft, Check, ChevronRight, FolderOpen, Map as MapIcon, Plus, ShieldCheck } from "lucide-react";
 import { toast } from "sonner";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "./ui/dialog";
@@ -238,7 +238,8 @@ function Launch({installed,folder,home,busy,send}:{installed:AgentId[];folder?:s
 const pages=["Overview","Checks","Review","Board","Activity","GitHub"] as const;
 type Page=typeof pages[number];
 
-function Board({m,busy,send,role,inspect,installed,posts,update,error,page,setPage}:{
+function Board({classic,setClassic,m,busy,send,role,inspect,installed,posts,update,error,page,setPage}:{
+  classic:boolean;setClassic:(value:boolean)=>void;
   page:Page;setPage:(page:Page)=>void;posts:Post[];update:(posts:Post[])=>void;error:string;
   installed:AgentId[];m:Mission;busy:boolean;send:(body:object)=>Promise<void>;role:string;inspect:(v:string)=>void}) {
   const [guidance,setGuidance]=useState("");
@@ -269,7 +270,7 @@ function Board({m,busy,send,role,inspect,installed,posts,update,error,page,setPa
   const canResume=!active&&m.status!=="approved";
   const {
     checks,failed,skipped,findings,changes,unverified,unresolved,issue,browserFlow,suggestion
-  }=outcome(m);
+  }=useMemo(()=>outcome(m),[m]);
   const [flow,setFlow]=useState(m.recheck?.job??Math.max(0,browserFlow));
   const [decision,decide]=useState<"approve"|"fix"|"reopen"|"">("");
   const [retesting,retest]=useState(false);
@@ -280,7 +281,7 @@ function Board({m,busy,send,role,inspect,installed,posts,update,error,page,setPa
   const go=(next:Page)=>{setPage(next);content.current?.scrollTo(0,0);};
   const {stage,start,working,previous}=missionProgress(m);
   const states=taskStates(m);
-  const village={...m,checks};
+  const village=useMemo(()=>({...m,checks}),[m,checks]);
   const inspected=villageStations(village).find(s=>s.role===role);
   function showQuestion(id:string) {
     go("Board");
@@ -342,7 +343,7 @@ function Board({m,busy,send,role,inspect,installed,posts,update,error,page,setPa
       <section hidden={page!=="Overview"}>
         <div className="mission-overview">
           <div className="min-w-0">
-            <Village mission={village} {...{posts,inspect,showQuestion}}/>
+            <Village active={page==="Overview"} classic={classic} setClassic={setClassic} mission={village} {...{posts,inspect,showQuestion}}/>
             <div className="flex items-center justify-between gap-3 py-2">
               <strong className="text-xs">Tasks · {completed}/{m.jobs.length}</strong>
               <div className="flex flex-1 gap-1">{m.jobs.map((j,i)=><span key={i} className="mission-meter" data-state={j.state}/>)}</div>
@@ -476,7 +477,7 @@ function Board({m,busy,send,role,inspect,installed,posts,update,error,page,setPa
       </section>
       {approved&&page==="GitHub"&&<MissionDelivery mission={m}/>}
       <section hidden={page!=="Activity"}>
-        <h3>{role||"All agents"} · Activity log</h3>
+        <h3 id="mission-activity" tabIndex={-1}>{role||"All agents"} · Activity log</h3>
         {inspected&&<p className="break-words"><strong className="capitalize">{inspected.state}</strong> · {inspected.work}</p>}
         <p className="mission-note my-2">Planner · {assignmentLabel(crew.planner)} / Reviewer · {assignmentLabel(reviewAssignment)}</p>
         <p className="mission-note">{total?total.toLocaleString()+" reported tokens":"Token usage unavailable"} · {costs.length?"$"+costs.reduce((n,e)=>n+(e.cost||0),0).toFixed(3)+" across "+costs.length+" calls":"Cost unavailable"}</p>
@@ -575,12 +576,14 @@ export function Missions({close,installed,home,folder,initial,monitor}:{initial:
     finally {setBusy(false);}
   }
   function open(v:string) {setPage(monitor.history.find(item=>item.id===v)?.questions?.length?"Board":"Overview");setRole("");setError("");setView(v);}
+  const [classic,setClassic]=useState(false);
   function inspect(r:string) {
     setRole(r);setPage("Activity");
+    requestAnimationFrame(()=>document.getElementById("mission-activity")?.focus({preventScroll:true}));
     document.querySelector(".mission-scroll")?.scrollTo(0,0);
   }
   return <Dialog open onOpenChange={v=>{if(!v)close();}}>
-    <DialogContent className={"mission-panel task-launcher max-h-[94dvh] gap-0 p-0 "+(m?"mission-selected overflow-hidden sm:max-w-[920px]":"overflow-y-auto sm:max-w-[820px]")}>
+    <DialogContent className={"mission-panel task-launcher max-h-[94dvh] gap-0 p-0 "+(m?"mission-selected overflow-hidden sm:max-w-[1100px]":"overflow-y-auto sm:max-w-[820px]")}>
       <div className="flex items-center justify-between gap-2 py-3 pr-12 pl-4">
         <DialogTitle className="flex min-w-0 items-center gap-2">
           {view==="list"?<MapIcon size={22}/>:<button aria-label="Mission list" onClick={()=>open("list")}><ArrowLeft size={20}/></button>}
@@ -590,9 +593,9 @@ export function Missions({close,installed,home,folder,initial,monitor}:{initial:
         {view==="list"&&<Button className="mission-gold" size="sm" onClick={()=>open("new")}><Plus/>New mission</Button>}
         {m&&<span className="mission-note shrink-0">{m.status==="approved"?"Approved locally":missionLabels[m.status]}</span>}
       </div>
-      {m?<Board key={m.id+m.status} {...{m,busy,send,role,inspect,installed,page,setPage,error}}
+      {m?<Board classic={classic} setClassic={setClassic} key={m.id+m.status} {...{m,busy,send,role,inspect,installed,page,setPage,error}}
         posts={board.id===m.id?board.posts:[]} update={posts=>{if(currentView.current===m.id)setBoard({id:m.id,posts});}}/>:<>
-      <Village posts={[]} inspect={inspect} showQuestion={()=>{}}/>
+      <Village classic={classic} setClassic={setClassic} posts={[]} inspect={inspect} showQuestion={()=>{}}/>
       <div className="min-w-0 p-5" key={view}>
         {error&&<p className="mb-3" role="alert">{error}</p>}
         {view==="new"?<Launch {...{installed,folder,home,busy,send}}/>:view==="list"?<>

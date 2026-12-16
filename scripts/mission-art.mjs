@@ -102,4 +102,30 @@ doors.forEach((x,i)=>house(x,68,roofs[i],i===0||i===4));
 for(const x of [6,84,146,313,368]) fence(x,125,4);
 for(const y of [154,170]) for(let x=0;x<412;x+=18) if(x<231||x>273) tree(x,y+rand(7),rand(9)===0);
 for(const x of [10,63,171,285,389]) tree(x,140,x===63||x===285);
+// A duck and its duckling upstream of the bridge.
+function duck(x,y,size,feathers) {
+  rect(x-size-3,y+1,size*2+6,1,0xabf8f0);
+  rect(x-size,y-2,size*2,3,ink);
+  rect(x-size+1,y-3,size*2-2,3,feathers);
+  rect(x+size-3,y-5,4,5,ink);
+  rect(x+size-3,y-6,3,5,feathers);
+  rect(x+size-1,y-5,1,1,ink);
+  rect(x+size,y-4,2,1,0xffa436);
+}
+duck(257,38,5,0xfff9df);
+duck(245,44,3,0xffdf63);
+for(const [x,y] of [[242,15],[247,20],[239,68],[256,131],[250,137]]) {
+  oval(x,y,4,2,0x237f79);
+  oval(x,y-1,3,1,0x94d46d);
+  rect(x-1,y-3,3,2,0xff91ad);
+  rect(x,y-4,1,2,0xfff1ac);
+}
+// Lanterns on the upstream bridge posts leave the walking lane clear.
+for(const x of [218,270]) {
+  rect(x-1,72,3,13,ink);
+  rect(x-3,75,7,8,ink);
+  rect(x-4,74,9,2,ink);
+  rect(x-2,76,5,5,0xffac43);
+  rect(x-1,76,3,4,0xfff7be);
+}
 await sharp(pixels,{raw:{width,height,channels:3}}).png().toFile("public/mission-village.png");

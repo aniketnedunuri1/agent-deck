@@ -40,6 +40,27 @@ Mission records, combined worktrees and interrupted worktrees persist under
 when retiring worktrees. After packaging, `node scripts/test-missions.mjs`
 exercises the worker with a temporary repository and stand-in providers.
 
+### Mission board
+
+Expand **Mission board** below the village to post a decision, API contract,
+question, warning or note. Use **Reply** to answer a question. The dashboard
+flags unanswered builder questions while the map is closed. An approved
+mission's board is read-only.
+
+Each active builder has a temporary inbox and outbox in its own worktree. The
+worker checks them every half second and removes them before staging changes.
+Builders are prompted to check for updates and share discoveries. Delivery
+depends on the running agent reading its inbox. Posts never interrupt a command,
+launch another agent or guarantee a response. Use pause or stop for urgent
+intervention.
+
+Posts stay in that mission's local `board.jsonl`. The board shows up to 200
+recent messages. Agents receive the latest eight posts plus the most recent
+decision, contract and warning and relevant question references from that
+window. Each post is limited to 600 characters. A builder can send up to 20
+distinct posts per attempt. Keep secrets out. Board content can reach the
+selected CLI providers. Posts never automatically enter project memory.
+
 ### Project memory
 
 Open **New mission → Project memory** to save up to 4,000 characters of project

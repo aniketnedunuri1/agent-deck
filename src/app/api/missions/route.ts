@@ -1,0 +1,149 @@
+import { spawn, execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { randomUUID } from "node:crypto";
+import { promises as fs } from "node:fs";
+import path from "node:path";
+import os from "node:os";
+import { guard } from "@/lib/server/guard";
+import { activeMission, type Mission } from "@/lib/missions";
+import { teamAgents, reviewModes } from "@/lib/teams";
+import { resolveMode } from "../../../../scripts/qa-plan.mjs";
+
+const root=path.join(os.homedir(),"Library","Application Support","Agent Deck","missions-v1");
+const valid=(id:string)=>typeof id==="string" && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(id);
+const reply=(value:object,status=200)=>Response.json(value,{status,headers:{"Cache-Control":"no-store"}});
+const fail=(error:string,status=400)=>reply({error},status);
+const exists=(file:string)=>fs.stat(file).then(()=>true,()=>false);
+async function read(id:string) {
+  if(!valid(id)) return;
+  const dir=path.join(root,id), file=path.join(dir,"state.json");
+  const data=await fs.readFile(file,"utf8").catch(()=>null);
+  if(!data) return;
+  const m:Mission=JSON.parse(data);
+  if(activeMission(m)) {
+    if(Date.now()-(await fs.stat(file)).mtimeMs>120000) {
+      m.status="failed";
+      m.error="Worker stopped reporting. Check worktrees before retrying.";
+    } else {
+      m.pausing=await exists(path.join(dir,"pause"));
+      m.stopping=await exists(path.join(dir,"stop"));
+    }
+  }
+  return m;
+}
+export async function GET(req:Request) {
+  const denied=guard(req,{write:true});
+  if(denied) return denied;
+  const params=new URL(req.url).searchParams;
+  const id=params.get("id");
+  if(id) {
+    const m=await read(id);
+    if(!m) return fail("Mission not found",404);
+    if(params.has("diff")) {
+      if(!["ready","approved"].includes(m.status)) return fail("Wait for the mission result.");
+      try {
+        const {stdout}=await promisify(execFile)("git",["-C",m.cwd,"diff","--no-ext-diff","--no-textconv",m.base,m.head||m.branch,"--"],{timeout:10000,maxBuffer:8000000});
+        return reply({patch:stdout.slice(0,300000)+(stdout.length>300000?"\n… truncated. Inspect the branch locally for the complete patch.":"")});
+      } catch {return fail("Unable to load the diff. Inspect the branch locally.");}
+    }
+    const shot=params.get("shot");
+    if(shot) {
+      if(!/^(desktop|mobile)\.png$/.test(shot)||!m.checks?.some(c=>c.screenshot===shot)) return fail("Unknown capture",404);
+      const data=await fs.readFile(path.join(root,id,shot)).catch(()=>null);
+      return data ? new Response(data,{headers:{"Content-Type":"image/png","Cache-Control":"no-store"}}) : fail("Missing capture",404);
+    }
+    return reply({mission:m});
+  }
+  const list=[];
+  for(const id of await fs.readdir(root).catch(()=>[])) {
+    const m=await read(id);
+    if(m) list.push({id,goal:m.goal.slice(0,140),status:m.status,updated:m.updated,branch:m.branch});
+  }
+  return reply({missions:list.sort((a,b)=>b.updated-a.updated)});
+}
+
+async function write(m:Mission) {
+  const file=path.join(root,m.id,"state.json");
+  await fs.writeFile(file+".next",JSON.stringify(m),{mode:0o600});
+  await fs.rename(file+".next",file);
+}
+export async function POST(req:Request) {
+  const denied=guard(req,{write:true});
+  if(denied) return denied;
+  const b=await req.json().catch(()=>null);
+  if(!b || typeof b.action!=="string") return fail("Missing action");
+  const start=b.action==="start";
+  const id=start?randomUUID():b.id;
+  if(!valid(id)) return fail("Invalid mission");
+  const dir=path.join(root,id);
+  if(start) await fs.mkdir(dir,{mode:0o700,recursive:true});
+  const lock=path.join(dir,"updating");
+  if(!await fs.mkdir(lock).then(()=>true,()=>false)) return fail("Mission unavailable or updating",409);
+  try {
+    let m:Mission;
+    if(start) {
+      if(typeof b.cwd!=="string" || typeof b.goal!=="string" || !b.goal.trim() || b.goal.length>8000 ||
+         !teamAgents.includes(b.builder)||!teamAgents.includes(b.reviewer)||typeof b.mode!=="string"||!Object.hasOwn(reviewModes,b.mode))
+        return fail("Choose a repository, objective, agents and verification.");
+      const folder=b.cwd.trim().replace(/^~(?=$|\/)/,os.homedir());
+      if(!path.isAbsolute(folder)) return fail("Enter an absolute repository path.");
+      const git=async (...args:string[])=>(await promisify(execFile)("git",["-C",folder,...args],{timeout:5000})).stdout.trim();
+      const cwd=await git("rev-parse","--show-toplevel").catch(()=>"");
+      const base=await git("rev-parse","--verify","HEAD^{commit}").catch(()=>"");
+      if(!cwd||!base) return fail("Choose a local Git repository with at least one commit.");
+      m={id,cwd,base,goal:b.goal.trim(),builder:b.builder,reviewer:b.reviewer,created:Date.now(),updated:Date.now(),
+        resolvedMode:resolveMode(b.mode,b.goal),install:b.install===true && resolveMode(b.mode,b.goal)!=="code",branch:"mission/"+id.slice(0,12),
+        workspace:path.join(await fs.realpath(dir),"combined"),jobs:[],events:[],status:"planning"};
+    } else {
+      const current=await read(id);
+      if(!current) return fail("Mission not found",404);
+      m=current;
+      if(activeMission(m)) {
+        if(!["pause","stop"].includes(b.action) || (b.action==="pause" && !["running","verifying"].includes(m.status))) return fail("Mission is busy",409);
+        await fs.writeFile(path.join(dir,b.action),"");
+        return reply({mission:await read(id)});
+      }
+      if(b.action==="approve" && m.status==="ready") {
+        const head=await promisify(execFile)("git",["-C",m.cwd,"rev-parse","refs/heads/"+m.branch]).then(r=>r.stdout.trim(),()=>"");
+        if(!m.head || head!==m.head) return fail("The branch changed since review. Inspect it before approval.",409);
+        m.status="approved";m.updated=Date.now();await write(m);
+        return reply({mission:m});
+      }
+      if(b.action!=="resume" || !["paused","planned","failed","stopped","ready"].includes(m.status)) return fail("Cannot resume this mission.");
+      const guidance=typeof b.guidance==="string"?b.guidance.trim().slice(0,4000):"";
+      if(m.status==="ready") {
+        if(!guidance) return fail("Describe the changes to request.");
+        m.jobs.push({title:guidance,depends:m.jobs.map((_,i)=>i+1),state:"waiting"});
+      }
+      if(guidance) {
+        Object.assign(m,{guidance});
+        m.events.push({role:"You",time:Date.now(),text:guidance});
+      }
+      for(const marker of ["stop","pause"]) await fs.rm(path.join(dir,marker),{force:true});
+      delete m.checks;
+      delete m.pausing;delete m.stopping;delete m.error;delete m.review;delete m.verdict;
+      m.status=m.jobs.length?"running":"planning";
+      m.updated=Date.now();
+    }
+    const worker=path.join(process.cwd(),"scripts","mission-worker.mjs");
+    if(!await exists(worker)) return fail("Missing mission worker",500);
+    m.runId=randomUUID();
+    await write(m);
+    const child=spawn("/bin/zsh",["-lic",'exec node "$1" "$2"',"agent-deck",worker,dir],{detached:true,stdio:"ignore"});
+    const failed=async()=>{
+      const latest=await read(id);
+      if(latest && latest.runId===m.runId && activeMission(latest)) {
+        if(latest.stopping) latest.status="stopped";
+        else {
+          latest.status="failed";
+          latest.error="Mission worker exited unexpectedly. Check Node and your CLI installation.";
+        }
+        await write(latest);
+      }
+    };
+    child.once("error",()=>void failed().catch(console.error));
+    child.once("exit",code=>{if(code!==0)void failed().catch(console.error);});
+    child.unref();
+    return reply({mission:m});
+  } finally {await fs.rmdir(lock);}
+}

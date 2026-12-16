@@ -11,6 +11,11 @@ STAGE=dist/stage
 rm -rf "$STAGE" && mkdir -p "$STAGE"
 cp desktop/main.cjs desktop/preload.cjs desktop/package.json "$STAGE/"
 cp -R .next/standalone "$STAGE/server"
+mkdir -p "$STAGE/server/scripts"
+cp scripts/{agent-runner,mission-worker,team-worker,verification,qa-plan}.mjs "$STAGE/server/scripts/"
+# The detached worker loads Playwright dynamically, outside Next's dependency trace.
+mkdir -p "$STAGE/server/node_modules/playwright-core"
+cp -R node_modules/playwright-core/. "$STAGE/server/node_modules/playwright-core/"
 mkdir -p "$STAGE/server/.next"
 cp -R .next/static "$STAGE/server/.next/static"
 [ -d public ] && cp -R public "$STAGE/server/public"

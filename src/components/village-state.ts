@@ -54,11 +54,17 @@ export function villageStations(m?:Mission) {
   const reviewed=status==="ready"||status==="approved";
   const checks=m?.checks??[];
   const integrated=states.every(state=>state==="done");
+  const lastActivity=new Map(m?.events.map((event,i)=>[event.role,i]));
+  // Retries retain events but reset checks. Each check logs a QA event
+  // before the worker logs the review prompt, even if review later fails.
+  const lastCheck=lastActivity.get("QA");
+  const interruptedReview=(status==="failed"||status==="stopped")&&
+    lastCheck!==undefined&&(lastActivity.get("Reviewer")??-1)>lastCheck;
   const qa:State=status==="verifying"&&integrated?"working":
     !checks.length?(reviewed||status==="reviewing"?"skipped":pending):
     checks.every(c=>c.status==="skipped")?"skipped":
     checks.some(c=>c.status!=="passed")?"blocked":
-    status==="reviewing"||reviewed?"done":pending;
+    status==="reviewing"||reviewed||interruptedReview?"done":pending;
   const checkSummary=checks.map(c=>c.name+" · "+c.status).join(", ");
   const reviewer:State=status==="reviewing"&&integrated?"working":
     reviewed?(m?.verdict==="Checks passed"||m?.verdict==="Review only"?"done":"blocked"):pending;
@@ -66,7 +72,6 @@ export function villageStations(m?:Mission) {
   // Keep both members of a wave visible while one waits for the other's patch.
   const priority={working:0,built:1,failed:2,waiting:3,done:4};
   // Dependencies can make a lower-numbered task finish in a later wave.
-  const lastActivity=new Map(m?.events.map((event,i)=>[event.role,i]));
   const recent=(id:number)=>lastActivity.get("Builder "+id)??-1;
   const ids=jobs.map((_,i)=>i+1).sort((a,b)=>{
     const left=jobs[a-1],right=jobs[b-1];

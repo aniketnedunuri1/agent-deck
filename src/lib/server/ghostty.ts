@@ -3,9 +3,7 @@ import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { osascript } from "./sh";
-import { agentInfo, type Session } from "../types";
-type Store = { launches: Record<string, { terminalId: string }>; pids: Record<string, string> };
-
+export { matchTerminals } from "./session-routing";
 export type Terminal = { id: string; name: string; cwd: string };
 
 let cache: { at: number; value: { list: Terminal[]; status: "ok" | "not-running" | "no-permission" } } | undefined;
@@ -54,66 +52,6 @@ export async function listTerminals() {
   }
   cache = { at: Date.now(), value };
   return value;
-}
-
-/** Strip spinner / status glyphs agents put at the front of the terminal title. */
-const norm = (s: string) =>
-  s
-    .replace(/^[^\p{L}\p{N}~/]+/u, "")
-    .trim()
-    .toLowerCase();
-
-/**
- * Ghostty doesn't expose a terminal's tty, so match on what the agents write into the
- * title (Claude: the session title, Codex: the thread name), then on working directory.
- */
-export function matchTerminals(sessions: Session[], terminals: Terminal[], links: Store) {
-  const live = sessions.filter((s) => s.live);
-  const taken = new Set<string>();
-  const exists = new Map(terminals.map((t) => [t.id, t]));
-  const done = new Set<string>();
-  // Exact links first: tabs we launched (by env tag) and tabs the user linked by hand.
-  for (const s of live) {
-    const id = (s.launchId && links.launches[s.launchId]?.terminalId) || (s.pid && links.pids[String(s.pid)]);
-    const t = id ? exists.get(id) : undefined;
-    if (t && !taken.has(t.id)) {
-      s.terminalId = t.id;
-      s.terminalName = t.name;
-      done.add(s.key);
-      taken.add(t.id);
-    }
-  }
-  const score = (s: Session, t: Terminal) => {
-    const title = norm(s.title);
-    const name = norm(t.name);
-    let n = 0;
-    if (title.length > 3 && (name === title || name.startsWith(title) || title.startsWith(name.replace(/\s*\|.*$/, ""))))
-      n += 10;
-    if (s.cwd && t.cwd === s.cwd) n += 2;
-    // A fresh session's tab is titled with just the agent's name until it has a topic.
-    const a = agentInfo(s.agent);
-    if (n === 2 && [a.label.toLowerCase(), ...a.bins].includes(name)) n += 5;
-    return n;
-  };
-  const pairs: { s: Session; t: Terminal; n: number }[] = [];
-  for (const s of live.filter((x) => !done.has(x.key))) for (const t of terminals) {
-    const n = score(s, t);
-    if (n > 0) pairs.push({ s, t, n });
-  }
-  pairs.sort((a, b) => b.n - a.n);
-  for (const { s, t, n } of pairs) {
-    if (done.has(s.key) || taken.has(t.id)) continue;
-    // A cwd-only match is only trusted when it's unambiguous.
-    if (n < 7) {
-      const rivals = live.filter((o) => !done.has(o.key) && o.cwd === s.cwd).length;
-      const slots = terminals.filter((x) => !taken.has(x.id) && x.cwd === s.cwd).length;
-      if (rivals !== 1 || slots !== 1) continue;
-    }
-    s.terminalId = t.id;
-    s.terminalName = t.name;
-    done.add(s.key);
-    taken.add(t.id);
-  }
 }
 
 export async function focusTerminal(id: string) {

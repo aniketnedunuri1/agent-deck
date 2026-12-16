@@ -11,6 +11,7 @@ import { isUpload } from "@/lib/server/uploads";
 import { randomUUID } from "node:crypto";
 import { endAgentAndClose, focusTerminal, invalidateTerminals, launch, listTerminals, sendKey, sendText } from "@/lib/server/ghostty";
 import { linkPid, rememberLaunch } from "@/lib/server/links";
+import { sameTarget } from "@/lib/server/session-routing";
 import { findSession, getScan, invalidateScan } from "@/lib/server/state";
 import { AGENTS, type AgentId } from "@/lib/types";
 
@@ -95,7 +96,13 @@ export async function POST(req: Request) {
     return result.ok ? Response.json({ ok: true }) : fail(result.err || "Couldn't close the terminal", 500);
   }
 
-  const session = await findSession(String(body.key ?? ""));
+  const routed = ["send", "interrupt", "focus", "link"].includes(body.action);
+  if (routed) invalidateTerminals();
+  const session = routed
+    ? (await getScan(2, 0)).sessions.find(s => s.key === body.key)
+    : await findSession(String(body.key ?? ""));
+  if (routed && body.action !== "link" && (!session || !sameTarget(session, body)))
+    return fail("The session or terminal changed. Reopen the chat and check the tab.", 409);
   if (!session) return fail("Session not found", 404);
 
   if (body.action === "rename") {
@@ -140,7 +147,9 @@ export async function POST(req: Request) {
     const { list } = await listTerminals();
     if (!list.some((t) => t.id === terminalId)) return fail("That Ghostty tab no longer exists");
     const scan = await getScan();
-    await linkPid(session.pid, terminalId, scan.sessions.filter((x) => x.pid).map((x) => x.pid!));
+    if (scan.sessions.some(s => s.key !== session.key && s.terminalId === terminalId))
+      return fail("That tab is already linked to another session.", 409);
+    await linkPid(session.pid, session.startedAt, terminalId, scan.sessions.filter((x) => x.pid).map((x) => x.pid!));
     invalidateScan();
     return Response.json({ ok: true });
   }
@@ -149,7 +158,6 @@ export async function POST(req: Request) {
   let r;
   if (body.action === "focus") r = await focusTerminal(session.terminalId);
   else if (body.action === "send") {
-    if (body.terminalId && body.terminalId !== session.terminalId) return fail("The linked Ghostty tab changed. Check the tab before sending again.", 409);
     const text = String(body.text ?? "");
     const images: string[] = Array.isArray(body.images) ? body.images.map(String) : [];
     for (const p of images) if (!(await isUpload(p))) return fail("Unknown image attachment");

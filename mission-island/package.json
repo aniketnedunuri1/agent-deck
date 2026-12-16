@@ -1,1 +1,0 @@
-{"private":true,"dependencies":{"three":"0.180.0"},"scripts":{"start":"python3 -m http.server 4387 --bind 127.0.0.1"}}

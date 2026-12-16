@@ -58,8 +58,8 @@ export function missionProgress(m:Mission) {
   const previous=reviews.at(-1);
   const complete=m.jobs.length>0&&m.jobs.every(j=>j.state==="done");
   const stage=m.status==="approved"||m.status==="ready"?4:m.status==="reviewing"||m.review?3:
-    m.status==="verifying"||complete?2:m.jobs.length&&m.status!=="planned"?1:0;
-  const role=stage===3?"Reviewer":stage===1?"Builder "+(working[0]+1):"Planner";
+    m.status==="verifying"||(complete&&!m.replanning)?2:m.jobs.length&&m.status!=="planned"?1:0;
+  const role=stage===3?"Reviewer":stage===1&&working.length?"Builder "+(working[0]+1):"Planner";
   const start=m.stageStarted??m.events.slice().reverse().find(e=>e.role===role&&stage!==2)?.time??m.updated;
   return {stage,start,working,previous};
 }

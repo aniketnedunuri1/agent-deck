@@ -25,7 +25,7 @@ const fs = require("node:fs");
 const input=fs.readFileSync(0,"utf8");
 const args=process.argv;
 if(input.includes("check routing")) {
-  const expected=input.startsWith("Plan a coding")?"planner-id":input.startsWith("Independently")?"review-id":input.includes("Assignment\\nbeta\\n")?"second-id":"builder-id";
+  const expected=/^(Plan a coding|Reassess)/.test(input)?"planner-id":input.startsWith("Independently")?"review-id":input.includes("Assignment\\nbeta\\n")?"second-id":"builder-id";
   const provider=expected==="second-id"?"claude":"codex";
   if(!args[1].endsWith("/"+provider)||!args.includes("--model")||args[args.indexOf("--model")+1]!==expected)process.exit(14);
 }
@@ -33,6 +33,12 @@ let result;
 if(input.startsWith("Plan a coding")) {
   result=JSON.stringify([{title:"alpha",depends:[]},{title:"beta",depends:[]},{title:"combine",depends:[1,2]}]);
   if(input.includes("long plan"))result=JSON.stringify([{title:"x".repeat(900)},{title:"y".repeat(980)}]);
+} else if(input.startsWith("Reassess")) {
+  if(!fs.existsSync("combined.txt")||fs.existsSync("extra2.txt"))process.exit(17);
+  if(input.includes("bad dependency")) {
+    result=input.includes("try again")?"[]":JSON.stringify([{title:"cycle",depends:[4]}]);
+  } else if(input.includes("resolved gap"))result="[]";
+  else result=JSON.stringify([{title:fs.existsSync("extra1.txt")?"extra2":"extra1",reason:"Additional corpus required to implement the missing adapter"}]);
 } else if(input.startsWith("Independently")) {
   if(!fs.existsSync("combined.txt")) process.exit(8);
   result="VERDICT: PASS\\nPROJECT LESSON: Test the combined result.";
@@ -69,6 +75,9 @@ if(input.startsWith("Plan a coding")) {
     fs.writeFileSync("sum.test.js","require('node:test')('addition',()=>require('node:assert').equal(1+1,2))");
   }
   result="built "+name;
+  if(input.includes("expand repeatedly")||(/check routing|bad dependency|resolved gap/.test(input)&&name==="alpha"))
+    result+="\\nNEEDS_CONTEXT: missing "+name+" adapter in adapter.js | requires another corpus";
+  if(input.includes("no handoff"))result+="\\nNEEDS_CONTEXT: missing evidence";
 }
 setTimeout(()=>{
   if(args.includes("--output-last-message")) {
@@ -239,6 +248,37 @@ setTimeout(()=>{
   assert.equal((await setDefaults({...crew,planner:codex("--bad")})).status,400);
   assert.equal((await setDefaults(crew)).status,200);
   assert.deepEqual((await (await fetch(url+"/defaults",{headers})).json()).crew,crew);
+  for(const expand of [false,true]) {
+    const dynamic=await post({...start,goal:expand?"expand repeatedly":"check routing UI",mode:"auto",reviewer:"codex",crew});
+    await until(dynamic.id,"planned");
+    await post({action:"resume",id:dynamic.id,dynamic:true,assignments:[crew.builder,expand?crew.builder:{agent:"claude",model:"second-id"},crew.builder],reviewAssignment:crew.reviewer});
+    const result=await until(dynamic.id,"ready");
+    assert.equal(result.jobs.length,expand?5:4);
+    assert.ok(result.jobs.every(j=>j.state==="done"));
+    assert.ok(result.jobs.slice(3).every(j=>j.addedByPlanner&&j.assignment.model==="builder-id"));
+    assert.equal(result.events.filter(e=>e.text.startsWith("Reassess")).length,expand?2:1);
+    assert.deepEqual(result.jobs[3].depends,[1,2,3]);
+    assert.ok(result.jobs[3].reason);
+    assert.ok((await snapshot(dynamic.id)).messages.some(p=>p.text.includes("Added builder 4")));
+  }
+  for(const goal of ["no handoff","resolved gap"]) {
+    const simple=await post({...start,goal,mode:"auto"});
+    await until(simple.id,"planned");
+    await post({action:"resume",id:simple.id,dynamic:true});
+    const result=await until(simple.id,"ready");
+    assert.equal(result.jobs.length,3);
+    assert.equal(result.events.filter(e=>e.text.startsWith("Reassess")).length,goal==="no handoff"?0:1);
+  }
+  const invalid=await post({...start,goal:"bad dependency",mode:"auto"});
+  await until(invalid.id,"planned");
+  await post({action:"resume",id:invalid.id,dynamic:true});
+  const rejected=await until(invalid.id,"failed");
+  assert.match(rejected.error,/Invalid plan dependencies/);
+  assert.deepEqual(rejected.jobs.map(j=>j.state),["done","done","done"]);
+  await post({action:"resume",id:invalid.id,guidance:"try again"});
+  const recovered=await until(invalid.id,"ready");
+  assert.equal(recovered.jobs.length,3);
+  assert.equal(recovered.jobs[0].commit,rejected.jobs[0].commit);
   const routed=await post({...start,goal:"check routing UI",mode:"auto",install:true,reviewer:"codex",crew});
   assert.equal(routed.resolvedMode,"code");
   assert.equal(routed.install,false);

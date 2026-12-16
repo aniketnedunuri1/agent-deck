@@ -8,7 +8,7 @@ import { projectKey, readMemory } from "@/lib/server/project-memory";
 import { validAssignment,validCrew } from "@/lib/mission-agents";
 import { deliver } from "@/lib/server/mission-delivery";
 import { guard } from "@/lib/server/guard";
-import { activeMission, type Mission } from "@/lib/missions";
+import { activeMission, followUpLimit, type Mission } from "@/lib/missions";
 import { teamAgents, reviewModes } from "@/lib/teams";
 import { boardMessages, publish } from "../../../../scripts/mission-board.mjs";
 import { resolveMissionMode } from "../../../../scripts/qa-plan.mjs";
@@ -198,6 +198,7 @@ export async function POST(req:Request) {
         return reply({mission:m});
       }
       if(b.action!=="resume" || !["paused","planned","failed","stopped","ready"].includes(m.status)) return fail("Cannot resume this mission.");
+      if(m.status==="planned" && b.dynamic===true) m.followUpLimit=followUpLimit;
       if(b.assignments!==undefined) {
         if(m.status!=="planned"||!Array.isArray(b.assignments)||b.assignments.length!==m.jobs.length||
           !b.assignments.every(validAssignment)||!validAssignment(b.reviewAssignment))
@@ -213,6 +214,7 @@ export async function POST(req:Request) {
       const guidance=typeof b.guidance==="string"?b.guidance.trim().slice(0,4000):"";
       if(m.status==="ready") {
         if(!guidance) return fail("Describe the changes to request.");
+        delete m.followUpLimit; // A requested revision authorizes one specific task.
         m.jobs.push({title:guidance,depends:m.jobs.map((_,i)=>i+1),state:"waiting"});
       }
       if(guidance) {

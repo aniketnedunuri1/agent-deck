@@ -49,7 +49,7 @@ export function villageStations(m?:Mission) {
   const states=m?taskStates(m):[];
   const status=m?.status;
   const pending=m?"waiting":"idle";
-  const planner:State=status==="planning"?"working":jobs.length?"done":status==="failed"?"blocked":pending;
+  const planner:State=status==="planning"||(status==="running"&&m?.replanning)?"working":jobs.length?"done":status==="failed"?"blocked":pending;
   const reviewed=status==="ready"||status==="approved";
   const checks=m?.checks??[];
   const qa:State=status==="verifying"?"working":

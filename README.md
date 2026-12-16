@@ -30,7 +30,17 @@ and the reviewer. **Use defaults** loads saved choices for the remaining roles.
 Approval saves these choices with the mission. The completed planner stays
 unchanged. Expand **Mission board → View full plan** to read every task.
 
-Approve the proposed one to four coding tasks to start. Up to two builders work
+The planner defaults to one builder and may propose up to four initial tasks
+when the required context warrants a split. At approval, leave the follow-up
+checkbox checked to allow up to two extra builders, one at a time. Only an
+explicit builder report of missing required work that needs a separate context
+triggers another planner call, after all scheduled tasks finish. The planner
+checks the merged code and must justify each new task on the board. Follow-ups
+use the mission’s default builder and consume CLI quota. Uncheck the box to run
+only the approved tasks. Failures still stop for guidance. A manual revision
+runs only the requested task.
+
+Approve the plan to start. Up to two builders work
 at once in detached Git worktrees. Agent Deck stages non-ignored edits, creates
 local commits and merges them into the mission branch. Later tasks start with
 the combined results of earlier stages. Git worktrees share repository metadata.

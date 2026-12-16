@@ -9,7 +9,7 @@ import { Input } from "./ui/input";
 import { Textarea } from "./ui/textarea";
 import { Select,SelectContent,SelectItem,SelectTrigger,SelectValue } from "./ui/select";
 import { brief, outcome, problem, checkPlan, missionProgress, duration, reviewFindings } from "@/lib/mission-summary";
-import { activeMission,missionLabels,type Mission } from "@/lib/missions";
+import { activeMission,followUpLimit,missionLabels,type Mission } from "@/lib/missions";
 import { reviewModes,teamAgents, type ReviewMode } from "@/lib/teams";
 import type { AgentId } from "@/lib/types";
 import { act, desktop, shortPath } from "@/lib/client";
@@ -253,10 +253,11 @@ function Board({m,busy,send,role,inspect,installed,posts,update,error,page,setPa
   const active=activeMission(m);
   const planned=m.status==="planned";
   const crew=m.crew??{...defaultCrew(m.reviewer),builder:{agent:m.builder,model:""}};
+  const [dynamic,setDynamic]=useState(true);
   const [assignments,setAssignments]=useState(()=>m.jobs.map(j=>j.assignment??crew.builder));
   const [reviewAssignment,setReview]=useState(crew.reviewer);
   const validRoles=!planned||[...assignments,reviewAssignment].every(a=>validAssignment(a)&&installed.includes(a.agent));
-  const command=(action:string)=>send({id:m.id,action,guidance,...(planned?{assignments,reviewAssignment}:{})});
+  const command=(action:string)=>send({id:m.id,action,guidance,...(planned?{assignments,reviewAssignment,dynamic}:{})});
   const total=m.events.reduce((n,e)=>n+(e.tokens||0),0);
   const costs=m.events.filter(e=>typeof e.cost==="number");
   const events=m.events.filter(e=>!role||role===e.role);
@@ -306,10 +307,10 @@ function Board({m,busy,send,role,inspect,installed,posts,update,error,page,setPa
     m.status==="planning"?"The planner is preparing your task list. You’ll approve it before work starts.":
     m.status==="verifying"?(checks.length?"Latest result · "+checks.at(-1)?.name+" "+checks.at(-1)?.status:"Checking the combined branch.") :
     m.status==="reviewing"?"All tasks built. The reviewer is checking the diff against your goal and the results.":
-    working.length?working.map(i=>"Builder "+(i+1)+" · "+assignmentLabel(assignments[i]??crew.builder)).join(" / "):"Combining finished work.";
+    m.replanning?"Checking for missing work…":working.length?working.map(i=>"Builder "+(i+1)+" · "+assignmentLabel(assignments[i]??crew.builder)).join(" / "):"Combining finished work.";
   const current=m.stopping?"Stopping…":m.pausing?"Pausing after this stage":approved?"Approved locally":
     ready?(unresolved?"Run complete · Needs attention":"Run complete · Awaiting approval"):
-    m.status==="running"&&previous?"Building revision":missionLabels[m.status];
+    m.status==="running"&&m.replanning?"Replanning":m.status==="running"&&previous?"Building revision":missionLabels[m.status];
   const openQuestions=posts.filter(p=>p.kind==="question"&&!posts.some(r=>r.replyTo===p.id)).length;
   const disabled=busy||memoryBusy;
   return <div className="mission-desk">
@@ -391,12 +392,13 @@ function Board({m,busy,send,role,inspect,installed,posts,update,error,page,setPa
           {m.jobs.map((job,i)=><details key={i} className="desk-job">
             <summary>
               <span className="mission-number">{job.state==="done"?<Check size={14}/>:i+1}</span>
-              <span className="min-w-0 flex-1 truncate">{brief(job.title)}</span>
+              <span className="min-w-0 flex-1 truncate">{job.addedByPlanner&&"Follow-up · "}{brief(job.title)}</span>
               <span className="mission-note capitalize">{states[i]}{job.state==="built"&&" · integration"}</span><ChevronRight size={15}/>
             </summary>
             <div className="space-y-2 px-2 pb-3">
               <p className="mission-note">{assignmentLabel(assignments[i]??crew.builder)} · {job.depends.length?"After "+job.depends.map(d=>"#"+d).join(", "):"Independent"} {job.commit&&" · "+job.commit.slice(0,8)}</p>
               <p className="whitespace-pre-wrap break-words">{job.title}</p>
+              {job.reason&&<p className="mission-note break-words">Why this builder was added · {job.reason}</p>}
               {job.error&&<pre>{job.error} {job.path}</pre>}
               {job.report&&<details><summary>Builder report</summary><pre>{job.report}</pre></details>}
               <button className="text-xs text-primary" onClick={()=>inspect("Builder "+(i+1))}>Builder activity →</button>
@@ -484,6 +486,10 @@ function Board({m,busy,send,role,inspect,installed,posts,update,error,page,setPa
           </Button>
         </div>
       </div>:<>
+        {planned&&<label className="mission-note flex items-start gap-2">
+          <input type="checkbox" className="mt-0.5" checked={dynamic} onChange={e=>setDynamic(e.target.checked)}/>
+          <span>Allow a new builder only when essential work needs a separate context. Up to {followUpLimit} extra, one at a time. Uses extra CLI quota ({assignmentLabel(crew.builder)}).</span>
+        </label>}
         {canResume&&!ready&&<details><summary className="mission-note">Add guidance</summary><Textarea aria-label="Mission guidance" placeholder="Optional guidance for the next stage…" maxLength={4000} value={guidance} onChange={e=>setGuidance(e.target.value)}/></details>}
         <div className="flex flex-wrap items-center justify-end gap-2">
           {memoryBusy&&<button className="mission-note mr-auto underline" onClick={()=>go("Review")}>Save or discard project notes</button>}

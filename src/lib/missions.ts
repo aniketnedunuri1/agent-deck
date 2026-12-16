@@ -5,7 +5,9 @@ export const missionLabels = {
   planning:"Planning", planned:"Approve plan", running:"Building", paused:"Paused", verifying:"Verifying",
   reviewing:"Reviewing", failed:"Blocked", stopped:"Stopped", ready:"Review result", approved:"Approved",
 };
+export const followUpLimit=2;
 export type Job = {
+  addedByPlanner?:boolean; reason?:string;
   workshop?:number; assignment?:Assignment; title:string; depends:number[]; state:"waiting"|"working"|"done"|"failed"|"built";
   commit?:string; report?:string; error?:string; path?:string;
 };
@@ -14,6 +16,7 @@ export type Mission = {
   crew?:Crew; builder:TeamAgent; reviewer:TeamAgent; status:keyof typeof missionLabels;
   heartbeat?:number; stageStarted?:number; edits?:Record<number,string[]>;
   created:number; updated:number; jobs:Job[]; error?:string; pausing?:boolean; stopping?:boolean;
+  followUpLimit?:number; assessed?:number; replanning?:boolean;
   memory?:string; lesson?:string;
   recheck?:{id:string;time:number;job:number;checks:Check[]};
   head?:string; diff?:string; review?:string; verdict?:string; checks?:Check[]; resolvedMode:TeamTask["resolvedMode"];

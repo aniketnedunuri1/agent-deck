@@ -10,6 +10,7 @@ const moving=m=>villageStations(m).filter(s=>s.state==="working").map(s=>s.role)
 test("only active stages move, even with interrupted working jobs",()=>{
   assert.deepEqual(moving(undefined),[]);
   assert.deepEqual(moving(mission("planning")),["Planner"]);
+  assert.deepEqual(moving({...mission("running","done"),replanning:true}),["Planner"]);
   for(const status of ["planned","paused","stopped","failed","ready","approved"]) {
     assert.deepEqual(moving(mission(status,"working")),[]);
   }

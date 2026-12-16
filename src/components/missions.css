@@ -11,30 +11,83 @@
 .mission-panel > * {flex:none}
 .mission-panel > :first-child {position:relative;z-index:3;background:var(--popover)}
 .mission-panel [data-slot=dialog-close] {z-index:4}
-.village-window {overflow-x:auto;background:#87ce67;border-block:2px solid #161934}
-.village {position:relative;aspect-ratio:400/150;min-width:0;background:center/cover url(/mission-village.png);image-rendering:pixelated;overflow:hidden}
-.village .traveler {width:8%;position:absolute;top:64%;transform:translate(-50%,-50%);display:grid;justify-items:center;cursor:pointer}
-.village .traveler:disabled {cursor:default}
-.village .traveler .buddy {display:block;grid-row:auto;width:100%;height:auto;aspect-ratio:1;filter:drop-shadow(0 2px 0 #28183435)}
+/* Keep the 400 × 150 road and window coordinates aligned with mission-art.mjs. */
+.village-window {container-type:inline-size;overflow-x:auto;background:#252543;border-block:2px solid #161934}
+.village {
+  position:relative;isolation:isolate;container-type:inline-size;
+  aspect-ratio:400/150;min-width:320px;
+  background:center/cover url(/mission-village.png);image-rendering:pixelated;
+}
+.village :is(.village-building,.traveler,.station) {
+  position:absolute;left:var(--home-x);transform:translateX(-50%);
+}
+.village :is(.village-building,.traveler) {
+  padding:0;border:0;background:transparent;border-radius:5px;
+}
+.village :is(.village-building,.traveler):enabled {cursor:pointer}
+.village :is(.village-building,.traveler):focus-visible,
+.village .village-building:enabled:hover {
+  outline:2px solid white;box-shadow:0 0 0 4px #28213f;
+}
+.village .village-building {width:14%;top:9%;height:39%}
+/* Two six-pixel panes, with the dark mullions left visible. */
+.village .village-building[data-active=true]::before,
+.village .village-building[data-active=true]::after {
+  content:"";position:absolute;bottom:2.5cqw;width:1.5cqw;height:1.75cqw;
+  background:linear-gradient(to right,transparent 33%,#693c35 33% 50%,transparent 50%),
+    linear-gradient(#fffec2 43%,#ffc541 43%);
+  box-shadow:0 0 1cqw .35cqw #ffb321;
+}
+.village .village-building::before {left:1.5cqw}
+.village .village-building::after {left:7.25cqw}
+
+.village .traveler {top:62%;width:clamp(34px,9%,74px);transform:translate(-50%,-50%)}
+.village .traveler .buddy {
+  display:block;width:100%;height:auto;aspect-ratio:1;
+  filter:saturate(.65) drop-shadow(0 2px 0 #28183435);
+}
+.village .traveler .buddy > span {animation:none}
+.village .traveler[data-moving=true] {z-index:1}
+.village .traveler[data-moving=true] .buddy {filter:drop-shadow(0 0 2px #ffef8b)}
 .village .traveler:enabled:hover .buddy {filter:drop-shadow(0 0 4px white)}
-.village .station {position:absolute;top:99%;display:flex;align-items:center;justify-content:center;gap:3px;background:#252543f5;border:1px solid #11142c;border-radius:5px;padding:1px 7px;color:white;white-space:nowrap;font:clamp(15px,2vw,19px)/1.1 "Jersey 10",monospace;box-shadow:0 2px #13163155}
-.village .station svg {color:#89f9a7}
-.village [data-moving=true] {z-index:2}
-.village [data-moving=true] .station {background:#ffcf59;color:#232440}
+/* A sealed work packet travels with the sprite and stays at the destination. */
+.village .traveler[data-moving=true] .buddy::after {
+  content:"";position:absolute;right:0;bottom:12%;width:31%;height:24%;
+  border:clamp(1px,.25cqw,2px) solid #393350;
+  background:linear-gradient(90deg,transparent 37%,#d94845 37% 63%,transparent 63%),
+    linear-gradient(#fff5c0 50%,#e6a350 50%);
+  box-shadow:0 2px #39335055;
+}
+
+.village .station {
+  top:76%;display:grid;justify-items:center;gap:1px;white-space:nowrap;
+  padding:2px clamp(2px,1cqw,9px);border:1px solid #11142c;border-radius:5px;
+  background:#252543;color:white;box-shadow:0 2px #13163166;
+  font:clamp(15px,3.3cqw,21px)/1 "Jersey 10",sans-serif;
+}
+.village .station small {font-size:clamp(14px,2.6cqw,17px);color:#d3dbff}
+.village .traveler[data-moving=true] + .station {background:#ffcf59;color:#232440}
+.village .traveler[data-moving=true] + .station small {color:inherit}
+/* Reserve room below the road for both lines at narrow widths. */
+@container (max-width:460px) {
+  .village {margin-bottom:max(0px, 39px - 8.25cqw)}
+  .village .station {padding-inline:2px;top:78%}
+}
+
 @media(prefers-reduced-motion:no-preference) {
-  .traveler[data-moving=true] {animation:arrive 1.6s steps(30) both,explore 6s 1.6s steps(45) infinite}
-  .traveler[data-moving=true] .buddy {animation:footsteps .32s steps(3) infinite}
-  .traveler[data-moving=false] .buddy {animation:rest 3.6s steps(2) infinite}
-  .traveler:nth-child(even) .buddy {animation-delay:-1.3s}
-  @keyframes arrive {from {translate:var(--journey) 0} to {translate:0 0}}
-  @keyframes explore {0%,100%{translate:0 0}20%,34%{translate:0 -60%}52%{translate:0 0}72%,80%{translate:43% 0}}
-  @keyframes footsteps {50%{translate:0 -4px;rotate:4deg}}
-  @keyframes rest {50%{translate:0 -2px}}
+  .village .traveler[data-moving=true] {animation:village-walk 2.4s steps(60) backwards}
+  .village .traveler[data-moving=true] .buddy {animation:village-stride .3s steps(3) 8}
+  @keyframes village-walk {
+    from {left:var(--from-x)}
+    to {left:var(--home-x)}
+  }
+  @keyframes village-stride {
+    25% {translate:0 -7%;rotate:-5deg}
+    50% {translate:0 0}
+    75% {translate:0 -7%;rotate:5deg}
+  }
 }
 @media(max-width:540px) {
   .mission-panel [data-slot=dialog-title] {font-size:22px}
   .mission-panel .mission-gold {font-size:12px;padding-inline:8px}
-  .village .station {font-size:12px;padding:1px 2px;gap:0}
-  .village .station svg {width:9px}
-  .village .traveler .buddy {width:125%}
 }

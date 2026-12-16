@@ -98,17 +98,19 @@ export function villageStations(m?:Mission) {
     return {
       role:!id&&jobs[i]?"Workshop "+(i+1):"Builder "+(id||i+1), state:states[id-1]??"idle",
       work:job?.title??"No task assigned", from:locations.get(source)??0,
+      sourceRole:source?"Builder "+source:undefined,
     };
   });
   // The last worker can be off screen when several jobs shared a workshop.
   const completed=ids.find(id=>jobs[id-1].state==="done");
   const lastWorkshop=completed?locations.get(completed)??1:slots[1]?2:1;
+  const lastBuilder=completed?"Builder "+completed:undefined;
   return [
-    {role:"Planner",state:planner,work:m?.goal,from:0},
+    {role:"Planner",state:planner,work:m?.goal,from:0,sourceRole:undefined},
     ...builders,
     {role:"QA",state:qa,work:checkSummary||(qa==="skipped"?"No verification ran":"Verify combined work"),
-      from:lastWorkshop},
+      from:lastWorkshop,sourceRole:lastBuilder},
     {role:"Reviewer",state:reviewer,work:m?.verdict||(qa==="skipped"?"Review combined work":"Review combined work and QA results"),
-      from:qa==="skipped"?lastWorkshop:3},
+      from:qa==="skipped"?lastWorkshop:3,sourceRole:qa==="skipped"?lastBuilder:"QA"},
   ];
 }

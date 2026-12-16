@@ -24,9 +24,9 @@
 .village :is(.village-building,.traveler) {
   padding:0;border:0;background:transparent;border-radius:5px;
 }
-.village :is(.village-building,.traveler):enabled {cursor:pointer}
-.village :is(.village-building,.traveler):focus-visible,
-.village .village-building:enabled:hover {
+.village :is(.village-building,.traveler,.station):enabled {cursor:pointer}
+.village :is(.village-building,.traveler,.station):focus-visible,
+.village :is(.village-building,.station):enabled:hover {
   outline:2px solid white;box-shadow:0 0 0 4px #28213f;
 }
 .village .village-building {width:14%;top:9%;height:39%}

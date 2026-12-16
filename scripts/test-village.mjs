@@ -135,7 +135,7 @@ test("review without verification bypasses QA and never reports checks passed",(
 });
 
 // Load the client component in Node without starting Next or a mission worker.
-async function loadVillage() {
+async function loadVillage(trace=false) {
   const {registerHooks}=await import("node:module");
   const {readFileSync}=await import("node:fs");
   const {default:ts}=await import("typescript");
@@ -159,7 +159,7 @@ async function loadVillage() {
       return {shortCircuit:true,format:"module",source:outputText};
     },
   });
-  try { return await import("../src/components/mission-village.tsx"); }
+  try { return trace?await import("../src/components/mission-trace.tsx"):await import("../src/components/mission-village.tsx"); }
   finally { hooks.deregister(); }
 }
 
@@ -343,6 +343,7 @@ test("questions stop travel without changing task status or triggering a second 
   const q={author:"Builder 1",kind:"question",id:"q"};
   const posts=[q,{...q,id:"other"},{kind:"note",replyTo:"q"}];
   let routes=villageRoutes(m,[],0);
+  const before=villageFrame(routes[1],100);
   routes=villageRoutes(m,posts,100,routes);
   assert.equal(routes[1].state,"working");
   assert.equal(villageFrame(routes[1],100).pose,"wait");
@@ -352,7 +353,8 @@ test("questions stop travel without changing task status or triggering a second 
   assert.deepEqual(routes[1].questions,[q]);
   posts.push({kind:"reply",replyTo:"q"});
   routes=villageRoutes(m,posts,300,routes);
-  assert.equal(villageFrame(routes[1],300).pose,"work");
+  assert.deepEqual(villageFrame(routes[1],300),before);
+  assert.equal(villageFrame(routes[1],routes[1].endsAt).pose,"work");
 });
 
 test("serial tasks in one workshop exchange a parcel locally, old questions stay at HQ",()=>{
@@ -679,4 +681,127 @@ test("hidden snapshots, questions, stops and legacy jobs don't replay activity",
   }
   delete m.jobs[0].activity;
   assertTrip(villageRoutes(m,[],50)[1],0,1,"walk");
+});
+
+test("collisions keep the displaced worker in its visual slot after its partner leaves",()=>{
+  const m=mission("running","waiting","working","waiting","working");
+  m.jobs.forEach(j=>{j.workshop=2;j.activity={kind:"reading",marker:1};});
+  let routes=villageRoutes(m,[],0);
+  assert.equal(routes[1].role,"Builder 4");
+  const trip=routes[1].legs;
+  for(const [i,state] of [[1,"done"],[2,"working"],[2,"done"],[0,"working"]]){
+    m.jobs[i].state=state;
+    routes=villageRoutes(structuredClone(m),[],300,routes);
+    assert.equal(routes[1].role,"Builder 4");
+    assert.equal(routes[1].legs,trip);
+    assert.equal(new Set(routes.map(r=>r.role)).size,5);
+    assert.notDeepEqual(routes[1].destination,routes[2].destination);
+  }
+  assert.equal(routes[2].role,"Builder 1");
+});
+
+test("a question holds an exact road position through polls and redirects on reply",()=>{
+  const m=mission("running","working");
+  const q={author:"Builder 1",kind:"question",id:"q"};
+  m.jobs[0].activity={kind:"reading",marker:1};
+  let routes=villageRoutes(m,[],0);
+  const at=routes[1].handoffEnd+220;
+  const frame=villageFrame(routes[1],at);
+  assert.equal(frame.pose,"walk");
+  routes=villageRoutes(m,[q],at,routes);
+  m.jobs[0].activity.kind="terminal";
+  routes=villageRoutes(m,[q],at+5000,routes);
+  assert.deepEqual(villageFrame(routes[1],at+6000),{...frame,pose:"wait"});
+  const answered=[q,{kind:"reply",replyTo:"q"}];
+  routes=villageRoutes(m,answered,at+6500,routes,true,true);
+  routes=villageRoutes(m,answered,at+7000,routes);
+  assert.equal(routes[1].startedAt,at+7000);
+  assert.deepEqual(villageFrame(routes[1],at+7000),frame);
+  assert.equal(routes[1].activity,"terminal");
+  assert.equal(villageFrame(routes[1],routes[1].endsAt).pose,"work");
+});
+
+test("tool groups are private, bounded, isolated and retained after close",t=>{
+  t.mock.timers.enable({apis:["setTimeout","Date"],now:123});
+  const builder=[],planner=[],job={state:"working"};
+  let writes=0;
+  const a=jobActivity(job,()=>writes++,builder);
+  const b=jobActivity(undefined,()=>writes++,planner);
+  const codex=agentStream("codex",{onActivity:a.update});
+  const claude=agentStream("claude",{onActivity:b.update});
+  for(const id of ["1","2","1"]) {
+    const item={id,type:"command_execution",command:"rg private /secret",aggregated_output:"private"};
+    codex(JSON.stringify({type:"item.started",item})+"\n"+JSON.stringify({type:"item.completed",item})+"\n");
+    claude(JSON.stringify({type:"assistant",message:{content:[{type:"tool_use",id,name:"Read",input:{path:"secret"}}]}})+"\n");
+  }
+  assert.deepEqual(builder,[{time:123,operation:"search",count:2}]);
+  assert.deepEqual(planner,[{time:123,operation:"read",count:2}]);
+  for(let i=0;i<60;i++)a.update(i%2?"testing":"editing","private");
+  assert.equal(builder.length,24);
+  assert.equal(writes,2);
+  a.close();b.close();
+  a.update("reading");
+  t.mock.timers.tick(10000);
+  assert.equal(writes,2);
+  assert.equal(job.activity,undefined);
+  assert.deepEqual(builder.at(-1),{time:123,operation:"test",count:1});
+  assert.doesNotMatch(JSON.stringify([builder,planner]),/private|secret|command|path/);
+});
+
+test("MissionTrace renders offscreen jobs and exact-role events without leaking prompts",async()=>{
+  const {MissionTrace}=await loadVillage(true);
+  const {createElement}=await import("react");
+  const {renderToStaticMarkup}=await import("react-dom/server");
+  const m=mission("running","working","working","done");
+  m.edits={0:["other.ts"],2:["own.ts"]};
+  m.traces={"Builder 1":[{operation:"search",count:8,time:50}],"Builder 3":[{operation:"test",count:4,time:100}]};
+  m.events=[{role:"Planner",text:"private",time:1,phase:"start"},{role:"QA",text:"Lint\npassed\nprivate",time:2},
+    {role:"Reviewer",text:"private",time:3,phase:"result"}];
+  const render=role=>renderToStaticMarkup(createElement(MissionTrace,{mission:m,role}));
+  const html=render("Builder 3");
+  for(const part of ["Task 3","done","own.ts","Run tests","4 calls","<time"])assert.ok(html.includes(part));
+  assert.doesNotMatch(html,/other.ts|Search|private|Task 1/);
+  assert.match(render("Planner"),/Start planning/);
+  assert.match(render("Reviewer"),/Review returned/);
+  assert.match(render("QA"),/Lint · passed/);
+  assert.doesNotMatch(render("QA"),/private|Run tests/);
+  assert.match(render("Builder 2"),/No tool history/);
+});
+
+test("Terminal and both Archive visitors have separate label bands at narrow widths",async()=>{
+  const {Village}=await loadVillage();
+  const {createElement}=await import("react");
+  const {renderToStaticMarkup}=await import("react-dom/server");
+  const m=mission("running","working","working");
+  for(const j of m.jobs)j.activity={kind:"reading",marker:1};
+  const html=renderToStaticMarkup(createElement(Village,{mission:m,posts:[],classic:false}));
+  assert.match(html,/Village locations/);
+  const terminal=Number(html.match(/top:([\d.]+)%">Terminal<\/span>/)?.[1]);
+  const visitors=[...html.matchAll(/class="living-person" style="[^"]*top:([\d.]+)%[^"]*"[^>]*aria-label="Builder [12]"/g)];
+  assert.equal(visitors.length,2);
+  for(const width of [680,740,825]){
+    const font=Math.max(11,width*.0145);
+    const labelHeight=font*1.25+6;
+    for(const [,top] of visitors) {
+      const gap=(terminal-Number(top))/100*width*9/16;
+      assert.ok(gap>labelHeight+font*2.5+8);
+      assert.ok(gap+labelHeight<312/1344*width-width*.084);
+    }
+  }
+});
+
+test("retries remove unfinished traces and keep completed workers and original logs",async()=>{
+  const {prepareMissionTrace}=await import("../src/lib/missions.ts");
+  const {MissionTrace}=await loadVillage(true);
+  const {createElement}=await import("react");
+  const {renderToStaticMarkup}=await import("react-dom/server");
+  const m=mission("running","done","failed","built");
+  const group=[{time:1,count:2,operation:"edit"}];
+  m.traces={"Builder 1":group,"Builder 2":group,"Builder 3":group,Planner:group,Reviewer:group};
+  m.events=[{role:"Builder 2",phase:"result",text:"old",time:2}];
+  prepareMissionTrace(m);
+  assert.deepEqual(m.traces,{"Builder 1":group,"Builder 3":group,Planner:group});
+  assert.equal(m.events.length,1);
+  const html=renderToStaticMarkup(createElement(MissionTrace,{mission:m,role:"Builder 2"}));
+  assert.doesNotMatch(html,/report returned|Apply edit/);
 });

@@ -15,6 +15,8 @@ export type VillageRoute = Station & {
   questions: Post[];
   attempt: string;
   consumed: ReadonlySet<string>;
+  slots: ReadonlyMap<string,number>;
+  heldAt?: number;
   startedAt: number;
   endsAt: number;
   legs: Leg[];
@@ -52,15 +54,24 @@ function redirect(prior:VillageRoute, destination:VillagePoint, now:number) {
 // frames using the same monotonic clock. Instant updates consume the handoff.
 export function villageRoutes(
   mission: Mission | undefined, posts: Post[], now: number,
-  previous: VillageRoute[] = [], instant = false,
+  previous: VillageRoute[] = [], instant = false, suspended = false,
 ): VillageRoute[] {
-  const stations = villageStations(mission);
+  const attemptFor = (role: string) => JSON.stringify([mission?.id, mission?.runId ?? mission?.stageStarted, role]);
+  const sameRun = previous[0]?.attempt === attemptFor("Planner");
+  const slots = new Map(sameRun ? previous[0].slots : []);
+  for(const role of slots.keys()) {
+    if(mission?.jobs[Number(role.slice(8))-1]?.state!=="working")slots.delete(role);
+  }
+  // Prefer the currently visible worker if an offscreen job shares its slot.
+  const pinned = new Map<string,number>();
+  for(const r of previous)if(sameRun && slots.has(r.role))pinned.set(r.role,r.station);
+  for(const [role,slot] of slots)if(!pinned.has(role))pinned.set(role,slot);
+  const stations = villageStations(mission,pinned);
   const open = mission ? unanswered(posts) : [];
   const visible = new Set(stations.map(s => s.role));
-  const attemptFor = (role: string) => JSON.stringify([mission?.id, mission?.runId ?? mission?.stageStarted, role]);
   // HQ is always present. Copy its snapshot's run history so displaced
   // builders survive polls without mutating earlier React state.
-  const consumed = new Set(previous[0]?.attempt === attemptFor("Planner") ? previous[0].consumed : []);
+  const consumed = new Set(sameRun ? previous[0].consumed : []);
   return stations.map((s, station) => {
     const questions = open.filter(q => q.author === s.role ||
       (station === 0 && /^Builder \d+$/.test(q.author) && !visible.has(q.author)));
@@ -68,17 +79,34 @@ export function villageRoutes(
     // fail without a reply. Old/off-screen questions mustn't freeze HQ.
     const asking = questions.some(q => q.author === s.role);
     const attempt = attemptFor(s.role);
-    const prior = previous.find(r => r.attempt === attempt && r.state === "working");
+    let prior = previous.find(r => r.attempt === attempt && r.state === "working");
     const builder = station === 1 || station === 2;
     const kind = s.state === "working" && "activity" in s ? s.activity : undefined;
     const activity = kind && (kind === "editing" || Object.hasOwn(ACTIVITY_STOPS,kind)) ? kind : undefined;
     const home = STATION_ANCHORS[station];
     const target = activity && activity !== "editing" ? ACTIVITY_STOPS[activity][station-1] : home;
     // A waiting builder stays put even if tools continue behind a question.
-    const destination = asking && prior?.station===station && !instant ? prior.destination : target;
-    const base = {...s, station, questions, attempt, consumed, activity, destination};
+    // A reply often arrives on the Board tab. Preserve the frozen frame
+    // until the village becomes visible again, even after the reply.
+    const hold = s.state==="working" && prior?.station===station &&
+      ((asking && (!instant || (prior.heldAt??now)<prior.endsAt)) ||
+       (suspended && prior.heldAt!==undefined));
+    const destination = hold && prior ? prior.destination : target;
+    const base = {...s, station, questions, attempt, consumed, slots, activity, destination, heldAt:undefined};
     const returning = !prior && consumed.has(attempt);
-    if (s.state === "working" && builder) consumed.add(attempt);
+    if (s.state === "working" && builder) {
+      consumed.add(attempt);
+      slots.set(s.role,station);
+    }
+    if (s.state==="working" && prior && prior.station===station) {
+      if (hold) return {...prior,...base,heldAt:prior.heldAt ?? now};
+      if (prior.heldAt!==undefined) {
+        const delay=now-prior.heldAt;
+        prior={...prior,startedAt:now,endsAt:prior.endsAt+delay,
+          handoffEnd:prior.handoffEnd+delay,
+          legs:prior.legs.map(l=>({...l,begins:l.begins+delay,ends:l.ends+delay}))};
+      }
+    }
     if (instant || returning || asking || s.state !== "working" || station === 0 ||
         (prior && (prior.station !== station || prior.from !== s.from || prior.sourceRole !== s.sourceRole))) {
       return {...base, legs: [], startedAt: now, endsAt: now, handoffEnd:now};
@@ -97,6 +125,9 @@ export function villageRoutes(
 
 export function villageFrame(route: VillageRoute, now: number): Frame {
   const {station, state, questions, role, from} = route;
+  if(route.heldAt!==undefined) {
+    return {...villageFrame({...route,heldAt:undefined},route.heldAt),pose:"wait"};
+  }
   const home = route.destination;
   const direction = station >= 3 ? "sw" : "se";
   if (now < route.endsAt && state === "working" && now >= route.startedAt) {

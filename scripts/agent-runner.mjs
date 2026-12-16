@@ -7,13 +7,15 @@ function commandKind(command) {
   if (parts.some(s => /^(?:(?:npm|pnpm|yarn|bun|cargo|go|swift|deno)\s+(?:run\s+)?(?:test|check|lint|typecheck)\b|node\s+(?:--test|scripts\/test)|(?:npx\s+|python3? -m )?(?:pytest|unittest|jest|vitest|playwright test|tsc|eslint)\b)/.test(s))) return "testing";
   if (parts.some(s => /^(?:apply_patch|patch|tee|touch|mkdir|mv|cp|rm|sed -i|git apply)\b|\s>+\s*[^&]/.test(s))) return "editing";
   const primary = parts.find(s => !/^(?:cd|pwd|set)(?:\s|$)/.test(s)) ?? parts[0];
-  return /^(?:cat|less|head|tail|rg|grep|ag|find|fd|ls|pwd|wc|stat|sed|awk|tree|git\s+(?:status|diff|show|log|grep|ls-files))\b/.test(primary) ? "reading" : "terminal";
+  if (/^(?:rg|grep|ag|find|fd|git grep)\b/.test(primary)) return "search";
+  return /^(?:cat|less|head|tail|ls|pwd|wc|stat|sed|awk|tree|git\s+(?:status|diff|show|log|ls-files))\b/.test(primary) ? "reading" : "terminal";
 }
 
 function toolKind(name, input) {
   const tool = typeof name === "string" ? name.toLowerCase().split(/__|\./).at(-1) : "";
   if (/^(bash|exec_command|shell|shell_command)$/.test(tool)) return commandKind(input?.command ?? input?.cmd);
-  if (/^(read|search|glob|grep|list|web|fetch|open)/.test(tool)) return "reading";
+  if (/^(search|glob|grep|web_search)/.test(tool)) return "search";
+  if (/^(read|list|web|fetch|open)/.test(tool)) return "reading";
   if (/^(edit|multiedit|write_file|write$|apply_patch|notebookedit|create_file)/.test(tool)) return "editing";
   return /^(run_?)?tests?\b/.test(tool) ? "testing" : "terminal";
 }
@@ -29,7 +31,7 @@ export function agentStream(agent, {onActivity, onLimit, onResult, onUsage}) {
       seen.add(id);
       if (seen.size > 1024) seen.delete(seen.values().next().value);
     }
-    onActivity(kind);
+    onActivity(kind === "search" ? "reading" : kind, kind === "search" ? "search" : operations[kind]);
   }
   return (chunk) => {
     const lines = (pending + chunk).split("\n");
@@ -51,7 +53,7 @@ export function agentStream(agent, {onActivity, onLimit, onResult, onUsage}) {
         switch (item?.type) {
           case "command_execution": emit(item.id, commandKind(item.command)); break;
           case "file_change": emit(item.id, "editing"); break;
-          case "web_search": emit(item.id, "reading"); break;
+          case "web_search": emit(item.id, "search"); break;
           case "mcp_tool_call": emit(item.id, toolKind(item.tool, item.arguments)); break;
         }
       }
@@ -59,26 +61,45 @@ export function agentStream(agent, {onActivity, onLimit, onResult, onUsage}) {
   };
 }
 
-// Publish the first change immediately and only the latest in each cooldown.
-export function jobActivity(job, save) {
-  let timer, latest, closed = false;
+const operations = {reading:"read", editing:"edit", testing:"test", terminal:"shell"};
+
+// One cooldown for movement and trace writes. The normal worker checkpoint
+// persists the final in-memory burst even when the process exits early.
+export function jobActivity(job, save, history) {
+  let timer, latest, dirty = false, closed = false;
   function flush() {
     timer = undefined;
-    if (closed || job.state !== "working" || latest === job.activity?.kind) return;
-    job.activity = {kind:latest, marker:Date.now()};
+    if (closed || (job && job.state !== "working")) return;
+    const moved = job && latest !== job.activity?.kind;
+    if (!dirty && !moved) return;
+    if (moved) job.activity = {kind:latest, marker:Date.now()};
+    dirty = false;
     save();
     timer = setTimeout(flush, 2500);
   }
   return {
-    update(kind) {
-      if (!["reading","testing","editing","terminal"].includes(kind)) return;
+    update(kind, detail) {
+      if (closed || (job && job.state !== "working") || typeof kind !== "string" || !Object.hasOwn(operations,kind)) return;
+      if (history) {
+        const operation = kind === "reading" && detail === "search" ? "search" : operations[kind];
+        const time = Date.now();
+        const last = history.at(-1);
+        if (last?.operation === operation && time-last.time < 10000) {
+          last.count++;
+          last.time = time;
+        } else {
+          history.push({operation,time,count:1});
+          if (history.length > 24) history.shift();
+        }
+        dirty = true;
+      }
       latest = kind;
       if (!timer) flush();
     },
     close() {
       closed = true;
       clearTimeout(timer);
-      delete job.activity;
+      if (job) delete job.activity;
     },
   };
 }

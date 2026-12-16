@@ -61,23 +61,23 @@ const Person=memo(VillageCharacter);
 // Leave room below the archive for both reading badges, including at minimum zoom.
 const landmarks=[
   {name:"Archive",point:LANDMARKS.reading,offset:200},
-  {name:"Terminal",point:LANDMARKS.terminal,offset:86},
+  {name:"Terminal",point:LANDMARKS.terminal,offset:120},
   {name:"Test grounds",point:LANDMARKS.testing,offset:184},
 ];
 
 // Only the traveling sprite samples the monotonic clock between snapshots.
 function Traveler({route,paused,inspect}:{route:VillageRoute;paused:boolean;inspect:Props["inspect"]}) {
   const [time,setTime]=useState(route.startedAt);
-  const {station,role,startedAt,endsAt}=route;
+  const {station,role,startedAt,endsAt,heldAt}=route;
   useEffect(()=>{
-    if(paused||endsAt<=startedAt)return;
+    if(paused||heldAt!==undefined||endsAt<=startedAt)return;
     let id=requestAnimationFrame(step);
     function step(now:number) {
       setTime(now);
       if(now<endsAt)id=requestAnimationFrame(step);
     }
     return ()=>cancelAnimationFrame(id);
-  },[paused,startedAt,endsAt]);
+  },[paused,startedAt,endsAt,heldAt]);
   const frame=villageFrame(route,paused?endsAt:Math.max(time,startedAt));
   const away=route.destination!==STATION_ANCHORS[station];
   return <button type="button" className="living-person" style={{...position(frame),zIndex:frame.y}}
@@ -133,7 +133,7 @@ export function Village({classic,setClassic,active=true,...props}:ViewProps) {
   if(snapshot.mission!==mission||snapshot.posts!==posts||snapshot.instant!==instant||snapshot.visible!==visible) {
     const previous=snapshot.visible===undefined?[]:snapshot.routes;
     const frameTime=Number(document.timeline?.currentTime ?? 0);
-    setSnapshot({mission,posts,instant,visible,routes:villageRoutes(mission,posts,frameTime,previous,instant)});
+    setSnapshot({mission,posts,instant,visible,routes:villageRoutes(mission,posts,frameTime,previous,instant,!visible||!active||classic)});
   }
   const {routes}=snapshot;
 
@@ -161,6 +161,12 @@ export function Village({classic,setClassic,active=true,...props}:ViewProps) {
       </>}
     </div>
     {classic?<ClassicVillage {...props} ref={viewport}/>:<>
+      {mission&&<dl className="living-key" aria-label="Village locations">
+        <div><dt>Archive</dt><dd>Read or search</dd></div>
+        <div><dt>Workshop</dt><dd>Edit files</dd></div>
+        <div><dt>Test grounds</dt><dd>Run checks</dd></div>
+        <div><dt>Terminal</dt><dd>Other commands</dd></div>
+      </dl>}
       {routes.some(r=>r.activity)&&<div className="living-activities">
         {routes.map(r=>r.activity&&<button type="button" key={r.role} onClick={()=>inspect(r.role)}>
           {r.role} · {r.activity}

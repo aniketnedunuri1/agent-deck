@@ -22,7 +22,8 @@ import { ProjectMemory } from "./project-memory";
 import { Results } from "./verification-report";
 import { MissionDelivery } from "./mission-delivery";
 import { Village } from "./mission-village";
-import { taskStates, villageStations } from "./village-state";
+import { MissionTrace } from "./mission-trace";
+import { taskStates } from "./village-state";
 import "./missions.css";
 
 type Summary=Pick<Mission,"id"|"status"|"goal"|"branch">&{questions?:string[];verdict?:string;total?:number;completed?:number};
@@ -264,9 +265,9 @@ function Board({classic,setClassic,m,busy,send,role,inspect,installed,posts,upda
   const providers=[...new Set(previewJobs.map(j=>(j.assignment??crew.builder).agent))];
   const validRoles=!planned||[...assignments,reviewAssignment].every(a=>validAssignment(a)&&installed.includes(a.agent));
   const command=(action:string)=>send({id:m.id,action,guidance,...(planned?{assignments,reviewAssignment,dynamic}:{})});
-  const total=m.events.reduce((n,e)=>n+(e.tokens||0),0);
-  const costs=m.events.filter(e=>typeof e.cost==="number");
   const events=m.events.filter(e=>!role||role===e.role);
+  const total=events.reduce((n,e)=>n+(e.tokens||0),0);
+  const costs=events.filter(e=>typeof e.cost==="number");
   const canResume=!active&&m.status!=="approved";
   const {
     checks,failed,skipped,findings,changes,unverified,unresolved,issue,browserFlow,suggestion
@@ -282,7 +283,6 @@ function Board({classic,setClassic,m,busy,send,role,inspect,installed,posts,upda
   const {stage,start,working,previous}=missionProgress(m);
   const states=taskStates(m);
   const village=useMemo(()=>({...m,checks}),[m,checks]);
-  const inspected=villageStations(village).find(s=>s.role===role);
   function showQuestion(id:string) {
     go("Board");
     requestAnimationFrame(()=>{
@@ -477,12 +477,19 @@ function Board({classic,setClassic,m,busy,send,role,inspect,installed,posts,upda
       </section>
       {approved&&page==="GitHub"&&<MissionDelivery mission={m}/>}
       <section hidden={page!=="Activity"}>
-        <h3 id="mission-activity" tabIndex={-1}>{role||"All agents"} · Activity log</h3>
-        {inspected&&<p className="break-words"><strong className="capitalize">{inspected.state}</strong> · {inspected.work}</p>}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <button type="button" className="text-sm font-medium text-primary" onClick={()=>{
+            go("Overview");
+            requestAnimationFrame(()=>content.current?.querySelector<HTMLButtonElement>(".living-tools [aria-pressed=true]")?.focus());
+          }}>← Back to village</button>
+          {role&&<Button variant="ghost" size="sm" onClick={()=>inspect("")}>Show all</Button>}
+        </div>
+        <h3 id="mission-activity" tabIndex={-1}>{role||"All agents"} · Activity</h3>
+        {role&&page==="Activity"&&<MissionTrace mission={village} role={role}/>}
+        <h4>Activity log</h4>
         <p className="mission-note my-2">Planner · {assignmentLabel(crew.planner)} / Reviewer · {assignmentLabel(reviewAssignment)}</p>
         <p className="mission-note">{total?total.toLocaleString()+" reported tokens":"Token usage unavailable"} · {costs.length?"$"+costs.reduce((n,e)=>n+(e.cost||0),0).toFixed(3)+" across "+costs.length+" calls":"Cost unavailable"}</p>
-        {role&&<Button variant="ghost" size="sm" onClick={()=>inspect("")}>Show all</Button>}
-        {!events.length&&<p className="mission-note">No activity yet.</p>}
+        {!events.length&&<p className="mission-note">No log entries yet.</p>}
         {events.slice().reverse().map((event,i)=><details className="border-b py-1" key={events.length-i}>
           <summary className="truncate">{event.role} · {new Date(event.time).toLocaleTimeString()} · {event.text.slice(0,65)}</summary>
           <pre>{event.text}</pre>

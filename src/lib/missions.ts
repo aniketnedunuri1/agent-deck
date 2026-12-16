@@ -13,7 +13,9 @@ export type Job = {
   workshop?:number; assignment?:Assignment; title:string; depends:number[]; state:"waiting"|"working"|"done"|"failed"|"built";
   commit?:string; report?:string; error?:string; path?:string;
 };
+export type ToolGroup = {time:number; operation:"read"|"search"|"test"|"edit"|"shell"; count:number};
 export type Mission = {
+  traces?:Record<string,ToolGroup[]>; traceStart?:number;
   id:string; runId?:string; goal:string; cwd:string; base:string; branch:string; workspace:string;
   capacity?:{batch?:number;cpu?:number|null;pressure?:"normal"|"high"|"unknown";time:number;providers:Partial<Record<TeamAgent,{
     left:number;reset?:number;window:string;rates:{model:string;cost:number;samples:number}[]
@@ -25,6 +27,18 @@ export type Mission = {
   memory?:string; lesson?:string;
   recheck?:{id:string;time:number;job:number;checks:Check[]};
   head?:string; diff?:string; review?:string; verdict?:string; checks?:Check[]; resolvedMode:TeamTask["resolvedMode"];
-  install:boolean; events:{time:number;role:string;text:string;tokens?:number;cost?:number}[];
+  install:boolean; events:{phase?:"start"|"result";time:number;role:string;text:string;tokens?:number;cost?:number}[];
 };
 export const activeMission=(m:Pick<Mission,"status">)=>["planning","running","verifying","reviewing"].includes(m.status);
+
+// Keep finished roles across runs. Only the full activity log spans retries
+// for agents that are about to run again.
+export function prepareMissionTrace(m:Mission) {
+  m.traceStart=m.events.length;
+  if(!m.traces)return;
+  delete m.traces.Reviewer;
+  if(!m.jobs.length)delete m.traces.Planner;
+  for(const [i,job] of m.jobs.entries()) {
+    if(job.state!=="done"&&job.state!=="built")delete m.traces["Builder "+(i+1)];
+  }
+}

@@ -84,6 +84,36 @@ test("later waves receive work from both vacated workshops",()=>{
   assert.equal(villageStations(m).find(b=>b.role==="Builder 4").from,2);
 });
 
+test("parallel handoffs cross workshops and preserve the new homes for later waves",()=>{
+  const m=mission("running","done","done","working","working","waiting");
+  m.jobs[2].depends=[1];
+  m.jobs[3].depends=[2];
+  m.jobs[4].depends=[3];
+  const routes=()=>villageStations(m).slice(1,3).map(b=>[b.role,b.from]);
+  assert.deepEqual(routes(),[["Builder 4",2],["Builder 3",1]]);
+  m.jobs[2].state="done";
+  m.jobs[3].state="done";
+  m.jobs[4].state="working";
+  assert.deepEqual(routes()[0],["Builder 5",2]);
+});
+
+test("completion order cannot displace a solo builder or move its prerequisite",()=>{
+  const m=mission("running","working","working","waiting");
+  m.jobs[2].depends=[1];
+  const routes=()=>villageStations(m).slice(1,3).map(b=>[b.role,b.from]);
+  assert.deepEqual(routes(),[["Builder 1",0],["Builder 2",0]]);
+  m.jobs[0].state=m.jobs[1].state="done";
+  m.jobs[2].state="working";
+  for(const order of [[1,2],[2,1]]) {
+    m.events=order.map(id=>({role:"Builder "+id}));
+    assert.deepEqual(routes(),[["Builder 1",0],["Builder 3",1]]);
+  }
+  m.events.push({role:"Builder 3"});
+  m.jobs[2].state="done";
+  m.status="verifying";
+  assert.equal(villageStations(m)[3].from,2);
+});
+
 test("review without verification bypasses QA and never reports checks passed",()=>{
   const m=mission("reviewing","done");
   m.resolvedMode="code";

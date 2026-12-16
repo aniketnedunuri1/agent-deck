@@ -22,15 +22,6 @@ export function taskStates(m:Mission):State[] {
   return states;
 }
 
-function workshops(ids:number[]) {
-  const slots=[0,0];
-  for(const id of ids.sort((a,b)=>a-b)) {
-    const preferred=(id-1)%2;
-    slots[slots[preferred]?1-preferred:preferred]=id;
-  }
-  return slots;
-}
-
 // Replay the worker's two-at-a-time selection. Two eligible IDs can have
 // the same parity, so an off-map builder's ID alone cannot identify its home.
 function plannedLocations(jobs:Mission["jobs"]) {
@@ -39,7 +30,16 @@ function plannedLocations(jobs:Mission["jobs"]) {
   while(locations.size<jobs.length) {
     const wave=ids.filter(id=>!locations.has(id)&&jobs[id-1].depends.every(d=>locations.has(d))).slice(0,2);
     if(!wave.length) break;
-    workshops(wave).forEach((id,i)=>{if(id) locations.set(id,i+1);});
+    // Prefer the usual odd/even placement on ties. A job can receive
+    // work from any prerequisite in the opposite workshop.
+    const handoffs=(first:number)=>wave.filter((id,i)=>{
+      const opposite=i===0?3-first:first;
+      return jobs[id-1].depends.some(d=>locations.get(d)===opposite);
+    }).length;
+    const preferred=wave[0]%2?1:2;
+    const first=handoffs(3-preferred)>handoffs(preferred)?3-preferred:preferred;
+    locations.set(wave[0],first);
+    if(wave[1]) locations.set(wave[1],3-first);
   }
   return locations;
 }
@@ -69,12 +69,23 @@ export function villageStations(m?:Mission) {
     const left=jobs[a-1],right=jobs[b-1];
     return priority[left.state]-priority[right.state] || (left.state==="done"?recent(b)-recent(a)||b-a:a-b);
   });
-  const slots=workshops(ids.slice(0,2));
   const locations=plannedLocations(jobs);
-  slots.forEach((id,i)=>{if(id) locations.set(id,i+1);});
+  // Fill each workshop from its own history. A recent completion in an
+  // occupied workshop must not move either builder to the other one.
+  const slots=[0,0];
+  for(const id of ids) {
+    const home=(locations.get(id)??(id%2?1:2))-1;
+    if(!slots[home]) slots[home]=id;
+    else if(priority[jobs[id-1].state]<=1) {
+      // A retry can pair unfinished jobs from different planned waves.
+      slots[1-home]=id;
+      locations.set(id,2-home);
+    }
+    if(slots[0]&&slots[1]) break;
+  }
   const builders=slots.map((id,i)=>{
     const job=jobs[id-1];
-    const source=job?.depends.find(d=>slots.includes(d))??job?.depends[0];
+    const source=job?.depends.find(d=>locations.get(d)===2-i)??job?.depends[0];
     return {
       role:"Builder "+(id||i+1), state:states[id-1]??"idle",
       work:job?.title??"No task assigned", from:locations.get(source)??0,

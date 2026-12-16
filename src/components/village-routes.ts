@@ -7,7 +7,10 @@ type Station = ReturnType<typeof villageStations>[number];
 type Frame = VillagePoint & Required<Pick<VillageCharacterProps, "pose" | "direction">>;
 type Leg = { begins:number; ends:number; carry:boolean; start: VillagePoint; end: VillagePoint; length: number; direction: Frame["direction"] };
 
-type HeldTrip = {
+// A parcel belongs to the original delivery, even if the visual slot changes.
+type Delivery = Pick<Station, "from" | "sourceRole"> & { deliveryStation: number };
+
+type HeldTrip = Delivery & {
   role: string;
   heldAt: number;
   startedAt: number;
@@ -17,7 +20,7 @@ type HeldTrip = {
   legs: Leg[];
 };
 
-export type VillageRoute = Station & {
+export type VillageRoute = Station & Delivery & {
   displaced: ReadonlyMap<string,HeldTrip>;
   station: number;
   activity?: NonNullable<Job["activity"]>["kind"];
@@ -56,7 +59,7 @@ function redirect(prior:VillageRoute, destination:VillagePoint, now:number) {
   const current = prior.legs.find(leg=>leg.begins<=now && leg.ends>now);
   const turn = Math.max(now,prior.handoffEnd,current?.ends ?? now);
   const prefix = prior.legs.filter(leg=>leg.ends>now && leg.ends<=turn);
-  const start = prefix.at(-1)?.end ?? (now<prior.handoffEnd ? STATION_ANCHORS[prior.station] : prior.destination);
+  const start = prefix.at(-1)?.end ?? (now<prior.handoffEnd ? STATION_ANCHORS[prior.deliveryStation] : prior.destination);
   const next = journey(activityPath(start,destination),turn,0.31);
   return {startedAt:now, endsAt:next.at(-1)?.ends ?? turn, legs:[...prefix,...next]};
 }
@@ -90,9 +93,9 @@ export function villageRoutes(
   }
   for (const r of previous) {
     if (!sameRun || !working(r.role) || visible.has(r.role) || r.state !== "working") continue;
-    const {role, startedAt, endsAt, handoffEnd, destination, legs} = r;
+    const {role, from, sourceRole, deliveryStation, startedAt, endsAt, handoffEnd, destination, legs} = r;
     if (r.heldAt !== undefined || open.some(q => q.author === role)) {
-      displaced.set(r.attempt, {role, heldAt:r.heldAt ?? now, startedAt, endsAt, handoffEnd, destination, legs});
+      displaced.set(r.attempt, {role, from, sourceRole, deliveryStation, heldAt:r.heldAt ?? now, startedAt, endsAt, handoffEnd, destination, legs});
     }
   }
   // HQ is always present. Copy its snapshot's run history so displaced
@@ -111,15 +114,25 @@ export function villageRoutes(
     const activity = kind && (kind === "editing" || Object.hasOwn(ACTIVITY_STOPS,kind)) ? kind : undefined;
     const home = STATION_ANCHORS[station];
     const target = activity && activity !== "editing" ? ACTIVITY_STOPS[activity][station-1] : home;
-    const snapshot = {...s, station, questions, attempt, consumed, slots, displaced, activity};
+    const snapshot = {...s, station, deliveryStation:station, questions, attempt, consumed, slots, displaced, activity};
     const saved = previous[0]?.displaced.get(attempt);
-    if (!prior && saved && s.state === "working") prior = {...snapshot, ...saved};
+    if (!prior && saved && s.state === "working" && "activity" in s) {
+      prior = {...snapshot, ...saved, work:s.work};
+    }
     // A waiting builder stays put even if tools continue behind a question.
     // A reply often arrives on the Board tab. Preserve the frozen frame
     // until the village becomes visible again, even after the reply.
     const hold = s.state==="working" && prior?.station===station &&
       ((asking && (!instant || (prior.heldAt??now)<prior.endsAt)) ||
        (suspended && prior.heldAt!==undefined));
+    // Recomputing the prerequisite from the current slot can change its
+    // identity and reset the resumed journey on the next poll.
+    if (builder && prior && s.state === "working" && (hold || !instant) &&
+        (prior.heldAt !== undefined || prior.deliveryStation !== station)) {
+      snapshot.from = prior.from;
+      snapshot.sourceRole = prior.sourceRole;
+      snapshot.deliveryStation = prior.deliveryStation;
+    }
     const destination = hold && prior ? prior.destination : target;
     const base = {...snapshot, destination, heldAt:undefined};
     const returning = !prior && consumed.has(attempt);
@@ -137,7 +150,7 @@ export function villageRoutes(
       }
     }
     if (instant || returning || asking || s.state !== "working" || station === 0 ||
-        (prior && (prior.station !== station || prior.from !== s.from || prior.sourceRole !== s.sourceRole))) {
+        (prior && (prior.station !== station || prior.from !== snapshot.from || prior.sourceRole !== snapshot.sourceRole))) {
       return {...base, legs: [], startedAt: now, endsAt: now, handoffEnd:now};
     }
     if (prior) {
@@ -170,7 +183,7 @@ export function villageFrame(route: VillageRoute, now: number): Frame {
         direction:leg.direction, pose:leg.carry ? "carry" : "walk",
       };
     }
-    if (from === station) return {...STATION_ANCHORS[station], direction, pose:"carry"};
+    if (from === route.deliveryStation) return {...STATION_ANCHORS[route.deliveryStation], direction, pose:"carry"};
   }
   const asking = questions.some(q => q.author === role);
   const pose = state === "working" ? (asking ? "wait" : "work") :

@@ -14,6 +14,7 @@ import { agentInfo,type AgentId } from "@/lib/types";
 import { act, desktop, shortPath } from "@/lib/client";
 import { resolveMode } from "../../scripts/qa-plan.mjs";
 import { Companion } from "./party";
+import { ProjectMemory } from "./project-memory";
 import { Results } from "./verification-report";
 import "./missions.css";
 
@@ -119,6 +120,7 @@ function Launch({installed,folder,home,busy,send}:{installed:AgentId[];folder?:s
   const [mode,setMode]=useState("auto");
   const [goal,setGoal]=useState("");
   const [cwd,setFolder]=useState(shortPath(folder,home));
+  const [memoryBusy,setMemoryBusy]=useState(true);
   const [install,setInstall]=useState(false);
   const plan=resolveMode(mode,goal) as ReviewMode;
   async function browse() {
@@ -129,7 +131,7 @@ function Launch({installed,folder,home,busy,send}:{installed:AgentId[];folder?:s
       if(picked) setFolder(shortPath(picked,home));
     } catch(e) {toast.error((e as Error).message);}
   }
-  return <form className="space-y-4" onSubmit={e=>{e.preventDefault();send({action:"start",goal,cwd,builder,reviewer,mode,install:install&&plan!=="code"});}}>
+  return <form className="space-y-4" onSubmit={e=>{e.preventDefault();if(memoryBusy)return;send({action:"start",memoryVersion:new FormData(e.currentTarget).get("memoryVersion"),goal,cwd,builder,reviewer,mode,install:install&&plan!=="code"});}}>
     <div className="space-y-1.5">
       <label htmlFor="objective" className="font-medium">Mission objective</label>
       <Textarea id="objective" placeholder="What should your team build?" required maxLength={8000} value={goal} onChange={e=>setGoal(e.target.value)}/>
@@ -142,6 +144,7 @@ function Launch({installed,folder,home,busy,send}:{installed:AgentId[];folder?:s
       </div>
       <p className="mission-note">Starts from the latest local commit. Uncommitted edits stay in your checkout.</p>
     </div>
+    <ProjectMemory key={cwd} cwd={cwd} launch setBusy={setMemoryBusy}/>
     {available.length?<div className="grid gap-3 sm:grid-cols-3">
       <Choice label="Builders" value={builder} items={agents} change={setBuilder}/>
       <Choice label="Planner & reviewer" value={reviewer} items={agents} change={setReviewer}/>
@@ -153,13 +156,14 @@ function Launch({installed,folder,home,busy,send}:{installed:AgentId[];folder?:s
     </label>}
     <p className="mission-note flex gap-2"><ShieldCheck size={16} className="shrink-0"/>Choose a trusted repo. Agents use your CLI accounts and checks run locally. Approve the plan before builders start making local commits.</p>
     <div className="flex items-center justify-end gap-3 border-t pt-4">
-      <Button type="submit" disabled={busy||!goal.trim()||!cwd.trim()||!builder||!reviewer}>Create plan <ChevronRight/></Button>
+      <Button type="submit" disabled={busy||memoryBusy||!goal.trim()||!cwd.trim()||!builder||!reviewer}>Create plan <ChevronRight/></Button>
     </div>
   </form>;
 }
 
 function Board({m,busy,send,role,inspect}:{m:Mission;busy:boolean;send:(body:object)=>void;role:string;inspect:(v:string)=>void}) {
   const [guidance,setGuidance]=useState("");
+  const [memoryBusy,setMemoryBusy]=useState(false);
   const [patch,setPatch]=useState("");
   async function showPatch() {
     try {
@@ -201,9 +205,11 @@ function Board({m,busy,send,role,inspect}:{m:Mission;busy:boolean;send:(body:obj
       <h3>{reviewModes[m.resolvedMode||"code"]} · {m.verdict||"Verification"}</h3>
       <Results id={m.id} checks={m.checks} api="/api/missions"/>
     </section>}
+    {m.memory&&<details><summary>Project notes used for this mission</summary><pre>{m.memory}</pre></details>}
     {m.review&&<section><h3>Independent review</h3><pre>{m.review}</pre></section>}
     {(m.status==="ready"||m.status==="approved")&&<section>
-      <Button variant="outline" size="sm" onClick={()=>patch?setPatch(""):showPatch()}>{patch?"Hide diff":"View combined diff"}</Button>
+      <ProjectMemory key={m.id} cwd={m.cwd} lesson={m.lesson} setBusy={setMemoryBusy}/>
+      <Button className="mt-3" variant="outline" size="sm" onClick={()=>patch?setPatch(""):showPatch()}>{patch?"Hide diff":"View combined diff"}</Button>
       {patch&&<pre>{patch}</pre>}
     </section>}
     <details>
@@ -230,10 +236,10 @@ function Board({m,busy,send,role,inspect}:{m:Mission;busy:boolean;send:(body:obj
         <Button disabled={busy||m.stopping} variant="outline" onClick={()=>command("stop")}>Stop</Button>
         {["running","verifying"].includes(m.status)&&<Button disabled={busy||m.pausing||m.stopping} onClick={()=>command("pause")}>Pause after stage</Button>}
       </>}
-      {canResume&&<Button disabled={busy||(m.status==="ready"&&!guidance.trim())} onClick={()=>command("resume")}>
+      {canResume&&<Button disabled={busy||memoryBusy||(m.status==="ready"&&!guidance.trim())} onClick={()=>command("resume")}>
         {m.status==="planned"?"Approve plan & start":m.status==="ready"?"Request changes":m.status==="failed"?"Retry":"Resume"}
       </Button>}
-      {m.status==="ready"&&<Button disabled={busy} className="mission-gold" onClick={()=>{
+      {m.status==="ready"&&<Button disabled={busy||memoryBusy} className="mission-gold" onClick={()=>{
         if(m.verdict==="Checks passed"||window.confirm("Record approval with verdict “"+m.verdict+"”?")) command("approve");
       }}>Mark approved</Button>}
     </div>

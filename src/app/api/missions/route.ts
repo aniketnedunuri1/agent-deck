@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import os from "node:os";
+import { projectKey, readMemory } from "@/lib/server/project-memory";
 import { guard } from "@/lib/server/guard";
 import { activeMission, type Mission } from "@/lib/missions";
 import { teamAgents, reviewModes } from "@/lib/teams";
@@ -91,7 +92,13 @@ export async function POST(req:Request) {
       const cwd=await git("rev-parse","--show-toplevel").catch(()=>"");
       const base=await git("rev-parse","--verify","HEAD^{commit}").catch(()=>"");
       if(!cwd||!base) return fail("Choose a local Git repository with at least one commit.");
-      m={id,cwd,base,goal:b.goal.trim(),builder:b.builder,reviewer:b.reviewer,created:Date.now(),updated:Date.now(),
+      let memory;
+      if(b.memoryVersion) {
+        const saved=await readMemory(await projectKey(cwd));
+        if(saved.version!==b.memoryVersion) return fail("Project memory changed. Reload the notes before starting.",409);
+        memory=saved.notes;
+      }
+      m={id,cwd,base,memory,goal:b.goal.trim(),builder:b.builder,reviewer:b.reviewer,created:Date.now(),updated:Date.now(),
         resolvedMode:resolveMode(b.mode,b.goal),install:b.install===true && resolveMode(b.mode,b.goal)!=="code",branch:"mission/"+id.slice(0,12),
         workspace:path.join(await fs.realpath(dir),"combined"),jobs:[],events:[],status:"planning"};
     } else {
@@ -121,7 +128,7 @@ export async function POST(req:Request) {
       }
       for(const marker of ["stop","pause"]) await fs.rm(path.join(dir,marker),{force:true});
       delete m.checks;
-      delete m.pausing;delete m.stopping;delete m.error;delete m.review;delete m.verdict;
+      delete m.pausing;delete m.stopping;delete m.error;delete m.review;delete m.lesson;delete m.verdict;
       m.status=m.jobs.length?"running":"planning";
       m.updated=Date.now();
     }

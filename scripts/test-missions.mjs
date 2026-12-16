@@ -28,7 +28,7 @@ if(input.startsWith("Plan a coding")) {
   result=JSON.stringify([{title:"alpha",depends:[]},{title:"beta",depends:[]},{title:"combine",depends:[1,2]}]);
 } else if(input.startsWith("Independently")) {
   if(!fs.existsSync("combined.txt")) process.exit(8);
-  result="VERDICT: PASS";
+  result="VERDICT: PASS\\nPROJECT LESSON: Test the combined result.";
 } else {
   const name=input.split("Assignment\\n")[1].split("\\n")[0];
   if(name==="beta"&&input.includes("simulate failure")&&!input.includes("recover")) process.exit(4);
@@ -87,9 +87,27 @@ setTimeout(()=>{
     assert.fail(JSON.stringify([expected,m.status,m.error,m.jobs,m.checks]));
   }
   assert.equal((await fetch(url)).status,403);
-  const {id}=await post(start);
+  async function memory(cwd,fields={},status=200) {
+    const r=await fetch(url+"/memory",{method:"POST",headers,body:JSON.stringify({cwd,action:"read",...fields})});
+    assert.equal(r.status,status);
+    return r.json();
+  }
+  const empty=await memory(project);
+  assert.equal(empty.notes,"");
+  const save={action:"save",notes:"Remember the local convention",version:empty.version};
+  const saved=await memory(project,save);
+  await memory(project,save,409);
+  const other=path.join(root,"second");
+  git("clone","-q",project,other);
+  assert.equal((await memory(other)).notes,"");
+  await memory(other,{...save,version:saved.version},409);
+  const stale=await fetch(url,{method:"POST",headers,body:JSON.stringify({...start,memoryVersion:empty.version})});
+  assert.equal(stale.status,409);
+  const {id}=await post({...start,memoryVersion:saved.version});
   const planned=await until(id,"planned");
   assert.equal(planned.jobs.length,3);
+  assert.equal((await memory(planned.workspace)).notes,save.notes);
+  const newer=await memory(project,{...save,notes:"New convention",version:saved.version});
   await post({action:"resume",id});
   await until(id,"parallel");
   await post({action:"pause",id});
@@ -99,6 +117,12 @@ setTimeout(()=>{
   const ready=await until(id,"ready");
   assert.equal(ready.verdict,"Checks passed",JSON.stringify(ready.checks));
   assert.equal(ready.events.filter(e=>e.tokens).length,5);
+  assert.equal(ready.lesson,"Test the combined result.");
+  assert.equal(ready.review,"VERDICT: PASS");
+  for(const role of ["Planner","Builder 1","Builder 2","Builder 3","Reviewer"]) {
+    assert.ok(ready.events.some(e=>e.role===role&&e.text.includes(save.notes)),role);
+  }
+  assert.equal((await memory(project)).notes,newer.notes);
   assert.equal(git("show",ready.branch+":combined.txt"),"combined");
   assert.equal(git("show",ready.branch+":README"),"base");
   const diff=await (await fetch(url+"?id="+id+"&diff=1",{headers})).json();
@@ -108,7 +132,11 @@ setTimeout(()=>{
   assert.equal(git("show",ready.branch+":revision.txt"),"sample");
   assert.equal((await post({action:"approve",id})).status,"approved");
   const second=await post({...start,goal:"simulate failure"});
-  await until(second.id,"planned");
+  const optedOut=await until(second.id,"planned");
+  assert.equal(optedOut.memory,undefined);
+  assert.ok(!optedOut.events.some(e=>e.text.includes(newer.notes)));
+  await memory(project,{action:"save",notes:"",version:newer.version});
+  assert.equal((await memory(project)).notes,"");
   await post({id:second.id,action:"resume"});
   await until(second.id,"failed");
   await post({id:second.id,action:"resume",guidance:"recover"});

@@ -6,6 +6,7 @@ import { transcriptPaths } from "@/lib/transcript-paths";
 import remarkGfm from "remark-gfm";
 import { toast } from "sonner";
 import { ArrowUp, ChevronRight, Copy, Hash, History, Image as ImageIcon, ImagePlus, Link2, Loader2, OctagonX, SquareArrowOutUpRight, Wrench, X } from "lucide-react";
+import { RenameChat } from "./rename-session";
 import { SessionGraph } from "./session-graph";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
@@ -263,7 +264,10 @@ export function SessionDetail({
             <StatusPill status={displayState(s, now)} />
             <span className="text-xs text-muted-foreground">{DISPLAY[displayState(s, now)].hint}</span>
           </div>
-          <h2 className="text-2xl font-semibold tracking-tight">{s.title}</h2>
+          <div className="flex items-start gap-2">
+            <h2 className="min-w-0 text-2xl font-semibold tracking-tight wrap-anywhere">{s.title}</h2>
+            <RenameChat session={s} refresh={onChanged} />
+          </div>
           <dl className="mt-4 grid grid-cols-[120px_1fr] gap-y-0.5 text-sm">
             <Prop label="Agent">
               <span className="flex items-center gap-2">

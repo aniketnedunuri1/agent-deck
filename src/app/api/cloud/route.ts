@@ -1,4 +1,5 @@
 import { cloudPartner } from "@/lib/server/partners";
+import { sessionNames, renameSession, validName } from "@/lib/server/session-names";
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
@@ -63,12 +64,13 @@ export async function GET(req: Request) {
       if (/no server running|error connecting to .*No such file|no sessions/.test(e.stderr)) return "";
       throw e;
     });
+    const names = sessionNames();
     const sessions = raw
       .trim()
       .split("\n")
       .map((line) => {
         const [id, timestamp] = line.split(" ");
-        return { id, started: Number(timestamp) * 1000 };
+        return { id, name: names["cloud:" + id]?.name, started: Number(timestamp) * 1000 };
       })
       .filter((s) => session.test(s.id))
       .sort((a, b) => b.started - a.started);
@@ -86,7 +88,7 @@ export async function GET(req: Request) {
 
 export async function POST(req: Request) {
   if (!allowed(req)) return reply({ error: "Access denied" }, 403);
-  const { action, agent, id, text, key } = (await req.json().catch(() => null)) ?? {};
+  const { action, agent, id, text, key, name: title } = (await req.json().catch(() => null)) ?? {};
   try {
     if (action === "start" && (agent === "claude" || agent === "codex")) {
       const name = agent + "-" + randomUUID().replaceAll("-", "").slice(0, 12);
@@ -110,8 +112,14 @@ export async function POST(req: Request) {
     }
     if (typeof id !== "string" || !session.test(id)) return reply({ error: "Invalid session" }, 400);
     const target = "=" + id + ":";
-    if (action === "end") await tmux("kill-session", "-t", "=" + id);
-    else if (action === "key" && keys.includes(key)) await tmux("send-keys", "-t", target, key);
+    if (action === "rename") {
+      if (!validName(title)) return reply({ error: "Use a single line of up to 120 characters." }, 400);
+      await tmux("has-session", "-t", "=" + id);
+      renameSession("cloud:" + id, title);
+    } else if (action === "end") {
+      await tmux("kill-session", "-t", "=" + id);
+      try { renameSession("cloud:" + id, ""); } catch { /* Session already ended. */ }
+    } else if (action === "key" && keys.includes(key)) await tmux("send-keys", "-t", target, key);
     else if (
       action === "send" &&
       typeof text === "string" &&

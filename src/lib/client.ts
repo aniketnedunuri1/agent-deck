@@ -1,7 +1,7 @@
 "use client";
 import type { Session, SessionStatus } from "./types";
 
-export type ClientSession = Omit<Session, "transcript"> & { hasTranscript: boolean; partnerId?: string; context?: number };
+export type ClientSession = Omit<Session, "transcript"> & { hasTranscript: boolean; customName?: boolean; partnerId?: string; context?: number };
 
 export async function act(body: Record<string, unknown>) {
   const res = await fetch("/api/actions", {

@@ -103,6 +103,9 @@ function parseCodex(entries: any[]): ChatItem[] {
       const parts: string[] = [];
       let images = 0;
       for (const block of p.content ?? []) {
+        // Codex logs project instructions as user input alongside the environment.
+        if (p.role === "user" && typeof block.text === "string" &&
+            /^# AGENTS\.md instructions for [^\n]+\n\s*<INSTRUCTIONS>/.test(block.text.trimStart())) continue;
         if (p.role === "user" && block.type === "input_image") images++;
         else if (typeof block.text === "string" && !(p.role === "user" && /^<\/?image(?:\s[^>]*)?>$/.test(block.text.trim())))
           parts.push(block.text);

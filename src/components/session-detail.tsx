@@ -8,6 +8,7 @@ import { toast } from "sonner";
 import { ArrowUp, ChevronRight, Copy, Hash, History, Image as ImageIcon, ImagePlus, Link2, Loader2, OctagonX, SquareArrowOutUpRight, Wrench, X } from "lucide-react";
 import { RenameChat } from "./rename-session";
 import { SessionGraph } from "./session-graph";
+import { ShipProject } from "./ship-project";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -206,6 +207,7 @@ export function SessionDetail({
         </Button>
         <span className="truncate text-sm text-muted-foreground">{agent.label}</span>
         <div className="app-no-drag ml-auto flex items-center gap-1">
+          {s.cwd && <ShipProject sessionKey={s.key} />}
           <SessionGraph session={s} items={items} />
           {s.live && s.status === "waiting" && s.pid && (
             <Button variant="ghost" size="sm" onClick={() => setCloseTarget(s)}>Close session</Button>

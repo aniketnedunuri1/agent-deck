@@ -420,7 +420,9 @@ test("Living and Classic use the same mission, task roles and board questions",a
   assert.match(living,/aria-pressed="true">Living/);
   assert.match(living,/class="village-world" data-paused="true"/);
   assert.equal(living.match(/class="village-character"/g)?.length,5);
-  assert.equal(living.match(/data-pose="wait" data-paused="true"/g)?.length,3);
+  const waitingTags=[...living.matchAll(/<svg [^>]*data-pose="wait"[^>]*>/g)];
+  assert.equal(waitingTags.length,3);
+  for(const [tag] of waitingTags) assert.match(tag,/data-paused="true"/);
   assert.match(living,/aria-label="Inspect Builder 3 · working · Task 3"/);
   assert.match(living,/aria-label="Inspect Builder 4 · working · Task 4"/);
   assert.match(living,/aria-label="Zoom in"/);

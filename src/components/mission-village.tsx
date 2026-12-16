@@ -39,9 +39,9 @@ export function Village({mission,posts,inspect,showQuestion}:Props) {
             data-moving={active} {...attrs} {...inspectProps}>
             <Companion id={sprites[i]} active={active}/>
           </button>
-          <span className="station" data-active={active} {...attrs}>
+          <button type="button" className="station" data-active={active} {...attrs} {...inspectProps}>
             <span>{role}</span>{mission&&<small className="capitalize">{state}</small>}
-          </span>
+          </button>
           {question&&<button type="button" {...attrs}
             className="village-question absolute top-[4%] left-[var(--home-x)] z-3 grid size-7 -translate-x-1/2 cursor-pointer place-items-center rounded-full border-2 border-indigo-950 bg-amber-300 font-bold text-indigo-950 shadow-sm hover:bg-amber-100"
             aria-label={"Open unanswered question from "+question.author+" on the mission board"}

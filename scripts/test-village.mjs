@@ -67,3 +67,94 @@ test("out-of-order waves hand off from the actual last worker",()=>{
   const stations=villageStations(m);
   assert.equal(stations[stations[3].from].role,"Builder 1");
 });
+
+test("later waves receive work from both vacated workshops",()=>{
+  const m=mission("running","done","done","working","working");
+  m.jobs[2].depends=[2];
+  m.jobs[3].depends=[1];
+  const builders=villageStations(m).slice(1,3);
+  assert.deepEqual(builders.map(b=>[b.role,b.from]),[["Builder 3",2],["Builder 4",1]]);
+
+  // Builders 1 and 3 shared the first wave, putting 3 in workshop two.
+  m.jobs[1].depends=[1];
+  m.jobs[1].state="working";
+  m.jobs[2].depends=[];
+  m.jobs[2].state="done";
+  m.jobs[3].depends=[3];
+  assert.equal(villageStations(m).find(b=>b.role==="Builder 4").from,2);
+});
+
+test("review without verification bypasses QA and never reports checks passed",()=>{
+  const m=mission("reviewing","done");
+  m.resolvedMode="code";
+  for(const status of ["reviewing","ready","approved"]) {
+    m.status=status;
+    const stations=villageStations(m);
+    assert.equal(stations[3].state,"skipped");
+    assert.equal(stations[4].from,1);
+    m.checks=[];
+  }
+  m.resolvedMode="testing";
+  m.checks=[{name:"Tests",status:"skipped"}];
+  assert.equal(villageStations(m)[3].state,"skipped");
+  m.checks[0].status="passed";
+  assert.equal(villageStations(m)[3].state,"done");
+  assert.equal(villageStations(m)[4].from,3);
+});
+
+// Load the client component in Node without starting Next or a mission worker.
+async function loadVillage() {
+  const {registerHooks}=await import("node:module");
+  const {readFileSync}=await import("node:fs");
+  const {default:ts}=await import("typescript");
+  const hooks=registerHooks({
+    resolve(name,context,next) {
+      if(name==="./party") return next("./party.tsx",context);
+      if(name==="./village-state") return next("./village-state.ts",context);
+      if(name.startsWith("@/lib/")) {
+        return next("../lib/"+name.slice(6)+(name.endsWith(".json")?"":".ts"),context);
+      }
+      return next(name,context);
+    },
+    load(url,context,next) {
+      if(url.endsWith(".css")) return {shortCircuit:true,format:"module",source:""};
+      if(url.endsWith(".json")) return {shortCircuit:true,format:"module",source:"export default "+readFileSync(new URL(url),"utf8")};
+      if(!url.endsWith(".tsx")) return next(url,context);
+      const {outputText}=ts.transpileModule(readFileSync(new URL(url),"utf8"),{
+        compilerOptions:{jsx:ts.JsxEmit.ReactJSX,module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022},
+      });
+      return {shortCircuit:true,format:"module",source:outputText};
+    },
+  });
+  try { return (await import("../src/components/mission-village.tsx")).Village; }
+  finally { hooks.deregister(); }
+}
+
+test("station, traveler and workshop inspect the same task and questions open separately",async()=>{
+  const Village=await loadVillage();
+  const {renderToStaticMarkup}=await import("react-dom/server");
+  const inspected=[],opened=[];
+  const props={
+    mission:mission("running","done","done","working","working"),
+    posts:[{kind:"question",author:"Builder 3",id:"q3",text:"Which view?"}],
+    inspect:role=>inspected.push(role),showQuestion:id=>opened.push(id),
+  };
+  props.mission.jobs[2].depends=[2];
+  const tree=Village(props);
+  const html=renderToStaticMarkup(tree);
+  assert.match(html,/<button[^>]*class="station"[^>]*><span>Builder 3<\/span>/);
+  const [building,traveler,label,question]=tree.props.children.props.children[1].props.children;
+  assert.equal(traveler.props["aria-label"],"Builder 3");
+  assert.equal(traveler.props["data-moving"],true);
+  assert.equal(traveler.props.style["--from-x"],"48.75%");
+  for(const control of [building,traveler,label]) {
+    assert.equal(control.type,"button");
+    assert.equal(control.props.disabled,false);
+    control.props.onClick();
+  }
+  question.props.onClick();
+  assert.deepEqual(inspected,Array(3).fill("Builder 3"));
+  assert.deepEqual(opened,["q3"]);
+  const idle=renderToStaticMarkup(Village({...props,mission:undefined,posts:[]}));
+  assert.equal(idle.match(/<button[^>]*class="station"[^>]*disabled/g)?.length,5);
+});

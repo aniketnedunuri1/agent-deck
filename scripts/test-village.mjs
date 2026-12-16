@@ -846,6 +846,49 @@ test("displaced builders retain a frozen trip until visible and answered",()=>{
   }
 });
 
+test("a stationary parcel stays at its delivery workshop after an opposite-slot return",()=>{
+  const m=mission("running","working","waiting","done","working");
+  m.jobs.forEach((job,i)=>job.workshop=i===0?1:2);
+  m.jobs[3].depends=[3];
+  m.jobs[3].activity={kind:"reading",marker:1};
+  const q={author:"Builder 4",kind:"question",id:"q"};
+  const answered=[q,{kind:"reply",replyTo:q.id}];
+  let routes=villageRoutes(m,[],0);
+  const original=routes[2];
+  const parcel={...STATION_ANCHORS[2],pose:"carry",direction:"se"};
+  assert.deepEqual(villageFrame(original,200),parcel);
+  routes=villageRoutes(m,[q],200,routes);
+  m.jobs[1].state="working";
+  routes=villageRoutes(m,[q],1000,routes);
+  assert.equal(routes[2].role,"Builder 2");
+  m.jobs[0].state="done";
+  for(const now of [2000,3000,4000]) {
+    routes=villageRoutes(structuredClone(m),[q],now,routes,now===3000,now===3000);
+    const worker=routes[1];
+    assert.equal(worker.role,"Builder 4");
+    assert.deepEqual(villageFrame(worker,now),{...parcel,pose:"wait"});
+    assert.equal(worker.from,2);
+    assert.equal(worker.sourceRole,"Builder 3");
+    assert.equal(worker.destination,original.destination);
+    assert.equal(worker.heldAt,200);
+    assert.equal(worker.handoffEnd,600);
+    assert.equal(worker.endsAt,original.endsAt);
+  }
+  // A refreshed prerequisite location must not replace the original parcel.
+  m.jobs[2].workshop=1;
+  assert.equal(villageStations(m,routes[0].slots)[1].from,1);
+  for(const now of [5000,5200,5399]) {
+    routes=villageRoutes(m,answered,now,routes);
+    assert.deepEqual(villageFrame(routes[1],now),parcel);
+  }
+  const worker=routes[1];
+  assert.equal(worker.handoffEnd,5400);
+  assert.deepEqual(worker.legs[0].start,STATION_ANCHORS[2]);
+  assert.equal(villageFrame(worker,5400).pose,"walk");
+  assert.deepEqual(worker.destination,{x:1056,y:312});
+  assert.deepEqual(villageFrame(worker,worker.endsAt),{...worker.destination,pose:"work",direction:"se"});
+});
+
 test("shell activity distinguishes quoted examples and discarded output from real actions",()=>{
   const cases=[
     ['echo "a; npm test"',"terminal"],
@@ -854,6 +897,12 @@ test("shell activity distinguishes quoted examples and discarded output from rea
     [String.raw`/bin/bash -lc "echo \"a; touch private\""`,"terminal"],
     ["echo 'unterminated; npm test","terminal"],
     ["echo ok > /dev/null 2>&1","terminal"],
+    ["rg foo >/dev/null& wait","reading"],
+    ["echo ok > /dev/null< input","terminal"],
+    ['rg foo >"/dev/null"& wait',"reading"],
+    ["echo ok > '/dev/null'< input","terminal"],
+    ["echo ok > /dev/null.log< input","editing"],
+    ["rg foo > results& wait","editing"],
     ["echo ok 2> errors","terminal"],
     ["cat private 2>> /dev/null","reading"],
     ["rg 'text > file; npm test' src > /dev/null","reading"],

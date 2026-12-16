@@ -30,7 +30,7 @@ function commandKind(command) {
   if (parts.some(s => /^(?:apply_patch|patch|tee|touch|mkdir|mv|cp|rm|sed -i|git apply)\b/.test(s))) return "editing";
   // Only count stdout writes to ordinary files. Ignore descriptor copies,
   // stderr logs and discarded output, even alongside a real read or search.
-  if (parts.some(s => /(?:^|\s)1?>{1,2}\s*(?!\/dev\/null(?:\s|$))[\w./~-]/.test(s))) return "editing";
+  if (parts.some(s => /(?:^|\s)1?>{1,2}\s*(?!\/dev\/null(?:[\s&<>;|]|$))[\w./~-]/.test(s))) return "editing";
   const primary = parts.find(s => !/^(?:cd|pwd|set)(?:\s|$)/.test(s)) ?? parts[0];
   if (/^(?:rg|grep|ag|find|fd|git grep)\b/.test(primary)) return "search";
   return /^(?:cat|less|head|tail|ls|pwd|wc|stat|sed|awk|tree|git\s+(?:status|diff|show|log|ls-files))\b/.test(primary) ? "reading" : "terminal";

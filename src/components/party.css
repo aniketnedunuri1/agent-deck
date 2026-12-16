@@ -295,3 +295,15 @@
   .task-launcher [data-slot=dialog-header] {padding-left:12px;padding-right:42px}
   .task-launcher [data-slot=dialog-close] {top:9px}
 }
+
+.session-view {display:flex;padding:3px;background:var(--paper);border:1.5px solid #898eab;border-radius:6px}
+.session-view button {display:flex;align-items:center;gap:6px;height:28px;padding:0 10px;border-radius:4px;font-size:13px;font-weight:550;cursor:pointer;color:var(--sub)}
+.session-view button:hover {background:var(--board)}
+.session-view button[aria-pressed=true] {background:#414468;color:white}
+.session-folder summary {display:flex;align-items:center;gap:8px;cursor:pointer;color:var(--ink);padding:8px 4px;font-size:14px}
+.session-folder summary::-webkit-details-marker {display:none}
+.session-folder summary svg {flex:none}
+.session-folder[open] summary svg:first-child {transform:rotate(90deg)}
+.session-folder summary span {background:#8183ae33;padding:2px 6px;border-radius:5px}
+.session-folder summary small {color:var(--sub);min-width:0}
+.session-folder {min-width:0}

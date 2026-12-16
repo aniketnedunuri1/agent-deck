@@ -5,6 +5,7 @@ import { useTheme } from "next-themes";
 import { toast } from "sonner";
 import {
   Bot,
+  ChevronRight,
   CircleAlert,
   TriangleAlert,
   BookOpen,
@@ -56,6 +57,8 @@ const STATUS_ICONS: Record<keyof typeof DISPLAY, React.ComponentType<{ className
   completed: CircleCheck,
 };
 
+const visibleRowSelector = ".party-list > .party-card .party-row, .session-folder[open] .party-row";
+
 export function Deck() {
   const [sessions, setSessions] = React.useState<ClientSession[] | null>(null);
   const [dex, showDex] = React.useState("");
@@ -69,10 +72,11 @@ export function Deck() {
   const [menu, toggle] = React.useState(false);
   const listPane = React.useRef<HTMLDivElement>(null);
   const [query, search] = React.useState("");
+  const [byFolder, setByFolder] = React.useState(true);
   const [sort, setSort] = React.useState("recent");
   React.useEffect(() => {
     listPane.current?.scrollTo(0, 0);
-  }, [filter, query, sort]);
+  }, [filter, query, sort, byFolder]);
   const [missions,showMissions] = React.useState("");
   const monitor = useMissionHistory(missions,showMissions);
   const teams = useTeamHistory();
@@ -346,15 +350,23 @@ export function Deck() {
 
           <div className="party-tools">
             <h2>{filter.agent !== "all" && agentInfo(filter.agent).label + " · "}{statusLabel} <span>{visible.length}</span></h2>
+            {filter.status === "live" && (
+              <div className="session-view" role="group" aria-label="Active session view">
+                <button aria-pressed={byFolder} onClick={() => setByFolder(true)}><Folder size={14}/> Folders</button>
+                <button aria-pressed={!byFolder} onClick={() => setByFolder(false)}>All</button>
+              </div>
+            )}
             <label>
               <Search size={16}/>
               <input aria-label="Filter sessions" type="search" value={query} placeholder="Search tasks or folders"
                 onChange={e => search(e.target.value)}
                 onKeyDown={e => {
-                  if (e.key === "Enter" && visible.length) setSelected(visible[0].key);
+                  if (e.key !== "Enter" && e.key !== "ArrowDown") return;
+                  const first = listPane.current?.querySelector<HTMLButtonElement>(visibleRowSelector);
+                  if (e.key === "Enter") first?.click();
                   if (e.key === "ArrowDown") {
                     e.preventDefault();
-                    listPane.current?.querySelector<HTMLButtonElement>(".party-row")?.focus();
+                    first?.focus();
                   }
                 }}/>
             </label>
@@ -388,6 +400,8 @@ export function Deck() {
                   partners={partners}
                   onProfile={showDex}
                   sessions={visible}
+                  grouped={filter.status === "live" && byFolder}
+                  searching={!!term}
                   selected={selected}
                   onSelect={setSelected}
                   onDeleteChat={deleteChat}
@@ -508,7 +522,7 @@ export function StatusPill({ status }: { status: keyof typeof DISPLAY }) {
 }
 
 function SessionList({
-  partners, onProfile,
+  partners, onProfile, grouped, searching,
   sessions,
   selected,
   onSelect,
@@ -517,6 +531,8 @@ function SessionList({
   now,
   home,
 }: {
+  grouped: boolean;
+  searching: boolean;
   partners: Map<string,Partner>;
   onProfile: (id:string) => void;
   sessions: ClientSession[];
@@ -527,55 +543,80 @@ function SessionList({
   now: number;
   home: string;
 }) {
+  function renderSession(s: ClientSession) {
+    const state = displayState(s, now);
+    const partner = s.partnerId && partners.get(s.partnerId);
+    const info = partner && stats(partner);
+    return (
+      <div key={s.key} className="party-card" data-selected={selected === s.key}>
+        {partner && info && <button className="profile-trigger" aria-label={`View ${info.name} in Companion Dex`} onClick={()=>onProfile(partner.id)}>
+          <Companion id={s.key} active={state === "running"} state={state} partner={partner}/>
+          <progress aria-label="Evolution progress" value={info.progress} max={1}/>
+        </button>}
+        <button className="party-row" aria-current={selected === s.key} onClick={() => onSelect(s.key)} title={s.title}>
+          {!partner && <Companion id={s.key} active={state === "running"} state={state}/>}
+          <span className="task">
+            <strong>{s.title}</strong>
+            <span>{s.lastRole === "user" && s.lastMessage ? "You: " : ""}{s.lastMessage || shortPath(s.cwd,home)}</span>
+          </span>
+          <span className="project" title={shortPath(s.cwd,home)}>
+            <strong>{agentInfo(s.agent).label}</strong>
+            <span><Folder size={12}/>{s.cwd?.split("/").pop() || "—"}</span>
+          </span>
+          <span className="condition" data-state={state} title={DISPLAY[state].hint}>
+            <span>{DISPLAY[state].label}</span>
+            <small>{ago(s.updatedAt,now)}</small>
+            {s.context != null && <meter title={`Estimated context remaining: ${s.context}%`} aria-label="Estimated context remaining" max={100} value={s.context} low={20} high={50} optimum={100}/>}
+          </span>
+          {s.live && !s.terminalId && <span className="unlinked" title="Not matched to a Ghostty tab">{s.tty || "Unlinked"}</span>}
+        </button>
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          className="size-7 shrink-0 text-muted-foreground/60 hover:text-destructive"
+          aria-label={`Delete chat: ${s.title}`}
+          title="Delete chat"
+          disabled={deleting}
+          onClick={() => onDeleteChat(s)}
+        >
+          <Trash2 className="size-4" />
+        </Button>
+      </div>
+    );
+  }
+
+  const folders = new Map<string, ClientSession[]>();
+  if (grouped) {
+    for (const session of sessions) {
+      const path = session.cwd?.replace(/\/+$/, "") || (session.cwd ? "/" : "");
+      const group = folders.get(path);
+      if (group) group.push(session);
+      else folders.set(path, [session]);
+    }
+  }
+  const name = (path: string) => path.split("/").pop() || path || "Unknown folder";
+  const groups = [...folders].sort(([a], [b]) => name(a).localeCompare(name(b)) || a.localeCompare(b));
+
   return (
     <div className="party-list" onKeyDown={e => {
       if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
-      const rows = Array.from(e.currentTarget.querySelectorAll<HTMLButtonElement>(".party-row"));
+      const rows = Array.from(e.currentTarget.querySelectorAll<HTMLButtonElement>(visibleRowSelector));
       const index = rows.indexOf(e.target as HTMLButtonElement);
       if (index === -1) return;
       e.preventDefault();
       rows[index + (e.key === "ArrowUp" ? -1 : 1)]?.focus();
     }}>
-      {sessions.map(s => {
-        const state = displayState(s, now);
-        const partner = s.partnerId && partners.get(s.partnerId);
-        const info = partner && stats(partner);
-        return (
-        <div key={s.key} className="party-card" data-selected={selected === s.key}>
-          {partner && info && <button className="profile-trigger" aria-label={`View ${info.name} in Companion Dex`} onClick={()=>onProfile(partner.id)}>
-            <Companion id={s.key} active={state === "running"} state={state} partner={partner}/>
-            <progress aria-label="Evolution progress" value={info.progress} max={1}/>
-          </button>}
-          <button className="party-row" aria-current={selected === s.key} onClick={() => onSelect(s.key)} title={s.title}>
-            {!partner && <Companion id={s.key} active={state === "running"} state={state}/>}
-            <span className="task">
-              <strong>{s.title}</strong>
-              <span>{s.lastRole === "user" && s.lastMessage ? "You: " : ""}{s.lastMessage || shortPath(s.cwd,home)}</span>
-            </span>
-            <span className="project" title={shortPath(s.cwd,home)}>
-              <strong>{agentInfo(s.agent).label}</strong>
-              <span><Folder size={12}/>{s.cwd?.split("/").pop() || "—"}</span>
-            </span>
-            <span className="condition" data-state={state} title={DISPLAY[state].hint}>
-              <span>{DISPLAY[state].label}</span>
-              <small>{ago(s.updatedAt,now)}</small>
-              {s.context != null && <meter title={`Estimated context remaining: ${s.context}%`} aria-label="Estimated context remaining" max={100} value={s.context} low={20} high={50} optimum={100}/>}
-            </span>
-            {s.live && !s.terminalId && <span className="unlinked" title="Not matched to a Ghostty tab">{s.tty || "Unlinked"}</span>}
-          </button>
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            className="size-7 shrink-0 text-muted-foreground/60 hover:text-destructive"
-            aria-label={`Delete chat: ${s.title}`}
-            title="Delete chat"
-            disabled={deleting}
-            onClick={() => onDeleteChat(s)}
-          >
-            <Trash2 className="size-4" />
-          </Button>
-        </div>
-      );})}
+      {grouped ? groups.map(([path, rows]) => (
+        <details className="session-folder" key={`${searching}-${path}`} open>
+          <summary title={path}>
+            <ChevronRight size={15}/><Folder size={16}/>
+            <strong className="truncate">{name(path)}</strong>
+            <span className="font-mono text-xs">{rows.length}</span>
+            <small className="truncate">{shortPath(path, home)}</small>
+          </summary>
+          <div className="grid gap-2.5">{rows.map(renderSession)}</div>
+        </details>
+      )) : sessions.map(renderSession)}
     </div>
   );
 }

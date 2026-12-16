@@ -15,4 +15,4 @@ export type Mission = {
   head?:string; diff?:string; review?:string; verdict?:string; checks?:Check[]; resolvedMode:TeamTask["resolvedMode"];
   install:boolean; events:{time:number;role:string;text:string;tokens?:number;cost?:number}[];
 };
-export const activeMission=(m:Mission)=>["planning","running","verifying","reviewing"].includes(m.status);
+export const activeMission=(m:Pick<Mission,"status">)=>["planning","running","verifying","reviewing"].includes(m.status);

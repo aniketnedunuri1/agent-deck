@@ -27,7 +27,7 @@ import {
   Users,
   Map as MissionMap,
 } from "lucide-react";
-import { Missions } from "./missions";
+import { Missions, useMissionHistory } from "./missions";
 import { TeamTasks, useTeamHistory } from "./team-tasks";
 import { runningTeam } from "@/lib/teams";
 import { CompanionDex } from "./companion-dex";
@@ -73,7 +73,8 @@ export function Deck() {
   React.useEffect(() => {
     listPane.current?.scrollTo(0, 0);
   }, [filter, query, sort]);
-  const [missions,showMissions] = React.useState(false);
+  const [missions,showMissions] = React.useState("");
+  const monitor = useMissionHistory(missions,showMissions);
   const teams = useTeamHistory();
   const [teamView, showTeam] = React.useState("");
   const [startTeam, setStartTeam] = React.useState(false);
@@ -244,7 +245,10 @@ export function Deck() {
         </div>
         <nav onClick={()=>toggle(false)} className="mt-5 flex-1 space-y-6 overflow-y-auto px-4">
           <div>
-            <NavRow icon={MissionMap} label="Missions" active={missions} onClick={()=>showMissions(true)}/>
+            <NavRow icon={MissionMap} label="Missions" active={!!missions} onClick={()=>showMissions("list")}
+              count={monitor.waiting+monitor.running}
+              dot={monitor.waiting?"bg-amber-400":"bg-emerald-400"} pulse={!!monitor.running&&!monitor.waiting}
+              hint={monitor.unavailable?"Mission history unavailable":monitor.waiting+" need attention · "+monitor.running+" running"}/>
             <NavRow icon={Users} label="Team tasks" active={!!teamView}
               count={teams.tasks.filter(t=>runningTeam(t) || t.status==="ready").length}
               onClick={()=>{showTeam("list");void teams.refresh();}}/>
@@ -418,7 +422,7 @@ export function Deck() {
         onNew={() => setNewOpen(true)}
         onFilter={(status) => setFilter((f) => ({ ...f, status }))}
       />
-      {missions && <Missions close={()=>showMissions(false)} installed={meta.installed} folder={current?.cwd??meta.recentDirs[0]} home={meta.home}/>}
+      {missions && <Missions initial={missions} monitor={monitor} close={()=>showMissions("")} installed={meta.installed} folder={current?.cwd??meta.recentDirs[0]} home={meta.home}/>}
       {teamView && <TeamTasks history={teams} selected={teamView} select={showTeam}
         create={()=>{showTeam("");setStartTeam(true);setNewOpen(true);}}/>}
       <NewSessionDialog
@@ -451,6 +455,7 @@ function NavRow({
   dot,
   pulse,
   badge,
+  hint,
 }: {
   active: boolean;
   onClick: () => void;
@@ -460,11 +465,13 @@ function NavRow({
   dot?: string;
   pulse?: boolean;
   badge?: React.ReactNode;
+  hint?: string;
 }) {
   return (
     <button
       onClick={onClick}
       aria-pressed={active}
+      title={hint}
       className={cn(
         "flex h-10 w-full items-center gap-3 rounded-xl px-3 text-sm transition-colors duration-150 hover:bg-sidebar-accent",
         active && "bg-sidebar-accent font-semibold text-sidebar-accent-foreground",

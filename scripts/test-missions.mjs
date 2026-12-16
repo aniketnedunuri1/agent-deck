@@ -1,0 +1,132 @@
+// Exercise the packaged server and detached worker with local stand-in CLIs.
+
+import test from "node:test";
+import assert from "node:assert/strict";
+import { spawn, execFileSync } from "node:child_process";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { setTimeout as wait } from "node:timers/promises";
+
+test("missions use isolated worktrees, dependencies, checkpoints and combined QA", async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(),"deck-team-"));
+  const project = path.join(root, "project with spaces");
+  await fs.mkdir(project);
+  const server = path.resolve(process.argv[2] || "dist/stage/server/server.js");
+  await fs.access(server);
+  await fs.symlink(path.join(path.dirname(process.execPath),"npm"),path.join(root,"npm"));
+  await fs.symlink(process.execPath, path.join(root,"node"));
+  await fs.writeFile(path.join(root,".zshenv"), 'export PATH="$HOME:/usr/bin:/bin"\n');
+  await fs.writeFile(path.join(root,".zlogin"), 'export PATH="$HOME:/usr/bin:/bin"\n');
+  for (const agent of ["claude","codex"]) {
+    await fs.writeFile(path.join(root, agent), `#!${process.execPath}
+const fs = require("node:fs");
+const input=fs.readFileSync(0,"utf8");
+const args=process.argv;
+let result;
+if(input.startsWith("Plan a coding")) {
+  result=JSON.stringify([{title:"alpha",depends:[]},{title:"beta",depends:[]},{title:"combine",depends:[1,2]}]);
+} else if(input.startsWith("Independently")) {
+  if(!fs.existsSync("combined.txt")) process.exit(8);
+  result="VERDICT: PASS";
+} else {
+  const name=input.split("Assignment\\n")[1].split("\\n")[0];
+  if(name==="beta"&&input.includes("simulate failure")&&!input.includes("recover")) process.exit(4);
+  if(name==="combine"&&(!fs.existsSync("alpha.txt")||!fs.existsSync("beta.txt"))) process.exit(5);
+  fs.writeFileSync(name+".txt","sample");
+  if(input.includes("collision")&&name!=="combine") fs.writeFileSync("shared.txt",name);
+  if(name==="combine") {
+    fs.writeFileSync("combined.txt","combined");
+    fs.writeFileSync("sum.test.js","require('node:test')('addition',()=>require('node:assert').equal(1+1,2))");
+  }
+  result="built "+name;
+}
+setTimeout(()=>{
+  if(args.includes("--output-last-message")) {
+    fs.writeFileSync(args[args.indexOf("--output-last-message")+1],result);
+    console.log(JSON.stringify({type:"turn.completed",usage:{input_tokens:12,output_tokens:2}}));
+  } else console.log(JSON.stringify({result,usage:{input_tokens:3,output_tokens:2},total_cost_usd:0.05}));
+},350);
+`, {mode:0o700});
+  }
+  // Bind to an ephemeral port and keep test credentials, CLI config and history isolated.
+  const child = spawn(process.execPath,[server],{cwd:path.dirname(server),
+    env:{HOME:root,ZDOTDIR:root,PATH:root+":/usr/bin:/bin",HOSTNAME:"127.0.0.1",PORT:"0",NODE_ENV:"production"},
+    stdio:["ignore","pipe","inherit"]});
+  t.after(async()=>{child.kill();await fs.rm(root,{recursive:true,force:true});});
+  const url = await new Promise((resolve,reject)=>{
+    const timeout = setTimeout(()=>reject(new Error("Server startup timed out")),7000);
+    child.stdout.on("data",data=>{
+      const port = String(data).match(/127\.0\.0\.1:(\d+)/)?.[1];
+      if (port) {clearTimeout(timeout);resolve("http://127.0.0.1:"+port+"/api/missions");}
+    });
+  });
+  const headers={"x-agent-deck":"1","content-type":"application/json"};
+  const post=async body=>{
+    const r=await fetch(url,{method:"POST",headers,body:JSON.stringify(body)});
+    const json=await r.json();
+    assert.equal(r.status,200,json.error);
+    return json.mission;
+  };
+  const git=(...args)=>execFileSync("git",args,{cwd:project,encoding:"utf8",env:{...process.env,HOME:root}}).trim();
+  git("init","-q");
+  await fs.writeFile(path.join(project,"README"),"base");
+  git("add","README");
+  git("-c","user.name=Test","-c","user.email=test@example.test","commit","-qm","initial");
+  await fs.writeFile(path.join(project,"README"),"local edits");
+  const base=git("rev-parse","HEAD");
+  const start={action:"start",cwd:project,builder:"codex",reviewer:"claude",goal:"add sum",mode:"testing"};
+  async function until(id,expected) {
+    let m;
+    for(let n=0;n<250;n++) {
+      m=(await (await fetch(url+"?id="+id,{headers})).json()).mission;
+      if(m.status===expected || (expected==="parallel"&&m.jobs.filter(j=>j.state==="working").length===2)) return m;
+      if(m.status==="failed") break;
+      await wait(80);
+    }
+    assert.fail(JSON.stringify([expected,m.status,m.error,m.jobs,m.checks]));
+  }
+  assert.equal((await fetch(url)).status,403);
+  const {id}=await post(start);
+  const planned=await until(id,"planned");
+  assert.equal(planned.jobs.length,3);
+  await post({action:"resume",id});
+  await until(id,"parallel");
+  await post({action:"pause",id});
+  const paused=await until(id,"paused");
+  assert.deepEqual(paused.jobs.map(j=>j.state),["done","done","waiting"]);
+  await post({action:"resume",id});
+  const ready=await until(id,"ready");
+  assert.equal(ready.verdict,"Checks passed",JSON.stringify(ready.checks));
+  assert.equal(ready.events.filter(e=>e.tokens).length,5);
+  assert.equal(git("show",ready.branch+":combined.txt"),"combined");
+  assert.equal(git("show",ready.branch+":README"),"base");
+  const diff=await (await fetch(url+"?id="+id+"&diff=1",{headers})).json();
+  assert.match(diff.patch,/combined.txt/);
+  await post({action:"resume",id,guidance:"revision"});
+  await until(id,"ready");
+  assert.equal(git("show",ready.branch+":revision.txt"),"sample");
+  assert.equal((await post({action:"approve",id})).status,"approved");
+  const second=await post({...start,goal:"simulate failure"});
+  await until(second.id,"planned");
+  await post({id:second.id,action:"resume"});
+  await until(second.id,"failed");
+  await post({id:second.id,action:"resume",guidance:"recover"});
+  await until(second.id,"ready");
+  const conflict=await post({...start,goal:"collision"});
+  await until(conflict.id,"planned");
+  await post({id:conflict.id,action:"resume"});
+  const blocked=await until(conflict.id,"failed");
+  assert.match(blocked.error,/combine edits/);
+  await post({id:conflict.id,action:"resume"});
+  await until(conflict.id,"ready");
+  const third=await post(start);
+  await until(third.id,"planned");
+  await post({id:third.id,action:"resume"});
+  await until(third.id,"parallel");
+  await post({id:third.id,action:"stop"});
+  await until(third.id,"stopped");
+  assert.equal(git("rev-parse","HEAD"),base);
+  assert.equal(git("status","--porcelain"),"M README");
+  assert.equal(await fs.readFile(path.join(project,"README"),"utf8"),"local edits");
+});

@@ -9,6 +9,83 @@ focus, resume or start sessions in Ghostty.
 - **App:** `~/Applications/Agent Deck.app` (rebuild with `./scripts/build-app.sh`)
 - **Dev:** `npx next dev -H 127.0.0.1 -p 4317` and open http://localhost:4317
 
+## Missions
+
+Open **Missions → New mission** in the sidebar. Choose a trusted Git repository,
+an objective, providers and verification mode. The planner runs read-only on a
+new local branch from the repository's committed HEAD. Local uncommitted changes
+and ignored files such as environment files are absent from new worktrees.
+
+Approve the proposed one to four coding tasks to start. Up to two builders work
+at once in detached Git worktrees. Agent Deck stages non-ignored edits, creates
+local commits and merges them into the mission branch. Later tasks start with
+the combined results of earlier stages. Git worktrees share repository metadata.
+They isolate file edits and do not sandbox commands or separate credentials.
+
+The village reflects each stage. Click a companion to see its activity. Walking
+is illustrative. The activity log contains prompts, reports and QA results, with
+token counts and costs only where providers report them. Pause takes effect
+after the current stage. Stop interrupts running agents. Retry uses fresh
+worktrees for unfinished tasks. Conflicting merges stop for guidance.
+
+Verification runs in the combined worktree. The optional npm install uses
+`npm ci --ignore-scripts` when a package lock is present. Other dependencies
+and services may need separate setup. The reviewer receives check outcomes and
+up to 48,000 characters of diff. Inspect the combined diff and request changes
+or mark the result approved. Approval records a local decision for the reviewed
+commit. Merging into your branch and pushing remain manual.
+
+Mission records, combined worktrees and interrupted worktrees persist under
+`~/Library/Application Support/Agent Deck/missions-v1`. Use Git worktree tools
+when retiring worktrees. After packaging, `node scripts/test-missions.mjs`
+exercises the worker with a temporary repository and stand-in providers.
+
+## Team tasks
+
+On desktop, choose **New task → Add reviewer** or **Team tasks → New team task**.
+Choose a trusted project folder, a builder and a reviewer. Each role uses a separate
+Codex or Claude Code process with your local CLI account. Both can use the same
+provider. The worker runs in the background on the Mac and allows 30 minutes per
+agent invocation. It uses Node and the CLIs on your login shell's PATH.
+
+**Verification** defaults to **Auto**. The launcher previews its keyword-based
+choice. You can override it before starting.
+
+| Mode | What runs before the read-only review |
+| --- | --- |
+| Code review | No automated checks. Auto uses this for documentation and research. |
+| Testing | The builder is asked for regression tests. Agent Deck checks for changed test files and runs the project suite. This is the fallback. |
+| Browser QA | For UI tasks, Chrome opens a local preview at desktop and mobile sizes. It checks for page errors and horizontal overflow, runs a builder-supplied click or visibility flow and saves screenshots. |
+| Full QA | Combines testing and browser checks with build, lint and type checks. Auto selects this for work such as authentication, checkout and database changes. |
+
+Use trusted folders. Project scripts run directly on the Mac with your user
+permissions. Each check command has a five-minute limit. The runner prefers
+`test:ci` or `test` and can fall back to pytest or Node's test runner.
+File detection is heuristic and a successful command alone cannot establish coverage.
+Missing checks make the report incomplete. Expand results for output or screenshots.
+One optional fix and recheck runs both agents again on failure and preserves the first report.
+
+Browser checks require installed Google Chrome and a loopback URL or a supported
+Next.js or Vite dev script. Each viewport starts signed out. Requests are limited
+to same-origin GET and HEAD, with WebSockets blocked. Use a test environment.
+Flows requiring external services or form submissions need separate verification.
+The reviewer gets check outcomes. Screenshots are for your inspection.
+
+The builder works directly in the selected folder. Avoid overlapping edits.
+The reviewer receives the original request and builder report, and can inspect
+files with read-only tools. Review the actual changes before committing.
+**Mark approved** records a decision locally. **Request changes** opens editable
+feedback for another pass. **Retry review only** preserves the builder report.
+Stopping a run leaves existing edits in place.
+
+Task prompts, paths, command excerpts, screenshots and reports are stored in
+`~/Library/Application Support/Agent Deck/teams-v1` until removed. Each selected
+provider processes its own input and may consume quota. The phone preview does
+not expose the desktop team API.
+
+After packaging, run `node scripts/test-teams.mjs` to test the workflow with
+stand-in CLIs in a temporary folder.
+
 ## How status is worked out
 
 | Status    | Meaning |

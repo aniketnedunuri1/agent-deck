@@ -1,0 +1,40 @@
+.mission-panel {display:flex;flex-direction:column;overscroll-behavior:contain}
+.mission-panel h3 {font-size:16px;font-weight:600}
+.mission-panel .mission-note {font-size:12px;color:var(--muted-foreground);line-height:1.55}
+.mission-panel .mission-gold {background:#ffcf59;color:#232440;box-shadow:inset 0 2px #fff2a8,inset 0 -3px #df9444}
+.mission-panel .mission-gold:hover {background:#ffdf7c}
+.mission-panel summary {cursor:pointer;padding-block:6px;overflow-wrap:anywhere}
+.mission-panel pre {max-height:270px;overflow:auto;padding:10px;white-space:pre-wrap;overflow-wrap:anywhere;background:#737bbb20;border-radius:6px;font-size:12px;line-height:1.55}
+.mission-job {border-bottom:1px solid var(--border);padding-block:10px}
+.mission-job details {margin-left:36px;font-size:12px}
+.mission-number {display:grid;place-items:center;flex:none;border-radius:7px;width:24px;height:24px;background:var(--accent);color:var(--primary);font-weight:600}
+.mission-panel > * {flex:none}
+.mission-panel > :first-child {position:relative;z-index:3;background:var(--popover)}
+.mission-panel [data-slot=dialog-close] {z-index:4}
+.village-window {overflow-x:auto;background:#87ce67;border-block:2px solid #161934}
+.village {position:relative;aspect-ratio:400/150;min-width:0;background:center/cover url(/mission-village.png);image-rendering:pixelated;overflow:hidden}
+.village .traveler {width:8%;position:absolute;top:64%;transform:translate(-50%,-50%);display:grid;justify-items:center;cursor:pointer}
+.village .traveler:disabled {cursor:default}
+.village .traveler .buddy {display:block;grid-row:auto;width:100%;height:auto;aspect-ratio:1;filter:drop-shadow(0 2px 0 #28183435)}
+.village .traveler:enabled:hover .buddy {filter:drop-shadow(0 0 4px white)}
+.village .station {position:absolute;top:99%;display:flex;align-items:center;justify-content:center;gap:3px;background:#252543f5;border:1px solid #11142c;border-radius:5px;padding:1px 7px;color:white;white-space:nowrap;font:clamp(15px,2vw,19px)/1.1 "Jersey 10",monospace;box-shadow:0 2px #13163155}
+.village .station svg {color:#89f9a7}
+.village [data-moving=true] {z-index:2}
+.village [data-moving=true] .station {background:#ffcf59;color:#232440}
+@media(prefers-reduced-motion:no-preference) {
+  .traveler[data-moving=true] {animation:arrive 1.6s steps(30) both,explore 6s 1.6s steps(45) infinite}
+  .traveler[data-moving=true] .buddy {animation:footsteps .32s steps(3) infinite}
+  .traveler[data-moving=false] .buddy {animation:rest 3.6s steps(2) infinite}
+  .traveler:nth-child(even) .buddy {animation-delay:-1.3s}
+  @keyframes arrive {from {translate:var(--journey) 0} to {translate:0 0}}
+  @keyframes explore {0%,100%{translate:0 0}20%,34%{translate:0 -60%}52%{translate:0 0}72%,80%{translate:43% 0}}
+  @keyframes footsteps {50%{translate:0 -4px;rotate:4deg}}
+  @keyframes rest {50%{translate:0 -2px}}
+}
+@media(max-width:540px) {
+  .mission-panel [data-slot=dialog-title] {font-size:22px}
+  .mission-panel .mission-gold {font-size:12px;padding-inline:8px}
+  .village .station {font-size:12px;padding:1px 2px;gap:0}
+  .village .station svg {width:9px}
+  .village .traveler .buddy {width:125%}
+}

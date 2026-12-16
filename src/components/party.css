@@ -242,3 +242,56 @@
 }
 
 .roster .skyline::before {background:url(/party.png) 65% center / cover no-repeat}
+
+.team-panel {overflow-wrap:anywhere;grid-template-columns:minmax(0,1fr)}
+.team-panel [data-slot=dialog-title] {font:30px/1 "Jersey 10",monospace}
+.team-panel .prose-chat {overflow:auto}
+.team-panel pre {white-space:pre-wrap}
+
+/* Task menus render in a portal, outside the dashboard theme. */
+.task-launcher,.task-options {
+  --popover:#f8f9ff; --popover-foreground:#252646; --foreground:#252646;
+  --muted-foreground:#595d7c; --border:#d5d8ec; --input:#bdc2dd;
+  --accent:#e4e4fb; --accent-foreground:#242445; --primary:#5843ba; --ring:#9486e6;
+  background:var(--popover); color:var(--popover-foreground);
+}
+.dark :is(.task-launcher,.task-options) {
+  --popover:#252844; --popover-foreground:#f8f7ff; --foreground:#f8f7ff;
+  --muted-foreground:#bdc3e0; --border:#404463; --input:#515777;
+  --accent:#3e416b; --accent-foreground:white; --primary:#c4bcff; --ring:#9180f2;
+}
+.task-launcher [data-slot=dialog-title] {font:29px/1 "Jersey 10",monospace}
+.task-launcher .buddy {width:34px;height:34px}
+.task-launcher [data-slot=dialog-close] {top:13px;right:10px}
+.task-launcher [data-slot=label] {font-size:13px;font-weight:600}
+.task-launcher :is(textarea,input:not(.task-switch),[data-slot=select-trigger]) {
+  background:white;border-color:var(--input);border-radius:8px;
+}
+.dark .task-launcher :is(textarea,input:not(.task-switch),[data-slot=select-trigger]) {background:#1a1d35}
+.task-launcher [data-slot=select-trigger] {height:37px;cursor:pointer}
+.task-launcher [data-slot=select-trigger]:is(:hover,[aria-expanded=true]) {border-color:var(--ring)}
+.task-launcher [data-slot=select-trigger].task-recent {
+  height:22px;padding:0 2px;border:none;color:var(--primary);background:none;font-size:12px;
+}
+.task-launcher .task-recent svg {width:13px;height:13px}
+.task-options {padding:5px;border:1px solid var(--input);box-shadow:0 8px 24px #10112744}
+.task-options [data-slot=select-item] {min-height:35px;padding-left:9px;cursor:pointer}
+.task-options [data-state=checked] {color:var(--primary);font-weight:600}
+.task-launcher [data-slot=dialog-footer] {margin:0;background:#8384ce0c}
+.task-launcher button[type=submit] {
+  background:#ffcf59;color:#27223d;font-weight:600;box-shadow:inset 0 2px #fff2a8,inset 0 -3px #df9444;
+}
+.task-launcher button[type=submit]:hover {background:#ffda78}
+.task-launcher kbd {color:inherit;border-color:#25264655}
+.task-launcher label:has(.task-switch) {justify-content:space-between;flex:1}
+.task-launcher [data-slot=dialog-header] label {flex:none;color:var(--muted-foreground)}
+.task-switch {appearance:none;cursor:pointer;flex:none;width:32px;height:18px;background:#727896;border-radius:12px;padding:3px}
+.task-switch::before {content:"";display:block;background:white;border-radius:50%;width:12px;height:12px}
+.task-switch:checked {background:#8066e4}
+.task-switch:checked::before {transform:translateX(14px)}
+@media(max-width:440px) {
+  .task-launcher [data-slot=dialog-title] {font-size:23px}
+  .task-launcher .buddy {display:none}
+  .task-launcher [data-slot=dialog-header] {padding-left:12px;padding-right:42px}
+  .task-launcher [data-slot=dialog-close] {top:9px}
+}

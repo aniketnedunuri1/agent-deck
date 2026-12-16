@@ -44,7 +44,7 @@ export function CommandMenu({
         <CommandGroup heading="Actions">
           <CommandItem onSelect={() => go(onNew)}>
             <Plus className="size-4" />
-            New session
+            New task
             <CommandShortcut>⌘N</CommandShortcut>
           </CommandItem>
           {(Object.keys(STATUS) as SessionStatus[]).map((s) => {

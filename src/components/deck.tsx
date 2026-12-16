@@ -24,7 +24,12 @@ import {
   ArrowDownUp,
   PanelLeft,
   Trash2,
+  Users,
+  Map as MissionMap,
 } from "lucide-react";
+import { Missions } from "./missions";
+import { TeamTasks, useTeamHistory } from "./team-tasks";
+import { runningTeam } from "@/lib/teams";
 import { CompanionDex } from "./companion-dex";
 import { stats, stages, type Partner } from "@/lib/progression";
 import { DeckLogo, Companion } from "./party";
@@ -68,6 +73,10 @@ export function Deck() {
   React.useEffect(() => {
     listPane.current?.scrollTo(0, 0);
   }, [filter, query, sort]);
+  const [missions,showMissions] = React.useState(false);
+  const teams = useTeamHistory();
+  const [teamView, showTeam] = React.useState("");
+  const [startTeam, setStartTeam] = React.useState(false);
   const [newOpen, setNewOpen] = React.useState(false);
   const [cmdOpen, setCmdOpen] = React.useState(false);
   const [now, setNow] = React.useState(0);
@@ -142,7 +151,7 @@ export function Deck() {
 
   React.useEffect(() => {
     const down = (e: KeyboardEvent) => {
-      if (dex) return;
+      if (dex || teamView || missions) return;
       const typing = (e.target as HTMLElement)?.closest("input, textarea, [contenteditable]");
       if (e.key === "k" && (e.metaKey || e.ctrlKey)) {
         e.preventDefault();
@@ -157,7 +166,7 @@ export function Deck() {
     };
     document.addEventListener("keydown", down);
     return () => document.removeEventListener("keydown", down);
-  }, [cmdOpen, newOpen, dex]);
+  }, [cmdOpen, newOpen, dex, teamView, missions]);
 
   const [deleting, setDeleting] = React.useState(false);
 
@@ -235,7 +244,11 @@ export function Deck() {
         </div>
         <nav onClick={()=>toggle(false)} className="mt-5 flex-1 space-y-6 overflow-y-auto px-4">
           <div>
-            <p className="px-3 pb-2 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">Status</p>
+            <NavRow icon={MissionMap} label="Missions" active={missions} onClick={()=>showMissions(true)}/>
+            <NavRow icon={Users} label="Team tasks" active={!!teamView}
+              count={teams.tasks.filter(t=>runningTeam(t) || t.status==="ready").length}
+              onClick={()=>{showTeam("list");void teams.refresh();}}/>
+            <p className="mt-4 px-3 pb-2 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">Status</p>
             {statusNav.map((n) => {
               const c =
                 n.id === "all" ? all.length : n.id === "live" ? count((s) => s.live) : count((s) => sessionState(s) === n.id);
@@ -322,7 +335,7 @@ export function Deck() {
               </button>
               <Button className="start-session" onClick={() => setNewOpen(true)}>
                 <Plus className="size-4" />
-                New session
+                New task
               </Button>
             </div>
           </header>
@@ -363,7 +376,7 @@ export function Deck() {
                   <Inbox className="size-8 text-muted-foreground/60" strokeWidth={1.5} />
                   <p className="text-sm text-muted-foreground">{term ? "No matching sessions" : "No sessions here"}</p>
                   <Button variant="outline" size="sm" onClick={() => term ? search("") : setNewOpen(true)}>
-                    {term ? "Clear search" : "New session"}
+                    {term ? "Clear search" : "New task"}
                   </Button>
                 </div>
               ) : (
@@ -405,12 +418,19 @@ export function Deck() {
         onNew={() => setNewOpen(true)}
         onFilter={(status) => setFilter((f) => ({ ...f, status }))}
       />
+      {missions && <Missions close={()=>showMissions(false)} installed={meta.installed} folder={current?.cwd??meta.recentDirs[0]} home={meta.home}/>}
+      {teamView && <TeamTasks history={teams} selected={teamView} select={showTeam}
+        create={()=>{showTeam("");setStartTeam(true);setNewOpen(true);}}/>}
       <NewSessionDialog
         key={newOpen ? "open" : "closed"}
         open={newOpen}
-        onOpenChange={setNewOpen}
+        onOpenChange={open=>{setNewOpen(open);if (!open) setStartTeam(false);}}
+        startTeam={startTeam}
+        onTeam={id=>{showTeam(id);void teams.refresh();}}
         installed={meta.installed}
         recentDirs={meta.recentDirs}
+        sessions={all}
+        initialFolder={current?.cwd}
         home={meta.home}
         defaultAgent={filter.agent !== "all" ? filter.agent : undefined}
         onLaunched={(launchId) => {
@@ -436,7 +456,7 @@ function NavRow({
   onClick: () => void;
   icon?: React.ComponentType<{ className?: string }>;
   label: string;
-  count: number;
+  count?: number;
   dot?: string;
   pulse?: boolean;
   badge?: React.ReactNode;
@@ -453,7 +473,7 @@ function NavRow({
       {badge ?? (Icon && <Icon className="size-4" />)}
       <span className="truncate">{label}</span>
       <span className="ml-auto flex items-center gap-1.5">
-        {dot && count > 0 && <span className={cn("size-1.5 rounded-full", dot, pulse && "animate-pulse")} />}
+        {dot && !!count && <span className={cn("size-1.5 rounded-full", dot, pulse && "animate-pulse")} />}
         <span className="font-mono text-xs tabular-nums text-muted-foreground">{count}</span>
       </span>
     </button>

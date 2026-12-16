@@ -6,6 +6,7 @@ import path from "node:path";
 import os from "node:os";
 import { projectKey, readMemory } from "@/lib/server/project-memory";
 import { validAssignment,validCrew } from "@/lib/mission-agents";
+import { deliver } from "@/lib/server/mission-delivery";
 import { guard } from "@/lib/server/guard";
 import { activeMission, type Mission } from "@/lib/missions";
 import { teamAgents, reviewModes } from "@/lib/teams";
@@ -148,6 +149,17 @@ export async function POST(req:Request) {
       const current=await read(id);
       if(!current) return fail("Mission not found",404);
       m=current;
+      if(b.action==="delivery") {
+        try {
+          const delivery=await deliver(m,b);
+          if(b.step!=="status"){
+            m.updated=Date.now();
+            m.events.push({role:"You",time:m.updated,text:"GitHub · "+b.step+" · "+delivery.repo+" · "+m.head?.slice(0,8)+(delivery.pull?" · #"+delivery.pull.number:"")});
+            await write(m);
+          }
+          return reply({delivery});
+        } catch(error){return fail((error as Error).message,409);}
+      }
       if(b.action==="post") {
         if(m.status==="approved")return fail("This mission has been approved.",409);
         if(b.kind==="update")return fail("Invalid message type.");

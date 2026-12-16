@@ -19,6 +19,7 @@ import { AgentSettings, CrewSettings, defaults, useCrewDefaults } from "./missio
 import { defaultCrew, assignmentLabel, validAssignment, type Crew } from "@/lib/mission-agents";
 import { ProjectMemory } from "./project-memory";
 import { Results } from "./verification-report";
+import { MissionDelivery } from "./mission-delivery";
 import { Village } from "./mission-village";
 import { taskStates, villageStations } from "./village-state";
 import "./missions.css";
@@ -232,7 +233,7 @@ function Launch({installed,folder,home,busy,send}:{installed:AgentId[];folder?:s
   </form>;
 }
 
-const pages=["Overview","Checks","Review","Board","Activity"] as const;
+const pages=["Overview","Checks","Review","Board","Activity","GitHub"] as const;
 type Page=typeof pages[number];
 
 function Board({m,busy,send,role,inspect,installed,posts,update,error,page,setPage}:{
@@ -297,7 +298,7 @@ function Board({m,busy,send,role,inspect,installed,posts,update,error,page,setPa
   const checkText=failed.length?failed.length+" failed":skipped.length?skipped.length+" skipped":
     mode==="code"?"Off":m.status==="verifying"?"Running checks":checks.length?checks.length+" passed":"Queued";
   const browserPassed=mode==="browser"&&!issue&&["Desktop","Mobile"].every(name=>checks.some(c=>c.name===name&&c.status==="passed"));
-  const nextStep=approved?(unresolved?"Reopen review to request fixes.":"Open Review to inspect the saved result."):
+  const nextStep=approved?(unresolved?"Reopen review to request fixes.":"Open GitHub to check delivery or publish the approved commit."):
     ready?(unresolved?"Resolve the findings or review them before approving.":"Review the diff, then decide whether to approve locally."):
     planned?"Review the tasks and assignments, then start the builders.":
     m.status==="failed"?"Inspect the blocked step. Retry keeps completed work.":
@@ -313,7 +314,7 @@ function Board({m,busy,send,role,inspect,installed,posts,update,error,page,setPa
   const disabled=busy||memoryBusy;
   return <div className="mission-desk">
     <nav className="mission-tabs" aria-label="Mission views">
-      {pages.map(name=><button type="button" key={name} aria-pressed={page===name} onClick={()=>go(name)}>
+      {pages.filter(name=>name!=="GitHub"||approved).map(name=><button type="button" key={name} aria-pressed={page===name} onClick={()=>go(name)}>
         {name}
         {((name==="Checks"&&issue)||(name==="Board"&&openQuestions>0)||(name==="Review"&&(changes||unverified)))&&<i aria-label="Needs attention"/>}
       </button>)}
@@ -374,7 +375,7 @@ function Board({m,busy,send,role,inspect,installed,posts,update,error,page,setPa
         {m.error&&<details className="desk-warning"><summary>{brief(m.error)} · Details</summary><pre>{m.error}</pre></details>}
         {finished&&<button className="desk-branch" onClick={()=>go("Review")}>
           <GitBranch size={16}/><strong>{m.branch}</strong><code>{m.head?.slice(0,8)}</code>
-          <span>{approved?"Approval saved only. No merge, push or install.":"Separate local branch. Your checkout is unchanged."}</span>
+          <span>{approved?"Local approval saved. Check GitHub for delivery status.":"Separate local branch. Your checkout is unchanged."}</span>
           <ChevronRight size={16}/>
         </button>}
         <div className="mt-3 space-y-2">
@@ -452,6 +453,7 @@ function Board({m,busy,send,role,inspect,installed,posts,update,error,page,setPa
       <section hidden={page!=="Board"}>
         <MissionBoard mission={m} linked posts={posts} update={update}/>
       </section>
+      {approved&&page==="GitHub"&&<MissionDelivery mission={m}/>}
       <section hidden={page!=="Activity"}>
         <h3>{role||"All agents"} · Activity log</h3>
         {inspected&&<p className="break-words"><strong className="capitalize">{inspected.state}</strong> · {inspected.work}</p>}
@@ -493,7 +495,8 @@ function Board({m,busy,send,role,inspect,installed,posts,update,error,page,setPa
             {planned?"Approve plan & start":m.status==="failed"?"Retry":"Resume"}
           </Button>}
           {approved&&<Button disabled={disabled} variant="outline" onClick={()=>decide("reopen")}>Reopen review</Button>}
-          {approved&&page!=="Review"&&<Button className="mission-gold" onClick={()=>go("Review")}>{changes?"See findings":"View changes"}</Button>}
+          {approved&&page!=="Review"&&page!=="GitHub"&&<Button variant="outline" onClick={()=>go("Review")}>{changes?"See findings":"View changes"}</Button>}
+          {approved&&page!=="GitHub"&&<Button className="mission-gold" onClick={()=>go("GitHub")}>GitHub →</Button>}
           {ready&&<>
             <Button disabled={disabled} className={unresolved?"mission-gold":""} onClick={()=>{if(!guidance)setGuidance(suggestion);decide("fix");}}>Request changes</Button>
             <Button disabled={disabled} variant={unresolved?"outline":"default"} className={unresolved?"":"mission-gold"} onClick={()=>decide("approve")}>Approve locally</Button>

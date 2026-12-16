@@ -47,7 +47,12 @@ Verification runs in the combined worktree. The optional npm install uses
 and services may need separate setup. The reviewer receives check outcomes and
 up to 48,000 characters of diff. Inspect the combined diff and request changes
 or mark the result approved. Approval records a local decision for the reviewed
-commit. Merging into your branch and pushing remain manual.
+commit. Open **GitHub** after approval to see any associated pull request. With a
+github.com origin and an authenticated GitHub CLI, confirm **Push branch**,
+write the PR title and description, then choose **Create pull request**.
+Merging requires a separate confirmation against the approved SHA and the
+repository’s default branch. Larger integration PRs open on GitHub for review.
+Merging updates the remote branch. Your checkout and installed app stay local.
 
 In **Overview**, select **Checks** to investigate failures or **Review** to
 inspect review findings and the diff. On older results, **Rerun browser checks** runs the selected

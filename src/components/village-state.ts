@@ -45,7 +45,7 @@ function plannedLocations(jobs:Mission["jobs"]) {
   return locations;
 }
 
-export function villageStations(m?:Mission) {
+export function villageStations(m?:Mission, preferred?:ReadonlyMap<string,number>) {
   const jobs=m?.jobs??[];
   const states=m?taskStates(m):[];
   const status=m?.stopping?"stopped":m?.status;
@@ -94,6 +94,17 @@ export function villageStations(m?:Mission) {
       locations.set(move,2-home);
     }
     if(slots[0]&&slots[1]) break;
+  }
+  // Keep the scheduler's two selected jobs, but pin continuing workers to
+  // their visual slots. Swap the pair atomically, including empty slots.
+  if(preferred) {
+    for(const [role,slot] of preferred) {
+      const i=slots.findIndex(id=>states[id-1]==="working"&&role==="Builder "+id);
+      if(i<0)continue;
+      if(slot!==i+1)slots.reverse();
+      break;
+    }
+    slots.forEach((id,i)=>{if(id)locations.set(id,i+1);});
   }
   // A single reused workshop can otherwise leave a duplicate Builder 2
   // placeholder for an off-screen job.

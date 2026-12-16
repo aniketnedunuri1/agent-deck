@@ -1,0 +1,28 @@
+.mission-trace {
+  --accent-ink:color-mix(in srgb,var(--foreground,currentColor) 60%,#8875ea);
+  margin:12px 0 18px;padding:clamp(12px,3%,22px);
+  border:1px solid var(--border,#8885);border-radius:14px;overflow-wrap:anywhere;
+  background:linear-gradient(120deg,#8875ea12,transparent 65%);font-size:14px;
+}
+.mission-trace header {display:flex;align-items:center;gap:10px;font-size:16px}
+.mission-trace header span,.mission-trace small {
+  background:#8875ea20;border-radius:20px;padding:3px 9px;font-size:12px;text-transform:capitalize;
+}
+.mission-trace [data-state=working],.mission-trace [data-state=done] {background:#31be8c28}
+.mission-trace [data-state=blocked] {background:#ef854f33}
+.mission-trace p {margin:6px 0;max-height:6em;overflow:auto;line-height:1.5}
+.mission-trace h4 {margin:16px 0 7px;color:var(--accent-ink);font-size:12px;text-transform:uppercase;letter-spacing:.08em}
+.mission-trace ol {margin:0;padding:0 0 0 5px}
+.mission-trace li {
+  position:relative;display:grid;grid-template-columns:auto 1fr auto;align-items:center;
+  gap:8px;padding:7px 0 7px 15px;border-inline-start:2px solid #8875ea40;font-size:13px;
+}
+.mission-trace li::before {
+  position:absolute;content:"";left:-5px;width:8px;height:8px;background:#9383dc;border-radius:50%;
+}
+.mission-trace li:first-child::before {background:#36bb95;box-shadow:0 0 0 4px #36bb9522}
+.mission-trace time {font-size:12px;font-variant-numeric:tabular-nums;color:var(--muted-foreground,currentColor)}
+.mission-trace small {white-space:nowrap;text-transform:none}
+.mission-trace details {margin-top:14px;font-size:13px}
+.mission-trace summary {cursor:pointer;font-weight:600}
+.mission-trace code {display:block;padding:3px 0;font-size:12px}

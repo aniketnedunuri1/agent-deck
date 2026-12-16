@@ -228,3 +228,7 @@
 .living-landmark {transform:translate(-50%,-100%)}
 .living-away {top:100%;left:50%;background:#ffcf59;color:#232440}
 .living-away small {display:block;text-transform:capitalize;font-size:inherit;font-weight:500}
+.living-key {display:flex;flex-wrap:wrap;gap:4px 16px;padding:6px 12px;font-size:12px}
+.living-key div {display:flex;gap:6px}
+.living-key dt {font-weight:600;color:#ffcf59}
+.living-key dd {margin:0}

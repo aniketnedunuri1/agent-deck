@@ -8,7 +8,7 @@ import { projectKey, readMemory } from "@/lib/server/project-memory";
 import { validAssignment,validCrew } from "@/lib/mission-agents";
 import { deliver } from "@/lib/server/mission-delivery";
 import { guard } from "@/lib/server/guard";
-import { activeMission, followUpLimit, type Mission } from "@/lib/missions";
+import { activeMission, followUpLimit, prepareMissionTrace, type Mission } from "@/lib/missions";
 import { teamAgents, reviewModes } from "@/lib/teams";
 import { boardMessages, publish } from "../../../../scripts/mission-board.mjs";
 import { resolveMissionMode } from "../../../../scripts/qa-plan.mjs";
@@ -235,6 +235,7 @@ export async function POST(req:Request) {
     const worker=path.join(process.cwd(),"scripts","mission-worker.mjs");
     if(!await exists(worker)) return fail("Missing mission worker",500);
     for(const job of m.jobs) delete job.activity;
+    prepareMissionTrace(m);
     m.runId=randomUUID();
     await write(m);
     const child=spawn("/bin/zsh",["-lic",'exec node "$1" "$2"',"agent-deck",worker,dir],{detached:true,stdio:"ignore"});

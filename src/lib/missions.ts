@@ -16,6 +16,7 @@ export type Job = {
 };
 export type ToolGroup = {time:number; operation:"read"|"search"|"test"|"edit"|"shell"; count:number};
 export type Mission = {
+  preflight?:boolean; preflightResult?:string;
   plannedCount?:number; npmLock?:boolean;
   traces?:Record<string,ToolGroup[]>; traceStart?:number;
   id:string; runId?:string; goal:string; cwd:string; base:string; branch:string; workspace:string;

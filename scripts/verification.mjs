@@ -253,3 +253,47 @@ export async function projectChecks(mission,install,stopped,add) {
     (install?" Check required tools and lifecycle scripts. npm ci ran with scripts disabled.":"")});
   await verify({task:{cwd,resolvedMode:mission.resolvedMode},browser:false,stopped,before:new Map(mission.baseline),add});
 }
+
+// Run the selected checks once at the original SHA. Builds and tests can write
+// files, so never run the baseline in a builder or the integration checkout.
+export async function missionPreflight(m,git,stopped,log) {
+  if(!m.preflight || m.preflightResult || m.resolvedMode==="code")return;
+  const cwd=path.join(path.dirname(m.workspace),"baseline-"+Date.now());
+  const results=[];
+  const record=check=>{
+    if(check.name==="Test files changed")return;
+    results.push(check.name+" "+check.status);
+    log([check.name,check.status,check.command,check.detail].filter(Boolean).join("\n"));
+  };
+  log("Checking mission base "+m.base.slice(0,10));
+  git(m.cwd,"worktree","add","--detach",cwd,m.base);
+  try {
+    const {npmLock}=await dependencies(cwd);
+    if(m.installBuilders && npmLock) {
+      const install=await installDependencies(cwd,stopped);
+      record(install);
+      if(install.status!=="passed")throw Error("Baseline npm ci failed. See Preflight in the activity log before retrying.");
+    }
+    if(stopped())throw Error("Stopped");
+    const {missing}=await dependencies(cwd);
+    if(missing) {
+      if(m.installBuilders && npmLock)throw Error(missing+" Check the lockfile and required tools.");
+      record(skipped("Baseline checks",missing));
+    } else {
+      await verify({task:{cwd,resolvedMode:m.resolvedMode},browser:false,stopped,add:record});
+    }
+    if(stopped())throw Error("Stopped");
+    m.preflightResult="Base "+m.base.slice(0,10)+" · "+results.join(" · ");
+    log(m.preflightResult);
+  } finally {
+    try {git(m.cwd,"worktree","remove",cwd);}
+    catch {log("Retained baseline checkout with generated changes at "+cwd);}
+  }
+}
+
+export async function environmentNotice(cwd) {
+  const sample=await fs.readFile(path.join(cwd,".env.example"),"utf8").catch(()=>"");
+  const names=new Set([...sample.matchAll(/^\s*(?:export\s+)?([A-Za-z_]\w*)\s*=/gm)].map(match=>match[1]));
+  const absent=[...names].filter(name=>!process.env[name]).length;
+  return absent ? absent+" example environment variable(s) absent from the worker process. Check project requirements. Never copy secrets." : "";
+}

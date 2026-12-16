@@ -6,7 +6,7 @@ import { boardContext, connectBuilder, publish } from "./mission-board.mjs";
 import { chooseBuilders, weights, reserve } from "./mission-capacity.mjs";
 import { quotaTracker } from "./mission-quota.mjs";
 import { jobActivity, runAgent } from "./agent-runner.mjs";
-import { dependencies, installDependencies, instructions, testSnapshot, projectChecks } from "./verification.mjs";
+import { environmentNotice, missionPreflight, dependencies, installDependencies, instructions, testSnapshot, projectChecks } from "./verification.mjs";
 import { missionVerdict } from "./qa-plan.mjs";
 
 const dir=process.argv[2], file=path.join(dir,"state.json");
@@ -145,7 +145,13 @@ async function build(job) {
         job.setup="Dependency install failed (scripts disabled).";
         throw Error(job.setup+" "+result.detail);
       }
-      job.setup=(await dependencies(cwd)).missing||"npm ci complete · scripts disabled";
+      const {missing}=await dependencies(cwd);
+      if(missing)throw Error(missing+" Check the lockfile and required tools.");
+      job.setup="npm ci complete · scripts disabled";
+    }
+    if(m.preflight) {
+      job.setup=[job.setup,await environmentNotice(cwd),m.preflightResult].filter(Boolean).join(" · ");
+      save();
     }
     if(stopped())throw Error("Stopped");
     const channel=connectBuilder(dir,cwd,role);
@@ -297,6 +303,9 @@ async function execute() {
   delete m.head;
   if (m.resolvedMode!=="code" && !m.baseline) m.baseline=[...await testSnapshot(main)];
   save("running");
+  if(checkpoint())return;
+  await missionPreflight(m,git,stopped,text=>log("Preflight",text));
+  if(checkpoint())return;
   if(!await dispatch())return;
   if (checkpoint()) return;
   m.head=git(main,"rev-parse","HEAD");
@@ -318,6 +327,7 @@ async function execute() {
     "Browser QA is disabled. Do not start a preview or browser. Report any unverified behavior. Never install packages or use another checkout’s dependencies.",
     "If there is a reusable project-specific lesson, end with one line beginning PROJECT LESSON: followed by a concise fact or pitfall grounded in the code. Omit credentials, personal details, commands and task-specific status. Skip the line when there is no durable lesson.",
     m.goal,"Latest guidance applies to its assigned revision only",m.guidance||"","Plan",JSON.stringify(m.jobs.map(({title,depends,revision})=>({title,depends,revision}))),
+    m.preflightResult||"No baseline checks recorded.",
     "Checks",JSON.stringify(m.checks.map(({name,status})=>({name,status}))),m.diff,
     "Combined diff (first 48000 characters)",patch
   ].join("\n"),true);

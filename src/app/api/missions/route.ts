@@ -139,7 +139,7 @@ export async function POST(req:Request) {
       }
       const resolvedMode=resolveMissionMode(b.mode,b.goal);
       m={id,cwd,base,memory,crew:b.crew,goal:b.goal.trim(),builder:b.builder,reviewer:b.reviewer,created:Date.now(),updated:Date.now(),
-        resolvedMode,installBuilders:b.installBuilders===true&&b.install===true&&resolvedMode!=="code",install:b.install===true && resolvedMode!=="code",branch:"mission/"+id.slice(0,12),
+        resolvedMode,preflight:resolvedMode!=="code",installBuilders:b.installBuilders===true&&b.install===true&&resolvedMode!=="code",install:b.install===true && resolvedMode!=="code",branch:"mission/"+id.slice(0,12),
         workspace:path.join(await fs.realpath(dir),"combined"),jobs:[],events:[],status:"planning"};
     } else {
       const current=await read(id);

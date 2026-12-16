@@ -28,6 +28,7 @@ import {
   Users,
   Map as MissionMap,
 } from "lucide-react";
+import { WorkflowInbox } from "./workflow-inbox";
 import { RenameChat } from "./rename-session";
 import { Missions, useMissionHistory } from "./missions";
 import { TeamTasks, useTeamHistory } from "./team-tasks";
@@ -271,6 +272,7 @@ export function Deck() {
             <NavRow icon={Users} label="Team tasks" active={!!teamView}
               count={teams.tasks.filter(t=>runningTeam(t) || t.status==="ready").length}
               onClick={()=>{showTeam("list");void teams.refresh();}}/>
+            <WorkflowInbox/>
             <p className="mt-4 px-3 pb-2 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">Status</p>
             {statusNav.map((n) => {
               const c =

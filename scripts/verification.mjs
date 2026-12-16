@@ -227,3 +227,29 @@ export async function verify(options) {
   }
   if (options.browser!==false && !stopped() && ["browser","full"].includes(mode)) await browserChecks(options,pkg,manager);
 }
+
+export async function dependencies(cwd) {
+  const exists=name=>fs.stat(path.join(cwd,name)).then(()=>true,()=>false);
+  const pkg=await fs.readFile(path.join(cwd,"package.json"),"utf8").then(JSON.parse).catch(()=>null);
+  const npmLock=!!pkg&&await exists("package-lock.json");
+  const deps={...pkg?.dependencies,...pkg?.devDependencies};
+  const missing=deps.typescript&&!await exists("node_modules/.bin/tsc")?"TypeScript":
+    Object.keys(deps).length&&!await exists("node_modules")?"node_modules":"";
+  return {npmLock,missing:missing?"Missing "+missing+" in this isolated worktree. Git omits ignored dependencies.":""};
+}
+
+export const installDependencies=(cwd,stopped)=>checkCommand(cwd,"Install dependencies",
+  ["npm","ci","--include=dev","--ignore-scripts","--no-audit","--no-fund"],stopped);
+
+export async function projectChecks(mission,install,stopped,add) {
+  const cwd=mission.workspace;
+  if(install) {
+    const result=await installDependencies(cwd,stopped);
+    add(result);
+    if(result.status!=="passed"||stopped())return;
+  }
+  const {missing}=await dependencies(cwd);
+  if(missing)return add({name:"Dependencies",status:"failed",detail:missing+
+    (install?" Check required tools and lifecycle scripts. npm ci ran with scripts disabled.":"")});
+  await verify({task:{cwd,resolvedMode:mission.resolvedMode},browser:false,stopped,before:new Map(mission.baseline),add});
+}

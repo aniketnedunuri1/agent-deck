@@ -57,6 +57,17 @@ test("QA receives the last builder's work and hands off to review",()=>{
   assert.equal(villageStations(m)[4].state,"blocked");
 });
 
+test("setup failure blocks QA independently of a passing reviewer",()=>{
+  const m=mission("ready","done");
+  m.checks=[{name:"Dependencies",status:"failed"}];
+  m.verdict="Setup blocked";
+  m.review="VERDICT: PASS\nNo code defects.";
+  const stations=villageStations(m);
+  assert.equal(stations[3].state,"blocked");
+  assert.equal(stations[4].state,"done");
+  assert.match(stations[4].work,/PASS/);
+});
+
 test("board replies clear only their own question",()=>{
   const question={id:"q",kind:"question",author:"Builder 3"};
   const other={...question,id:"other"};

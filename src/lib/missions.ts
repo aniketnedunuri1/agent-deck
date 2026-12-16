@@ -7,6 +7,7 @@ export const missionLabels = {
 };
 export const followUpLimit=2;
 export type Job = {
+  revision?:"repair"|"scope"; setup?:string;
   size?:"small"|"medium"|"large";
   addedByPlanner?:boolean; reason?:string;
   activity?:{kind:"reading"|"editing"|"testing"|"terminal"; marker:number};
@@ -15,6 +16,7 @@ export type Job = {
 };
 export type ToolGroup = {time:number; operation:"read"|"search"|"test"|"edit"|"shell"; count:number};
 export type Mission = {
+  plannedCount?:number; npmLock?:boolean;
   traces?:Record<string,ToolGroup[]>; traceStart?:number;
   id:string; runId?:string; goal:string; cwd:string; base:string; branch:string; workspace:string;
   capacity?:{batch?:number;cpu?:number|null;pressure?:"normal"|"high"|"unknown";time:number;providers:Partial<Record<TeamAgent,{
@@ -27,7 +29,7 @@ export type Mission = {
   memory?:string; lesson?:string;
   recheck?:{id:string;time:number;job:number;checks:Check[]};
   head?:string; diff?:string; review?:string; verdict?:string; checks?:Check[]; resolvedMode:TeamTask["resolvedMode"];
-  install:boolean; events:{phase?:"start"|"result";time:number;role:string;text:string;tokens?:number;cost?:number}[];
+  installBuilders?:boolean; install:boolean; events:{head?:string; runId?:string; checks?:Check[]; phase?:"start"|"result";time:number;role:string;text:string;tokens?:number;cost?:number}[];
 };
 export const activeMission=(m:Pick<Mission,"status">)=>["planning","running","verifying","reviewing"].includes(m.status);
 

@@ -66,8 +66,11 @@ export function villageStations(m?:Mission, preferred?:ReadonlyMap<string,number
     checks.some(c=>c.status!=="passed")?"blocked":
     status==="reviewing"||reviewed||interruptedReview?"done":pending;
   const checkSummary=checks.map(c=>c.name+" · "+c.status).join(", ");
+  // The aggregate verdict includes QA failures even when code review passed.
+  const reviewPassed=m?.review?/^VERDICT: PASS\s*$/i.test(m.review.split("\n")[0]):
+    m?.verdict==="Checks passed"||m?.verdict==="Review only";
   const reviewer:State=status==="reviewing"&&integrated?"working":
-    reviewed?(m?.verdict==="Checks passed"||m?.verdict==="Review only"?"done":"blocked"):pending;
+    reviewed?(reviewPassed?"done":"blocked"):pending;
 
   // Keep both members of a wave visible while one waits for the other's patch.
   const priority={working:0,built:1,failed:2,waiting:3,done:4};
@@ -127,7 +130,7 @@ export function villageStations(m?:Mission, preferred?:ReadonlyMap<string,number
     ...builders,
     {role:"QA",state:qa,work:checkSummary||(qa==="skipped"?"No verification ran":"Verify combined work"),
       from:lastWorkshop,sourceRole:lastBuilder},
-    {role:"Reviewer",state:reviewer,work:m?.verdict||(qa==="skipped"?"Review combined work":"Review combined work and QA results"),
+    {role:"Reviewer",state:reviewer,work:m?.review?.split("\n")[0]||m?.verdict||(qa==="skipped"?"Review combined work":"Review combined work and QA results"),
       from:qa==="skipped"?lastWorkshop:3,sourceRole:qa==="skipped"?lastBuilder:"QA"},
   ];
 }

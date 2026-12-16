@@ -9,9 +9,10 @@ import { validAssignment,validCrew } from "@/lib/mission-agents";
 import { deliver } from "@/lib/server/mission-delivery";
 import { guard } from "@/lib/server/guard";
 import { activeMission, followUpLimit, prepareMissionTrace, type Mission } from "@/lib/missions";
+import { originalCount } from "@/lib/mission-summary";
 import { teamAgents, reviewModes } from "@/lib/teams";
 import { boardMessages, publish } from "../../../../scripts/mission-board.mjs";
-import { resolveMissionMode } from "../../../../scripts/qa-plan.mjs";
+import { missionVerdict, resolveMissionMode } from "../../../../scripts/qa-plan.mjs";
 
 const root=path.join(os.homedir(),"Library","Application Support","Agent Deck","missions-v1");
 const valid=(id:string)=>typeof id==="string" && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(id);
@@ -68,14 +69,7 @@ export async function GET(req:Request) {
     for(const post of messages) {
       if(post.author!=="Planner" || post.kind!=="update" || post.text.length!==600)continue;
       const tasks=m.jobs.map((job,i)=>(i+1)+". "+job.title);
-      const original=m.events.find(e=>e.role==="Planner"&&e.text.trim().replace(/^```(?:json)?\s*/i,"").startsWith("["));
-      let count=tasks.length;
-      if(original) {
-        try {
-          const plan=JSON.parse(original.text.trim().replace(/^```(?:json)?\s*/i,"").replace(/\s*```$/,""));
-          if(Array.isArray(plan))count=plan.length;
-        } catch { /* Fall back to the stored tasks. */ }
-      }
+      const count=originalCount(m);
       if(tasks.join(" · ").startsWith(post.text))post.text=tasks.slice(0,count).join("\n\n");
     }
     if(activeMission(m)) {
@@ -90,6 +84,7 @@ export async function GET(req:Request) {
       }));
       m.edits=edits;
     }
+    if(m.npmLock===undefined&&m.status==="ready")m.npmLock=await exists(path.join(m.workspace,"package-lock.json"));
     return reply({mission:m,messages});
   }
   const list=[];
@@ -144,7 +139,7 @@ export async function POST(req:Request) {
       }
       const resolvedMode=resolveMissionMode(b.mode,b.goal);
       m={id,cwd,base,memory,crew:b.crew,goal:b.goal.trim(),builder:b.builder,reviewer:b.reviewer,created:Date.now(),updated:Date.now(),
-        resolvedMode,install:b.install===true && resolvedMode!=="code",branch:"mission/"+id.slice(0,12),
+        resolvedMode,installBuilders:b.installBuilders===true&&b.install===true&&resolvedMode!=="code",install:b.install===true && resolvedMode!=="code",branch:"mission/"+id.slice(0,12),
         workspace:path.join(await fs.realpath(dir),"combined"),jobs:[],events:[],status:"planning"};
     } else {
       const current=await read(id);
@@ -173,20 +168,33 @@ export async function POST(req:Request) {
         await fs.writeFile(path.join(dir,b.action),"");
         return reply({mission:await read(id)});
       }
-      if(b.action==="recheck" && ["ready","approved"].includes(m.status)) {
-        if(!["browser","full"].includes(m.resolvedMode||"")||!Number.isInteger(b.job)||!m.jobs[b.job]?.report)
+      const project=b.action==="retryChecks";
+      if((project&&m.status==="ready")||(b.action==="recheck"&&["ready","approved"].includes(m.status))) {
+        if(project) {
+          if(!["testing","full"].includes(m.resolvedMode??"")||!m.review)return fail("No project checks to retry.");
+          if(b.head!==m.head)return fail("Reload the latest review before retrying.",409);
+        } else if(!["browser","full"].includes(m.resolvedMode||"")||!Number.isInteger(b.job)||!m.jobs[b.job]?.report)
           return fail("Select a builder with a browser flow.");
         if(!m.head||await gitHead(m)!==m.head)return fail("The branch changed since review.",409);
         const run=randomUUID();
         const output=path.join(dir,run);
-        await fs.mkdir(output,{mode:0o700});
+        if(!project)await fs.mkdir(output,{mode:0o700});
         const worker=path.join(process.cwd(),"scripts","browser-recheck.mjs");
-        const {stdout}=await promisify(execFile)("/bin/zsh",["-lic",'exec node "$1" "$2" "$3" "$4"',"agent-deck",worker,dir,output,String(b.job)]);
+        const {stdout}=await promisify(execFile)("/bin/zsh",["-lic",'exec node "$1" "$2" "$3" "$4"',"agent-deck",worker,dir,output,project?(b.install===true?"install":"project"):String(b.job)]);
         const result=JSON.parse(stdout.trim().split("\n").at(-1)||"{}");
-        if(result.error||!result.checks?.length)return fail(result.error||"Browser returned no evidence.",409);
-        m.recheck={id:run,time:Date.now(),job:b.job,checks:result.checks};
+        if(result.error||!result.checks?.length)return fail(result.error||"No check results returned.",409);
+        if(await gitHead(m)!==m.head)return fail("The branch changed during checks.",409);
         m.updated=Date.now();
-        m.events.push({role:"QA",time:m.updated,text:"Browser recheck · Builder "+(b.job+1)+" · "+result.checks.map((c:{name:string;status:string})=>c.name+" "+c.status).join(", ")});
+        const summary=result.checks.map((c:{name:string;status:string})=>c.name+" "+c.status).join(", ");
+        if(project) {
+          m.events.push({role:"QA",time:m.updated,head:m.head,runId:run,checks:m.checks,text:"Project checks retried · "+summary});
+          const browser=m.checks?.filter(c=>["Browser","Desktop","Mobile","Interaction"].includes(c.name))??[];
+          m.checks=[...result.checks,...browser];
+          m.verdict=missionVerdict(m.review,m.checks,m.resolvedMode);
+        } else {
+          m.recheck={id:run,time:m.updated,job:b.job,checks:result.checks};
+          m.events.push({role:"QA",time:m.updated,text:"Browser recheck · Builder "+(b.job+1)+" · "+summary});
+        }
         await write(m);
         return reply({mission:m});
       }
@@ -212,11 +220,13 @@ export async function POST(req:Request) {
         };
         m.reviewer=b.reviewAssignment.agent;
       }
-      const guidance=typeof b.guidance==="string"?b.guidance.trim().slice(0,4000):"";
+      const guidance=typeof b.guidance==="string"?b.guidance.trim():"";
+      if(guidance.length>64000)return fail("Guidance exceeds 64,000 characters. Shorten it before continuing.");
       if(m.status==="ready") {
         if(!guidance) return fail("Describe the changes to request.");
         delete m.followUpLimit; // A requested revision authorizes one specific task.
-        m.jobs.push({title:guidance,depends:m.jobs.map((_,i)=>i+1),state:"waiting"});
+        m.plannedCount??=originalCount(m);
+        m.jobs.push({revision:b.revision==="scope"?"scope":"repair",title:guidance,depends:m.jobs.map((_,i)=>i+1),state:"waiting"});
       }
       if(guidance) {
         Object.assign(m,{guidance});

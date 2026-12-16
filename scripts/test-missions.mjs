@@ -84,6 +84,14 @@ if(input.startsWith("Plan a coding")) {
   if(input.includes("quota drop")&&name==="alpha")fs.writeFileSync(process.env.HOME+"/quota","99");
   fs.writeFileSync(name+".txt","sample");
   if(input.includes("collision")&&name!=="combine") fs.writeFileSync("shared.txt",name);
+  if(name==="revision"&&input.includes("local dependency")) {
+    fs.writeFileSync(".gitignore","node_modules/");
+    fs.mkdirSync("fixture");
+    fs.writeFileSync("fixture/package.json",JSON.stringify({name:"fixture",version:"1.0.0"}));
+    const dependencies={fixture:"file:fixture"};
+    fs.writeFileSync("package.json",JSON.stringify({dependencies,scripts:{postinstall:"exit 1",test:"node --test"}}));
+    fs.writeFileSync("package-lock.json",JSON.stringify({lockfileVersion:3,packages:{"":{dependencies},fixture:{version:"1.0.0"},"node_modules/fixture":{resolved:"fixture",link:true}}}));
+  }
   if(name==="combine") {
     fs.writeFileSync("combined.txt","combined");
     fs.writeFileSync("sum.test.js","require('node:test')('addition',()=>require('node:assert').equal(1+1,2))");
@@ -133,13 +141,16 @@ setTimeout(()=>{
   const start={action:"start",cwd:project,builder:"codex",reviewer:"claude",goal:"add sum",mode:"testing"};
   async function until(id,expected) {
     let m;
-    for(let n=0;n<250;n++) {
+    // A zero launch budget is a deliberate wait, not a stuck worker.
+    let loadWait=0;
+    for(let n=0;n<250+loadWait;n++) {
       m=(await (await fetch(url+"?id="+id,{headers})).json()).mission;
       if(m.status===expected || (expected==="parallel"&&m.jobs.filter(j=>j.state==="working").length===2)) return m;
       if(m.status==="failed") break;
+      if(m.status==="running"&&m.capacity?.batch===0&&loadWait<750)loadWait++;
       await wait(80);
     }
-    assert.fail(JSON.stringify([expected,m.status,m.error,m.jobs,m.checks]));
+    assert.fail(JSON.stringify([expected,m.status,m.error,m.capacity,m.jobs,m.checks]));
   }
   assert.equal((await fetch(url)).status,403);
   async function memory(cwd,fields={},status=200) {
@@ -182,8 +193,29 @@ setTimeout(()=>{
   assert.equal(git("show",ready.branch+":README"),"base");
   const diff=await (await fetch(url+"?id="+id+"&diff=1",{headers})).json();
   assert.match(diff.patch,/combined.txt/);
-  await post({action:"resume",id,guidance:"revision"});
-  await until(id,"ready");
+  const guidance="revision\n"+"x".repeat(4100)+" local dependency";
+  const appended=await post({action:"resume",id,guidance,revision:"scope"});
+  assert.deepEqual(appended.jobs.slice(0,3),ready.jobs);
+  assert.deepEqual(appended.jobs[3].depends,[1,2,3]);
+  assert.equal(appended.jobs[3].title,guidance);
+  assert.equal(appended.jobs[3].revision,"scope");
+  const blockedSetup=await until(id,"ready");
+  assert.equal(blockedSetup.verdict,"Setup blocked");
+  const retry={action:"retryChecks",id,head:blockedSetup.head,install:true};
+  const rejectedRetry=async body=>assert.equal((await fetch(url,{method:"POST",headers,body:JSON.stringify(body)})).status,409);
+  await rejectedRetry({...retry,head:ready.head});
+  const dirty=path.join(ready.workspace,"untracked");
+  await fs.writeFile(dirty,"local");
+  await rejectedRetry(retry);
+  await fs.unlink(dirty);
+  const checked=await post(retry);
+  assert.equal(checked.verdict,"Checks passed",JSON.stringify(checked.checks));
+  assert.equal(checked.head,blockedSetup.head);
+  assert.deepEqual(checked.jobs,blockedSetup.jobs);
+  assert.equal(checked.review,blockedSetup.review);
+  assert.deepEqual(checked.events.slice(blockedSetup.events.length).map(e=>e.role),["QA"]);
+  assert.equal(checked.events.at(-1).checks[0].name,"Dependencies");
+  assert.equal(missionProgress(checked).previous.head,ready.head);
   assert.equal(git("show",ready.branch+":revision.txt"),"sample");
   const approved=await post({action:"approve",id});
   assert.equal(approved.status,"approved");

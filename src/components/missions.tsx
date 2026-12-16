@@ -207,7 +207,7 @@ function Launch({installed,folder,home,busy,send}:{installed:AgentId[];folder?:s
       if(picked) setFolder(shortPath(picked,home));
     } catch(e) {toast.error((e as Error).message);}
   }
-  return <form className="space-y-4" onSubmit={e=>{e.preventDefault();if(memoryBusy||!canLaunch)return;send({action:"start",crew,memoryVersion:new FormData(e.currentTarget).get("memoryVersion"),goal,cwd,builder,reviewer,mode,install:install&&plan!=="code"});}}>
+  return <form className="space-y-4" onSubmit={e=>{e.preventDefault();if(memoryBusy||!canLaunch)return;send({action:"start",crew,memoryVersion:new FormData(e.currentTarget).get("memoryVersion"),goal,cwd,builder,reviewer,mode,install:install&&plan!=="code",installBuilders:install});}}>
     <div className="space-y-1.5">
       <label htmlFor="objective" className="font-medium">Mission objective</label>
       <Textarea id="objective" placeholder="What should your team build?" required maxLength={8000} value={goal} onChange={e=>setGoal(e.target.value)}/>
@@ -227,8 +227,9 @@ function Launch({installed,folder,home,busy,send}:{installed:AgentId[];folder?:s
     </div>:<p>Install Codex or Claude Code to start a mission.</p>}
     {plan!=="code"&&<label className="flex items-center gap-2 text-xs">
       <input type="checkbox" checked={install} onChange={e=>setInstall(e.target.checked)}/>
-      Install npm dependencies from the lockfile before project checks (lifecycle scripts disabled)
+      Run npm ci in each builder and the combined workspace when a lockfile exists (lifecycle scripts disabled)
     </label>}
+    <p className="mission-note">Browser QA is off. New worktrees exclude ignored node_modules. {plan==="code"?"No automated installs or tests.":!install?"Dependency installation is off.":""}</p>
     <p className="mission-note flex gap-2"><ShieldCheck size={16} className="shrink-0"/>Choose a trusted repo. Agents use your CLI accounts and checks run locally. Approve the plan before builders start making local commits.</p>
     <div className="flex items-center justify-end gap-3 border-t pt-4">
       <Button type="submit" disabled={busy||memoryBusy||!goal.trim()||!cwd.trim()||!canLaunch}>Create plan <ChevronRight/></Button>
@@ -264,23 +265,24 @@ function Board({classic,setClassic,m,busy,send,role,inspect,installed,posts,upda
   const starts=planned&&m.capacity?chooseBuilders(previewJobs,m.capacity,crew.builder).length:0;
   const providers=[...new Set(previewJobs.map(j=>(j.assignment??crew.builder).agent))];
   const validRoles=!planned||[...assignments,reviewAssignment].every(a=>validAssignment(a)&&installed.includes(a.agent));
-  const command=(action:string)=>send({id:m.id,action,guidance,...(planned?{assignments,reviewAssignment,dynamic}:{})});
+  const [revision,setRevision]=useState(()=>m.review&&outcome(m).suggestion?"repair":"scope");
+  const command=(action:string)=>send({id:m.id,action,guidance,revision,...(planned?{assignments,reviewAssignment,dynamic}:{})});
   const events=m.events.filter(e=>!role||role===e.role);
   const total=events.reduce((n,e)=>n+(e.tokens||0),0);
   const costs=events.filter(e=>typeof e.cost==="number");
   const canResume=!active&&m.status!=="approved";
   const {
-    checks,failed,skipped,findings,changes,unverified,unresolved,issue,browserFlow,suggestion
+    items,resolved,setup,checks,failed,skipped,findings,changes,unverified,unresolved,issue,browserFlow,suggestion
   }=useMemo(()=>outcome(m),[m]);
   const [flow,setFlow]=useState(m.recheck?.job??Math.max(0,browserFlow));
   const [decision,decide]=useState<"approve"|"fix"|"reopen"|"">("");
   const [retesting,retest]=useState(false);
   const approved=m.status==="approved",ready=m.status==="ready",finished=approved||ready;
   const content=useRef<HTMLDivElement>(null);
-  const completed=m.jobs.filter(j=>j.state==="done").length;
+
   const canCheck=finished&&checks.some(c=>["Browser","Desktop","Mobile"].includes(c.name))&&!!m.jobs[flow]?.report;
   const go=(next:Page)=>{setPage(next);content.current?.scrollTo(0,0);};
-  const {stage,start,working,previous}=missionProgress(m);
+  const {stage,start,working,previous,counts,reviews}=missionProgress(m);
   const states=taskStates(m);
   const village=useMemo(()=>({...m,checks}),[m,checks]);
   function showQuestion(id:string) {
@@ -302,10 +304,11 @@ function Board({classic,setClassic,m,busy,send,role,inspect,installed,posts,upda
   const stale=active&&!!m.heartbeat&&now-m.heartbeat>20000;
   const previousFindings=previous?reviewFindings(previous.text):[];
   const reviewText=m.status==="reviewing"?"In progress":changes?"Changes requested":unverified?"Review incomplete":m.review?"Reviewer passed":"Queued";
-  const checkText=failed.length?failed.length+" failed":skipped.length?skipped.length+" skipped":
+  const checkText=setup&&failed.length===1?"Setup blocked":failed.length?failed.length+" failed":skipped.length?skipped.length+" skipped":
     mode==="code"?"Off":m.status==="verifying"?"Running checks":checks.length?checks.length+" passed":"Queued";
   const browserPassed=mode==="browser"&&!issue&&["Desktop","Mobile"].every(name=>checks.some(c=>c.name===name&&c.status==="passed"));
   const nextStep=approved?(unresolved?"Reopen review to request fixes.":"Open GitHub to check delivery or publish the approved commit."):
+    ready&&setup?"Restore dependencies and retry checks on this commit. The reviewer’s decision stays in place.":
     ready?(unresolved?"Resolve the findings or review them before approving.":"Review the diff, then decide whether to approve locally."):
     planned?"Review the plan and start the builders. The planner’s model handles final review unless you change the reviewer.":
     m.status==="failed"?"Inspect the blocked step. Retry keeps completed work.":
@@ -313,12 +316,35 @@ function Board({classic,setClassic,m,busy,send,role,inspect,installed,posts,upda
     m.status==="planning"?"The planner is preparing your task list. You’ll approve it before work starts.":
     m.status==="verifying"?(checks.length?"Latest result · "+checks.at(-1)?.name+" "+checks.at(-1)?.status:"Checking the combined branch.") :
     m.status==="reviewing"?"All tasks built. The reviewer is checking the diff against your goal and the results.":
-    m.replanning?"Checking for missing work…":working.length?working.map(i=>"Builder "+(i+1)+" · "+assignmentLabel(assignments[i]??crew.builder)).join(" / "):m.capacity?.batch===0?"Waiting for system resources.":"Combining finished work.";
+    m.replanning?"Checking for missing work…":working.length?working.map(i=>"Builder "+(i+1)+" · "+assignmentLabel(assignments[i]??crew.builder)).join(" / "):m.capacity?.batch===0?(m.capacity.pressure==="high"?"Waiting for memory pressure to drop.":"Waiting for CPU usage to drop."):"Combining finished work.";
   const current=m.stopping?"Stopping…":m.pausing?"Pausing after this stage":approved?"Approved locally":
+    ready&&setup?"Project checks blocked":
     ready?(unresolved?"Run complete · Needs attention":"Run complete · Awaiting approval"):
     m.status==="running"&&m.replanning?"Replanning":m.status==="running"&&previous?"Building revision":missionLabels[m.status];
   const openQuestions=posts.filter(p=>p.kind==="question"&&!posts.some(r=>r.replyTo===p.id)).length;
   const disabled=busy||memoryBusy;
+  const [retrying,setRetrying]=useState(false);
+  async function retryChecks(install:boolean) {
+    setRetrying(true);
+    try {
+      if(guidance===suggestion)setGuidance("");
+      await send({id:m.id,action:"retryChecks",head:m.head,install});
+    }
+    finally {setRetrying(false);}
+  }
+  const recovery=ready&&["testing","full"].includes(mode)&&<div className="space-y-2 rounded-lg border p-3">
+    <p className="mission-note">Rerun project checks on {m.head?.slice(0,8)}. No builders or reviewer run. {m.npmLock&&"Install replaces local node_modules using npm ci with lifecycle scripts disabled."}</p>
+    <div className="flex flex-wrap gap-2">
+      {m.npmLock&&<Button disabled={disabled} variant={setup?"default":"outline"} onClick={()=>retryChecks(true)}>Install dependencies & retry checks</Button>}
+      <Button disabled={disabled} variant="outline" onClick={()=>retryChecks(false)}>Retry checks</Button>
+      {retrying&&<span role="status">Running project checks…</span>}
+    </div>
+  </div>;
+  const browser=checks.filter(c=>["Browser","Desktop","Mobile","Interaction"].includes(c.name));
+  const coverage=browser.length?browser.map(c=>c.name+" "+c.status).join(" · "):"Browser QA off";
+  const newlyFound=items.filter(f=>f.status==="new").length;
+  const stillOpen=items.filter(f=>f.status==="open").length;
+  const delta=[resolved&&resolved+" resolved",newlyFound&&newlyFound+" newly found",stillOpen&&stillOpen+" still open"].filter(Boolean).join(" · ");
   return <div className="mission-desk">
     <nav className="mission-tabs" aria-label="Mission views">
       {pages.filter(name=>name!=="GitHub"||approved).map(name=><button type="button" key={name} aria-pressed={page===name} onClick={()=>go(name)}>
@@ -345,7 +371,7 @@ function Board({classic,setClassic,m,busy,send,role,inspect,installed,posts,upda
           <div className="min-w-0">
             <Village active={page==="Overview"} classic={classic} setClassic={setClassic} mission={village} {...{posts,inspect,showQuestion}}/>
             <div className="flex items-center justify-between gap-3 py-2">
-              <strong className="text-xs">Tasks · {completed}/{m.jobs.length}</strong>
+              <strong className="text-xs">{counts||"Planning"}</strong>
               <div className="flex flex-1 gap-1">{m.jobs.map((j,i)=><span key={i} className="mission-meter" data-state={j.state}/>)}</div>
               <button className="text-xs text-primary" onClick={()=>go("Activity")}>Activity →</button>
             </div>
@@ -384,6 +410,8 @@ function Board({classic,setClassic,m,busy,send,role,inspect,installed,posts,upda
               <b data-warn={!!issue}>{browserPassed?"Desktop + mobile passed":checkText}</b><ChevronRight size={15}/></button>
             <button className="desk-summary" onClick={()=>go("Review")}><ClipboardCheck size={16}/><span>Code review<small className="mission-note block">{assignmentLabel(reviewAssignment)} · Read-only</small></span>
               <b data-warn={changes||unverified}>{findings.length&&changes?findings.length+(findings.length===1?" finding":" findings"):reviewText}</b><ChevronRight size={15}/></button>
+            {planned&&mode!=="code"&&<p className="mission-note">{m.npmLock?(m.install?"Locked npm install enabled.":"Install off. Worktrees start without ignored dependencies."):"No npm lockfile detected. Automatic install unavailable."}</p>}
+            <p className="mission-note">{delta&&delta+" · "}{coverage}{finished&&" · Worker idle"}</p>
             {!!openQuestions&&<button className="text-xs font-semibold text-primary" onClick={()=>go("Board")}>{openQuestions} unanswered on the board →</button>}
           </div>
         </div>
@@ -393,6 +421,7 @@ function Board({classic,setClassic,m,busy,send,role,inspect,installed,posts,upda
           <ChevronRight size={16}/>
         </button>}
         {issue&&<button className="desk-warning" onClick={()=>go("Checks")}><TriangleAlert size={17}/><span><strong>{issue.name} · {issue.status}</strong> {problem(issue)}</span><ChevronRight size={16}/></button>}
+        {(setup||retrying)&&recovery}
         {m.error&&<details className="desk-warning"><summary>{brief(m.error)} · Details</summary><pre>{m.error}</pre></details>}
         {finished&&<button className="desk-branch" onClick={()=>go("Review")}>
           <GitBranch size={16}/><strong>{m.branch}</strong><code>{m.head?.slice(0,8)}</code>
@@ -412,12 +441,13 @@ function Board({classic,setClassic,m,busy,send,role,inspect,installed,posts,upda
           {m.jobs.map((job,i)=><details key={i} className="desk-job">
             <summary>
               <span className="mission-number">{job.state==="done"?<Check size={14}/>:i+1}</span>
-              <span className="min-w-0 flex-1 truncate">{job.addedByPlanner&&"Follow-up · "}{brief(job.title)}</span>
+              <span className="min-w-0 flex-1 truncate">{job.revision==="scope"?"Scope change · ":job.revision?"Repair · ":job.addedByPlanner&&"Follow-up · "}{brief(job.title)}</span>
               <span className="mission-note capitalize">{states[i]}{job.state==="built"&&" · integration"}</span><ChevronRight size={15}/>
             </summary>
             <div className="space-y-2 px-2 pb-3">
               <p className="mission-note">{assignmentLabel(assignments[i]??crew.builder)} · {job.size&&job.size+" · "}{job.depends.length?"After "+job.depends.map(d=>"#"+d).join(", "):"Independent"} {job.commit&&" · "+job.commit.slice(0,8)}</p>
               <p className="whitespace-pre-wrap break-words">{job.title}</p>
+              {job.setup&&<p className="mission-note">{job.setup}</p>}
               {job.reason&&<p className="mission-note break-words">Why this builder was added · {job.reason}</p>}
               {job.error&&<pre>{job.error} {job.path}</pre>}
               {job.report&&<details><summary>Builder report</summary><pre>{job.report}</pre></details>}
@@ -431,6 +461,8 @@ function Board({classic,setClassic,m,busy,send,role,inspect,installed,posts,upda
         <h3>{mode==="code"?"Automated checks":checkLabel} · {checkText}</h3>
         <p>{checkPlan[mode]}</p>
         {issue&&<div className="desk-warning"><TriangleAlert size={16}/><span>{problem(issue)}</span></div>}
+        {recovery}
+        {m.events.filter(e=>e.role==="QA"&&e.head===m.head&&e.checks).reverse().map(e=><details key={e.runId}><summary>Before retry · {new Date(e.time).toLocaleString()}</summary><Results id={m.id} checks={e.checks??[]} api="/api/missions"/></details>)}
         {canCheck&&<div className="rounded-lg border p-3">
           <div className="flex flex-wrap items-end justify-between gap-2">
             <Choice label="Browser flow" value={String(flow)} items={Object.fromEntries(m.jobs.flatMap((j,i)=>j.report?[[String(i),"Builder "+(i+1)+(j.report.includes("```deck-browser")?"":" · page only")]]:[]))} change={v=>setFlow(Number(v))}/>
@@ -453,15 +485,24 @@ function Board({classic,setClassic,m,busy,send,role,inspect,installed,posts,upda
           <p>The reviewer checks every planned task against the combined code, your objective and check results. It cannot edit the code.</p>
           <button className="text-left text-primary" onClick={()=>go("Checks")}>{checkLabel} · {checkPlan[mode]} →</button>
         </div>
+        <p>{counts} · Project checks · {checkText} · {coverage}</p>
+        {issue&&<p className="desk-warning">{problem(issue)}</p>}
+        {setup&&recovery}
         {m.review&&<>
-          {findings.length>0&&<ol className="list-decimal space-y-2 pl-5">{findings.map((f,i)=><li key={i}>{f}</li>)}</ol>}
-          <details open={!findings.length}><summary>Full review · {assignmentLabel(reviewAssignment)}</summary><pre>{m.review}</pre></details>
+          {delta&&<strong>{delta}</strong>}
+          {items.length>0&&<ol className="list-decimal space-y-2 pl-5">{items.map((f,i)=><li className="break-words" key={i}>
+            {f.id&&<small className="mission-note block">{[f.id,f.status==="new"?"Newly found":"Still open",f.severity,f.location].filter(Boolean).join(" · ")}</small>}{f.title}
+          </li>)}</ol>}
+          <details open={!items.length}><summary>Full review · {assignmentLabel(reviewAssignment)}</summary><pre>{m.review}</pre></details>
         </>}
-        {previous&&<div className="space-y-2 rounded-lg border p-3">
-          <strong>Previous review · {new Date(previous.time).toLocaleString()}</strong>
-          {previousFindings.length>0&&<ol className="list-decimal space-y-1 pl-5">{previousFindings.map((f,i)=><li key={i}>{f}</li>)}</ol>}
-          <details open={!previousFindings.length}><summary>Read previous report</summary><pre>{previous.text}</pre></details>
-        </div>}
+        {reviews.length>0&&<details className="space-y-2 rounded-lg border p-3">
+          <summary>Review history · {reviews.length} earlier</summary>
+          {reviews.map((r,i)=><details key={r.runId??i}>
+            <summary>{new Date(r.time).toLocaleString()} · {r.head?.slice(0,8)} {r.text.split("\n")[0]}</summary>
+            {r.checks&&<p className="mission-note">{r.checks.map(c=>c.name+" "+c.status).join(" · ")}</p>}
+            <pre>{r.text}</pre>
+          </details>)}
+        </details>}
         <div className="rounded-lg border p-3">
           <p className="break-all font-mono text-xs">{m.branch} · {m.head?.slice(0,8)||m.base.slice(0,8)}</p>
           <p className="mission-note mt-1">Mission work lives on this branch. Approval only records a decision in Agent Deck.</p>
@@ -499,16 +540,17 @@ function Board({classic,setClassic,m,busy,send,role,inspect,installed,posts,upda
     <div className="desk-footer">
       {decision?<div className="space-y-2">
         {decision==="fix"?<>
-          <strong>Request changes</strong>
-          <Textarea className="max-h-32" aria-label="Changes to request" value={guidance} onChange={e=>setGuidance(e.target.value)} maxLength={4000} placeholder="What should the builder change?"/>
-          <p className="mission-note">Starts a builder and review{mode==="testing"||mode==="full"?" with project checks":""}. Browser QA is off. Uses CLI quota.</p>
+          <Choice label="Request changes" value={revision} items={{repair:"Fix findings",scope:"Change scope"}} change={setRevision}/>
+          <Textarea className="max-h-32" aria-label="Changes to request" value={guidance} onChange={e=>setGuidance(e.target.value)} placeholder="What should the builder change?"/>
+          {guidance.length>64000&&<p role="alert">Shorten this request to 64,000 characters. Nothing has been sent.</p>}
+          <p className="mission-note">One new builder handles the entire request. Completed tasks stay done. {mode==="testing"||mode==="full"?"Project checks run again. ":""}A fresh review of the combined branch can uncover older issues. Uses CLI quota. Browser QA is off.</p>
         </>:decision==="approve"?<>
           <strong>{unresolved?"Approve with unresolved issues?":"Record local approval?"}</strong>
           <p className="mission-note">Saves your decision for {m.head?.slice(0,8)}. Your working branch and installed app stay unchanged. Nothing is pushed.</p>
         </>:<><strong>Reopen this review?</strong><p className="mission-note">Removes the approval and lets you request fixes. Keeps all commits. No agents start.</p></>}
         <div className="flex justify-end gap-2">
           <Button variant="ghost" disabled={busy} onClick={()=>decide("")}>Cancel</Button>
-          <Button className="mission-gold" disabled={disabled||(decision==="fix"&&!guidance.trim())} onClick={()=>command(decision==="fix"?"resume":decision)}>
+          <Button className="mission-gold" disabled={disabled||(decision==="fix"&&(!guidance.trim()||guidance.length>64000))} onClick={()=>command(decision==="fix"?"resume":decision)}>
             {decision==="fix"?"Start revision":decision==="approve"?"Confirm approval":"Confirm reopen"}
           </Button>
         </div>
@@ -531,7 +573,7 @@ function Board({classic,setClassic,m,busy,send,role,inspect,installed,posts,upda
           {approved&&page!=="Review"&&page!=="GitHub"&&<Button variant="outline" onClick={()=>go("Review")}>{changes?"See findings":"View changes"}</Button>}
           {approved&&page!=="GitHub"&&<Button className="mission-gold" onClick={()=>go("GitHub")}>GitHub →</Button>}
           {ready&&<>
-            <Button disabled={disabled} className={unresolved?"mission-gold":""} onClick={()=>{if(!guidance)setGuidance(suggestion);decide("fix");}}>Request changes</Button>
+            <Button disabled={disabled} className={unresolved&&!setup?"mission-gold":""} onClick={()=>{if(!guidance)setGuidance(suggestion);decide("fix");}}>Request changes</Button>
             <Button disabled={disabled} variant={unresolved?"outline":"default"} className={unresolved?"":"mission-gold"} onClick={()=>decide("approve")}>Approve locally</Button>
           </>}
         </div>
@@ -577,7 +619,7 @@ export function Missions({close,installed,home,folder,initial,monitor}:{initial:
     try {
       const {mission}=await request(body);
       setMission(mission);setView(mission.id);setRole("");
-      if((body as {action:string}).action!=="recheck")setPage("Overview");
+      if(!["recheck","retryChecks"].includes((body as {action:string}).action))setPage("Overview");
       document.querySelector(".mission-panel")?.scrollTo(0,0);
     } catch(e) {setError((e as Error).message);}
     finally {setBusy(false);}

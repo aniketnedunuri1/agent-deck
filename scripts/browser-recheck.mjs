@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { verify } from "./verification.mjs";
+import { verify, projectChecks, dependencies } from "./verification.mjs";
 
 const [dir,output,index]=process.argv.slice(2);
 const mission=JSON.parse(readFileSync(path.join(dir,"state.json"),"utf8"));
@@ -14,7 +14,10 @@ function validate() {
 try {
   validate();
   const checks=[];
-  await verify({task:{cwd,resolvedMode:"browser",build:mission.jobs[Number(index)].report},
+  if(index==="install"||index==="project") {
+    if(index==="install"&&!(await dependencies(cwd)).npmLock)throw Error("No npm lockfile in this worktree.");
+    await projectChecks(mission,index==="install",()=>false,check=>checks.push(check));
+  } else await verify({task:{cwd,resolvedMode:"browser",build:mission.jobs[Number(index)].report},
     dir:output,stopped:()=>false,add:check=>checks.push(check)});
   validate();
   console.log(JSON.stringify({checks}));

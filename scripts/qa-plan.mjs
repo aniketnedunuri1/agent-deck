@@ -21,3 +21,22 @@ export function previewUrl(value) {
   } catch { /* Invalid URL */ }
   return "";
 }
+
+// Also recognize archived runs which predate dependency preflight.
+export function setupProblem(check) {
+  if(check.status!=="failed")return "";
+  if(["Dependencies","Install dependencies"].includes(check.name))return check.detail.startsWith("Missing ")?check.detail:
+    "Dependency installation failed. Inspect the install log. npm lifecycle scripts are disabled.";
+  if(/AssertionError|ERR_ASSERTION/.test(check.detail))return "";
+  if(/node_modules\/\.bin\/tsc\b.*ENOENT|ENOENT.*node_modules\/\.bin\/tsc\b|\btsc: (?:command )?not found/i.test(check.detail))
+    return "TypeScript is missing in this mission workspace. Git worktrees don’t include ignored node_modules.";
+  return "";
+}
+
+export function missionVerdict(review,checks,mode) {
+  const failures=checks.filter(c=>c.status==="failed");
+  if(/^VERDICT: CHANGES REQUIRED/i.test(review)||failures.some(c=>!setupProblem(c)))return "Changes required";
+  if(failures.length)return "Setup blocked";
+  if(checks.some(c=>c.status==="skipped")||!/^VERDICT: PASS\s*$/i.test(review.split("\n")[0]))return "Incomplete";
+  return mode==="code"?"Review only":"Checks passed";
+}

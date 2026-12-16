@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ArrowLeft, Check, ChevronRight, FolderOpen, Map as MapIcon, Plus, ShieldCheck } from "lucide-react";
 import { toast } from "sonner";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "./ui/dialog";
@@ -26,6 +26,54 @@ async function request(body?:object,id?:string) {
   const result=await res.json().catch(()=>null);
   if(!res.ok) throw Error(result?.error||"Missions require the local desktop server.");
   return result;
+}
+
+const attention = {
+  planned:"Mission plan ready", ready:"Mission ready for review",
+  failed:"Mission blocked", paused:"Mission paused",
+};
+function needsAttention(m:Summary) {
+  return Object.hasOwn(attention,m.status);
+}
+
+// Keep monitoring when the map is closed. Seed silently so relaunching never replays old alerts.
+export function useMissionHistory(open:string,select:(id:string)=>void) {
+  const [history,setHistory]=useState<Summary[]>([]);
+  const [unavailable,setUnavailable]=useState(false);
+  const previous=useRef<Map<string,Summary["status"]>|null>(null);
+  useEffect(()=>{
+    let disposed=false;
+    let timer:ReturnType<typeof setTimeout>;
+    async function refresh() {
+      let delay=15000;
+      try {
+        const {missions}: {missions:Summary[]}=await request();
+        if(disposed)return;
+        const prev=previous.current;
+        for(const item of missions) {
+          if(!open && prev && prev.get(item.id)!==item.status && needsAttention(item)) {
+            toast(attention[item.status as keyof typeof attention],{
+              id:"mission-"+item.id,description:item.goal.slice(0,100),duration:9000,
+              action:{label:"View",onClick:()=>{
+                if(!document.querySelector('[role="dialog"]'))select(item.id);
+              }},
+            });
+          }
+        }
+        previous.current=new Map(missions.map(m=>[m.id,m.status]));
+        setHistory(missions);
+        setUnavailable(false);
+        if(open||missions.some(activeMission))delay=3500;
+      } catch {if(!disposed)setUnavailable(true);}
+      if(!disposed)timer=setTimeout(refresh,delay);
+    }
+    void refresh();
+    return ()=>{disposed=true;clearTimeout(timer);};
+  },[open,select]);
+  const waiting=history.filter(needsAttention);
+  const running=history.filter(activeMission);
+  const past=history.filter(m=>!activeMission(m)&&!needsAttention(m));
+  return {history:[...waiting,...running,...past],waiting:waiting.length,running:running.length,unavailable};
 }
 
 const stations=["Planner","Builder 1","Builder 2","QA","Reviewer"];
@@ -192,9 +240,9 @@ function Board({m,busy,send,role,inspect}:{m:Mission;busy:boolean;send:(body:obj
   </div>;
 }
 
-export function Missions({close,installed,home,folder}:{close:()=>void;installed:AgentId[];home:string;folder?:string}) {
-  const [view,setView]=useState("list");
-  const [history,setHistory]=useState<Summary[]>([]);
+export function Missions({close,installed,home,folder,initial,monitor}:{initial:string;monitor:ReturnType<typeof useMissionHistory>;close:()=>void;installed:AgentId[];home:string;folder?:string}) {
+  const [view,setView]=useState(initial);
+  const {history,waiting,running,unavailable}=monitor;
   const [mission,setMission]=useState<Mission>();
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState("");
@@ -205,17 +253,16 @@ export function Missions({close,installed,home,folder}:{close:()=>void;installed
   const selected=view!=="list"&&view!=="new";
   const m=selected&&mission?.id===view?mission:undefined;
   useEffect(()=>{
-    if(view==="new"||busy) return;
+    if(!selected||busy) return;
     let disposed=false;
     let timer:ReturnType<typeof setTimeout>;
     async function refresh() {
       try {
-        const data=await request(undefined,selected?view:undefined);
+        const data=await request(undefined,view);
         if(disposed)return;
-        if(selected)setMission(data.mission);
-        else setHistory(data.missions);
+        setMission(data.mission);
       } catch(e) {if(!disposed)setError((e as Error).message);}
-      if(!disposed)timer=setTimeout(refresh,selected?1300:4000);
+      if(!disposed)timer=setTimeout(refresh,1300);
     }
     void refresh();
     return ()=>{disposed=true;clearTimeout(timer);};
@@ -249,14 +296,16 @@ export function Missions({close,installed,home,folder}:{close:()=>void;installed
       <div className="min-w-0 p-5" key={view}>
         {error&&<p className="mb-3" role="alert">{error}</p>}
         {view==="new"?<Launch {...{installed,folder,home,busy,send}}/>:view==="list"?<>
-          {history.length===0&&!error&&<div className="space-y-3 py-3 text-center">
+          {unavailable&&<p role="alert">Mission history unavailable. Check your local server.</p>}
+          {!!history.length&&<p className="mission-note">{waiting} need attention · {running} running</p>}
+          {history.length===0&&!error&&!unavailable&&<div className="space-y-3 py-3 text-center">
             <h3>Give your party a goal</h3>
             <p className="mission-note">Approve a plan, follow your builders and review one combined branch.</p>
             <Button className="mission-gold" onClick={()=>open("new")}>Plan your first mission</Button>
           </div>}
           {history.map(item=><button key={item.id} className="flex w-full items-center gap-3 border-b py-3 text-left hover:text-primary" onClick={()=>open(item.id)}>
             <Companion id={item.id}/><span className="min-w-0 flex-1 truncate">{item.goal}<small className="mission-note block">{item.branch}</small></span>
-            <span className="text-xs">{missionLabels[item.status]}</span><ChevronRight size={15}/>
+            <span className={needsAttention(item)?"text-xs font-semibold text-primary":"text-xs"}>{missionLabels[item.status]}</span><ChevronRight size={15}/>
           </button>)}
         </>:m?<Board key={m.status} {...{m,busy,send,role,inspect}}/>:"Loading…"}
       </div>

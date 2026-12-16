@@ -16,6 +16,20 @@ an objective, providers and verification mode. The planner runs read-only on a
 new local branch from the repository's committed HEAD. Local uncommitted changes
 and ignored files such as environment files are absent from new worktrees.
 
+Missions skip browser QA. Auto sends UI work directly to code review after the
+build. **Testing** runs project tests and **Project checks** also runs build,
+lint and type checks. Older browser missions switch to code review on resume.
+
+Open **Agents & models** to choose Codex or Claude Code independently for the
+planner, builders and reviewer. Enter a model ID supported by the selected CLI
+or leave it blank to inherit its configuration. **Save defaults** applies to
+new missions on this Mac. The CLI checks model availability when a role runs.
+
+Before approving a plan, expand **Agents & models** to override each builder
+and the reviewer. **Use defaults** loads saved choices for the remaining roles.
+Approval saves these choices with the mission. The completed planner stays
+unchanged. Expand **Mission board → View full plan** to read every task.
+
 Approve the proposed one to four coding tasks to start. Up to two builders work
 at once in detached Git worktrees. Agent Deck stages non-ignored edits, creates
 local commits and merges them into the mission branch. Later tasks start with
@@ -29,11 +43,18 @@ after the current stage. Stop interrupts running agents. Retry uses fresh
 worktrees for unfinished tasks. Conflicting merges stop for guidance.
 
 Verification runs in the combined worktree. The optional npm install uses
-`npm ci --ignore-scripts` when a package lock is present. Other dependencies
+`npm ci --include=dev --ignore-scripts` when a package lock is present. Other dependencies
 and services may need separate setup. The reviewer receives check outcomes and
 up to 48,000 characters of diff. Inspect the combined diff and request changes
 or mark the result approved. Approval records a local decision for the reviewed
 commit. Merging into your branch and pushing remain manual.
+
+In **Overview**, select **Checks** to investigate failures or **Review** to
+inspect review findings and the diff. On older results, **Rerun browser checks** runs the selected
+builder’s flow locally on the clean, reviewed commit. It preserves the original
+checks, review and approval. **Reopen review** removes the local approval without
+starting agents. Choose **Request changes**, edit the suggested feedback and
+select **Start revision** to run another builder, verification and review.
 
 Mission records, combined worktrees and interrupted worktrees persist under
 `~/Library/Application Support/Agent Deck/missions-v1`. Use Git worktree tools
@@ -57,7 +78,8 @@ intervention.
 Posts stay in that mission's local `board.jsonl`. The board shows up to 200
 recent messages. Agents receive the latest eight posts plus the most recent
 decision, contract and warning and relevant question references from that
-window. Each post is limited to 600 characters. A builder can send up to 20
+window. User and builder posts are limited to 600 characters. The planner
+can post the complete four-task plan. A builder can send up to 20
 distinct posts per attempt. Keep secrets out. Board content can reach the
 selected CLI providers. Posts never automatically enter project memory.
 
@@ -106,7 +128,8 @@ One optional fix and recheck runs both agents again on failure and preserves the
 
 Browser checks require installed Google Chrome and a loopback URL or a supported
 Next.js or Vite dev script. Each viewport starts signed out. Requests are limited
-to same-origin GET and HEAD, with WebSockets blocked. Use a test environment.
+to same-origin GET and HEAD. The only allowed WebSockets are local hot reload
+connections on Next.js previews started by Agent Deck. Use a test environment.
 Flows requiring external services or form submissions need separate verification.
 The reviewer gets check outcomes. Screenshots are for your inspection.
 

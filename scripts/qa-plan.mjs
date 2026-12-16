@@ -7,6 +7,12 @@ export function resolveMode(mode, prompt) {
   return "testing";
 }
 
+// Mission UI changes go straight to the reviewer. Team tasks keep browser QA.
+export function resolveMissionMode(mode, prompt) {
+  const chosen=resolveMode(mode,prompt);
+  return chosen==="browser"?"code":chosen;
+}
+
 export function previewUrl(value) {
   try {
     const u = new URL(value);

@@ -26,11 +26,11 @@ export async function testSnapshot(cwd) {
   return files;
 }
 
-export function instructions(mode) {
+export function instructions(mode,{browser=true}={}) {
   const lines = [];
   if (["testing","full"].includes(mode)) lines.push(
     "Write or update focused automated regression tests for this task using the existing test framework. Do not weaken tests. Name the test files in your report. If there is no appropriate test, explain why.");
-  if (["browser","full"].includes(mode)) lines.push(
+  if (browser && ["browser","full"].includes(mode)) lines.push(
     'End your report with one fenced block tagged deck-browser containing JSON like {"path":"/","steps":[{"click":"button.open"},{"expect":"[role=dialog]"}]}.',
     "Supply a real task-specific smoke test with up to 8 safe, non-mutating steps using CSS selectors. Use click for navigation or toggles and finish with expect for a visible result. No submissions, purchases, writes, destructive actions, credentials or external navigation. Use an empty steps array if a safe check is impossible.");
   return lines.join("\n");
@@ -55,7 +55,12 @@ const skipped = (name,detail) => ({name,status:"skipped",detail});
 // Run only known project entry points. No command strings from agent output.
 function launch(cwd, command) {
   const [bin,...args] = command;
-  const child = spawn(bin,args,{cwd,env:{...process.env,CI:"true",NO_COLOR:"1"},detached:true,stdio:["ignore","pipe","pipe"]});
+  // Standalone Next injects its absolute project root and production mode into the host process.
+  const env={...process.env,CI:"true",NO_COLOR:"1",PWD:cwd};
+  for(const key of Object.keys(env)) {
+    if (/^_*NEXT_PRIVATE_|^__NEXT_|^(NODE_ENV|PORT|HOSTNAME|ELECTRON_RUN_AS_NODE)$/.test(key)) delete env[key];
+  }
+  const child = spawn(bin,args,{cwd,env,detached:true,stdio:["ignore","pipe","pipe"]});
   let text = "", exit;
   for (const pipe of [child.stdout,child.stderr]) pipe.on("data",b=>{text=(text+b.toString()).slice(-12000);});
   const done = new Promise(resolve=>{
@@ -105,12 +110,13 @@ async function freePort() {
 
 async function browserChecks({task,dir,stopped,add},pkg,manager) {
   const plan=browserPlan(task.build);
-  let server, browser, timer;
+  let server, browser, timer, nextPreview=false;
   try {
     let url=previewUrl(task.preview);
     if (!url) {
       const dev=pkg.scripts?.dev || "";
       const next=/^next dev(?: |$)/.test(dev);
+      nextPreview=next;
       if (!next && !/^vite(?: |$)/.test(dev))
         return add(skipped("Browser","Provide a running localhost URL. Automatic startup supports Next.js and Vite dev scripts."));
       const port=await freePort();
@@ -145,14 +151,21 @@ async function browserChecks({task,dir,stopped,add},pkg,manager) {
           const local=new URL(req.url()).origin===origin;
           return local && ["GET","HEAD"].includes(req.method()) ? route.continue() : route.abort();
         });
-        await context.routeWebSocket("**/*",ws=>ws.close());
+        await context.routeWebSocket("**/*",ws=>{
+          const socket=new URL(ws.url());
+          if(nextPreview && socket.origin===origin.replace(/^http/,"ws") &&
+             ["/_next/hmr","/_next/webpack-hmr"].includes(socket.pathname)) {
+            ws.connectToServer();
+          } else void ws.close();
+        });
         page.on("pageerror",e=>errors.push(e.message));
         page.setDefaultTimeout(5000);
         const response=await page.goto(target.href,{waitUntil:"domcontentloaded",timeout:30000});
         if (!response?.ok()) throw new Error("Page returned HTTP "+response?.status());
         notes.push(target.pathname+" · "+width+" × "+height);
         await page.locator("body").waitFor({state:"visible"});
-        await page.waitForTimeout(500);
+        await page.waitForLoadState("load",{timeout:10000});
+        await page.waitForTimeout(nextPreview?1200:500);
         for (const step of plan?.steps ?? []) {
           if (stopped()) break;
           if (step.click) await page.locator(step.click).click();
@@ -212,5 +225,5 @@ export async function verify(options) {
     await run("Type check",script("typecheck","type-check","check:types") ||
       (await exists("tsconfig.json") && await exists("node_modules/.bin/tsc") ? ["./node_modules/.bin/tsc","--noEmit"] : null));
   }
-  if (!stopped() && ["browser","full"].includes(mode)) await browserChecks(options,pkg,manager);
+  if (options.browser!==false && !stopped() && ["browser","full"].includes(mode)) await browserChecks(options,pkg,manager);
 }

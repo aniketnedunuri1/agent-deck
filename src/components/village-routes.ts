@@ -1,13 +1,24 @@
 import type { Job, Mission } from "@/lib/missions";
 import type { VillageCharacterProps } from "./village-characters";
 import { ACTIVITY_STOPS, activityPath, STATION_ANCHORS, villagePath, type VillagePoint } from "./village-map";
-import { unanswered, villageStations, type Post } from "./village-state";
+import { taskStates, unanswered, villageStations, type Post } from "./village-state";
 
 type Station = ReturnType<typeof villageStations>[number];
 type Frame = VillagePoint & Required<Pick<VillageCharacterProps, "pose" | "direction">>;
 type Leg = { begins:number; ends:number; carry:boolean; start: VillagePoint; end: VillagePoint; length: number; direction: Frame["direction"] };
 
+type HeldTrip = {
+  role: string;
+  heldAt: number;
+  startedAt: number;
+  endsAt: number;
+  handoffEnd: number;
+  destination: VillagePoint;
+  legs: Leg[];
+};
+
 export type VillageRoute = Station & {
+  displaced: ReadonlyMap<string,HeldTrip>;
   station: number;
   activity?: NonNullable<Job["activity"]>["kind"];
   destination: VillagePoint;
@@ -69,6 +80,21 @@ export function villageRoutes(
   const stations = villageStations(mission,pinned);
   const open = mission ? unanswered(posts) : [];
   const visible = new Set(stations.map(s => s.role));
+  // Retain one flat trip per displaced worker, never a previous snapshot.
+  // Even if answered offscreen, resume only when the worker is visible.
+  const states = mission ? taskStates(mission) : [];
+  const working = (role:string) => states[Number(role.slice(8))-1] === "working";
+  const displaced = new Map(sameRun ? previous[0].displaced : []);
+  for (const [key, trip] of displaced) {
+    if (!working(trip.role) || visible.has(trip.role)) displaced.delete(key);
+  }
+  for (const r of previous) {
+    if (!sameRun || !working(r.role) || visible.has(r.role) || r.state !== "working") continue;
+    const {role, startedAt, endsAt, handoffEnd, destination, legs} = r;
+    if (r.heldAt !== undefined || open.some(q => q.author === role)) {
+      displaced.set(r.attempt, {role, heldAt:r.heldAt ?? now, startedAt, endsAt, handoffEnd, destination, legs});
+    }
+  }
   // HQ is always present. Copy its snapshot's run history so displaced
   // builders survive polls without mutating earlier React state.
   const consumed = new Set(sameRun ? previous[0].consumed : []);
@@ -85,6 +111,9 @@ export function villageRoutes(
     const activity = kind && (kind === "editing" || Object.hasOwn(ACTIVITY_STOPS,kind)) ? kind : undefined;
     const home = STATION_ANCHORS[station];
     const target = activity && activity !== "editing" ? ACTIVITY_STOPS[activity][station-1] : home;
+    const snapshot = {...s, station, questions, attempt, consumed, slots, displaced, activity};
+    const saved = previous[0]?.displaced.get(attempt);
+    if (!prior && saved && s.state === "working") prior = {...snapshot, ...saved};
     // A waiting builder stays put even if tools continue behind a question.
     // A reply often arrives on the Board tab. Preserve the frozen frame
     // until the village becomes visible again, even after the reply.
@@ -92,7 +121,7 @@ export function villageRoutes(
       ((asking && (!instant || (prior.heldAt??now)<prior.endsAt)) ||
        (suspended && prior.heldAt!==undefined));
     const destination = hold && prior ? prior.destination : target;
-    const base = {...s, station, questions, attempt, consumed, slots, activity, destination, heldAt:undefined};
+    const base = {...snapshot, destination, heldAt:undefined};
     const returning = !prior && consumed.has(attempt);
     if (s.state === "working" && builder) {
       consumed.add(attempt);

@@ -66,7 +66,7 @@ export async function GET(req:Request) {
     const messages=boardMessages(path.join(root,id));
     for(const post of messages) {
       if(post.author!=="Planner" || post.kind!=="update" || post.text.length!==600)continue;
-      const tasks=m.jobs.slice(0,4).map((job,i)=>(i+1)+". "+job.title);
+      const tasks=m.jobs.map((job,i)=>(i+1)+". "+job.title);
       const original=m.events.find(e=>e.role==="Planner"&&e.text.trim().replace(/^```(?:json)?\s*/i,"").startsWith("["));
       let count=tasks.length;
       if(original) {

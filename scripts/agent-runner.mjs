@@ -1,21 +1,34 @@
 import { spawn } from "node:child_process";
 import { existsSync, readFileSync, rmSync } from "node:fs";
 
-export async function runAgent({agent, model="", review, input, cwd, last, stopped, onUsage}) {
+export async function runAgent({agent, model="", review, input, cwd, last, stopped, onUsage, onLimit}) {
   if (stopped()) throw new Error("Stopped");
   rmSync(last,{force:true});
   const select=model?["--model",model]:[];
   const args = agent === "codex"
     ? ["exec", ...select, ...(onUsage ? ["--json"] : []), "--color", "never", "--sandbox", review ? "read-only" : "workspace-write",
        "--output-last-message", last, "-"]
-    : ["--print", ...select, "--output-format", "json", "--strict-mcp-config",
+    : ["--print", ...select, "--output-format", ...(onLimit?["stream-json","--verbose"]:["json"]), "--strict-mcp-config",
        "--permission-mode", review ? "dontAsk" : "acceptEdits",
        "--tools", review ? "Read,Glob,Grep" : "Read,Glob,Grep,Edit,Write,Bash"];
   const child = spawn(agent, args, {cwd, detached: true, stdio: "pipe"});
   let output = "", errors = "", timedOut = false;
   child.stdout.setEncoding("utf8");
   child.stderr.setEncoding("utf8");
-  child.stdout.on("data", text => { if (agent === "claude" || onUsage) output = (output + text).slice(-2_000_000); });
+  let streamed, pending="";
+  child.stdout.on("data", text => {
+    if(agent==="claude" && onLimit) {
+      const lines=(pending+text).split("\n");
+      pending=lines.pop();
+      for(const line of lines) {
+        let event;
+        try {event=JSON.parse(line);} catch {continue;}
+        if(event?.type==="rate_limit_event")onLimit(event.rate_limit_info);
+        if(event?.type==="result")streamed=event;
+      }
+      pending=pending.slice(-2_000_000);
+    }
+    if (agent === "claude" || onUsage) output = (output + text).slice(-2_000_000); });
   child.stderr.on("data", text => { errors = (errors + text).slice(-2000); });
   child.stdin.on("error", () => {}); // An early CLI failure can close stdin before the prompt.
   child.stdin.end(input);
@@ -41,7 +54,7 @@ export async function runAgent({agent, model="", review, input, cwd, last, stopp
     let reply;
     if (agent === "claude") {
       let response;
-      try { response = JSON.parse(output); } catch { /* report invalid output below */ }
+      try { response = streamed??JSON.parse(pending.trim()||output); } catch { /* report invalid output below */ }
       if (response?.is_error) throw new Error(response.result || "Claude reported an error.");
       reply = response?.result;
       if (response?.usage) onUsage?.(response.usage,response.total_cost_usd);

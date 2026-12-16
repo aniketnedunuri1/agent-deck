@@ -19,7 +19,7 @@ export function boardMessages(dir) {
 }
 
 export function publish(dir,author,kind,text,replyTo=undefined) {
-  if (!kinds.includes(kind)||typeof text!=="string"||!text.trim()||text.length>(author==="Planner"&&kind==="update"?4100:600)) return null;
+  if (!kinds.includes(kind)||typeof text!=="string"||!text.trim()||(text.length>600 && !(author==="Planner"&&kind==="update"))) return null;
   if(kind==="reply" && !boardMessages(dir).some(m=>m.id===replyTo&&m.kind==="question")) return null;
   const message={id:randomUUID().slice(0,8),time:Date.now(),author,kind,text:text.trim(),
     replyTo:kind==="reply"?replyTo:undefined};

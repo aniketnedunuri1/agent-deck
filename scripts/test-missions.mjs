@@ -22,6 +22,16 @@ test("missions use isolated worktrees, dependencies, checkpoints and combined QA
   for (const agent of ["claude","codex"]) {
     await fs.writeFile(path.join(root, agent), `#!${process.execPath}
 const fs = require("node:fs");
+if(process.argv.includes("app-server")) {
+  const file=process.env.HOME+"/quota";
+  const usedPercent=fs.existsSync(file)?Number(fs.readFileSync(file,"utf8")):7;
+  require("node:readline").createInterface({input:process.stdin}).on("line",line=>{
+    const {id}=JSON.parse(line);
+    if(id===1)console.log(JSON.stringify({id,result:{}}));
+    if(id===2)console.log(JSON.stringify({id,result:{rateLimits:{primary:{usedPercent,windowDurationMins:10080,resetsAt:2000000000}}}}));
+  });
+  return;
+}
 const input=fs.readFileSync(0,"utf8");
 const args=process.argv;
 if(input.includes("check routing")) {
@@ -32,7 +42,8 @@ if(input.includes("check routing")) {
 let result;
 if(input.startsWith("Plan a coding")) {
   result=JSON.stringify([{title:"alpha",depends:[]},{title:"beta",depends:[]},{title:"combine",depends:[1,2]}]);
-  if(input.includes("long plan"))result=JSON.stringify([{title:"x".repeat(900)},{title:"y".repeat(980)}]);
+  if(input.includes("large team"))result=JSON.stringify([...JSON.parse(result),{title:"four"},{title:"five"},{title:"six",depends:[3,5]},...["seven","eight","nine","ten"].map(title=>({title}))]);
+  if(input.includes("long plan"))result=JSON.stringify(Array.from({length:6},(_,i)=>({title:(i===5?"y":"x").repeat(980)})));
 } else if(input.startsWith("Reassess")) {
   if(!fs.existsSync("combined.txt")||fs.existsSync("extra2.txt"))process.exit(17);
   if(input.includes("bad dependency")) {
@@ -41,6 +52,7 @@ if(input.startsWith("Plan a coding")) {
   else result=JSON.stringify([{title:fs.existsSync("extra1.txt")?"extra2":"extra1",reason:"Additional corpus required to implement the missing adapter"}]);
 } else if(input.startsWith("Independently")) {
   if(!fs.existsSync("combined.txt")) process.exit(8);
+  if(input.includes("large team")&&(!fs.existsSync("six.txt")||!input.includes('"title":"six"')))process.exit(19);
   result="VERDICT: PASS\\nPROJECT LESSON: Test the combined result.";
 } else {
   const name=input.split("Assignment\\n")[1].split("\\n")[0];
@@ -67,7 +79,9 @@ if(input.startsWith("Plan a coding")) {
     }
   }
   if(name==="beta"&&input.includes("simulate failure")&&!input.includes("recover")) process.exit(4);
+  if(name==="six"&&(!fs.existsSync("five.txt")||!fs.existsSync("combined.txt")))process.exit(18);
   if(name==="combine"&&(!fs.existsSync("alpha.txt")||!fs.existsSync("beta.txt"))) process.exit(5);
+  if(input.includes("quota drop")&&name==="alpha")fs.writeFileSync(process.env.HOME+"/quota","99");
   fs.writeFileSync(name+".txt","sample");
   if(input.includes("collision")&&name!=="combine") fs.writeFileSync("shared.txt",name);
   if(name==="combine") {
@@ -83,8 +97,11 @@ setTimeout(()=>{
   if(args.includes("--output-last-message")) {
     fs.writeFileSync(args[args.indexOf("--output-last-message")+1],result);
     console.log(JSON.stringify({type:"turn.completed",usage:{input_tokens:12,output_tokens:2}}));
-  } else console.log(JSON.stringify({result,usage:{input_tokens:3,output_tokens:2},total_cost_usd:0.05}));
-},350);
+  } else {
+    console.log(JSON.stringify({type:"rate_limit_event",rate_limit_info:{rateLimitType:"five_hour",utilization:0.2,resetsAt:2000000000}}));
+    console.log(JSON.stringify({type:"result",result,usage:{input_tokens:3,output_tokens:2},total_cost_usd:0.05}));
+  }
+},input.includes("large team")&&input.startsWith("Implement only")&&!/Assignment\\n(combine|six)\\n/.test(input)?4500:350);
 `, {mode:0o700});
   }
   // Bind to an ephemeral port and keep test credentials, CLI config and history isolated.
@@ -242,6 +259,26 @@ setTimeout(()=>{
   await until(long.id,"planned");
   const longPlan=await snapshot(long.id);
   assert.ok(longPlan.messages[0].text.endsWith("y".repeat(980)));
+  const large=await post({...start,goal:"large team",mode:"code"});
+  const preview=await until(large.id,"planned");
+  assert.equal(preview.jobs.length,10);
+  assert.equal(preview.capacity.providers.codex.left,93);
+  await post({action:"resume",id:large.id});
+  const verified=await until(large.id,"ready");
+  const firstReport=verified.events.findIndex(e=>e.text.startsWith("built "));
+  const firstStarts=verified.events.slice(0,firstReport).filter(e=>e.text.startsWith("Implement only"));
+  assert.equal(firstStarts.length,8);
+  assert.ok(verified.jobs.every(job=>job.state==="done"));
+  assert.equal(verified.verdict,"Review only");
+  const low=await post({...start,goal:"quota drop",mode:"code"});
+  await until(low.id,"planned");
+  await post({action:"resume",id:low.id});
+  const held=await until(low.id,"paused");
+  assert.match(held.error,/quota/);
+  assert.deepEqual(held.jobs.map(j=>j.state),["done","done","waiting"]);
+  await fs.writeFile(path.join(root,"quota"),"7");
+  await post({action:"resume",id:low.id});
+  assert.equal((await until(low.id,"ready")).jobs[0].commit,held.jobs[0].commit);
   const codex=model=>({agent:"codex",model});
   const crew={planner:codex("planner-id"),builder:codex("builder-id"),reviewer:codex("review-id")};
   const setDefaults=body=>fetch(url+"/defaults",{method:"POST",headers,body:JSON.stringify(body)});
@@ -336,4 +373,65 @@ test("a revision keeps prior feedback separate until the new verdict",()=>{
   m.status="ready";
   assert.equal(missionProgress(m).stage,4);
   assert.equal(missionProgress(m).previous,prior);
+});
+
+test("capacity uses dependencies, per-provider reserves, model history and active work",async()=>{
+  const {chooseBuilders}=await import("./mission-capacity.mjs");
+  const builder={agent:"codex",model:"x"};
+  const jobs=Array.from({length:10},()=>({state:"waiting",depends:[],size:"medium"}));
+  const limit={batch:8,providers:{}};
+  const choose=()=>chooseBuilders(jobs,limit,builder);
+  assert.deepEqual(choose(),[0,1,2,3]);
+  limit.providers.codex={left:93};
+  assert.equal(choose().length,8);
+  jobs[0].state="working";
+  jobs[1].depends=[1];
+  jobs[2].size="large";
+  limit.providers.codex.left=20;
+  assert.deepEqual(choose(),[3]);
+  jobs[4].assignment={agent:"claude",model:""};
+  assert.deepEqual(choose(),[3,4]);
+  limit.providers.codex.rates=[{model:"x",cost:10}];
+  assert.deepEqual(choose(),[4]);
+  limit.providers.claude={left:10};
+  assert.deepEqual(choose(),[]);
+  jobs[0].state="done";
+  assert.deepEqual(choose(),[1]);
+});
+
+test("Claude quota uses the tightest fresh window and learns comparable task costs",async t=>{
+  const {quotaTracker}=await import("./mission-quota.mjs");
+  const root=await fs.mkdtemp(path.join(os.tmpdir(),"deck-quota-"));
+  t.after(()=>fs.rm(root,{force:true,recursive:true}));
+  const tracker=quotaTracker(root);
+  const reset=Math.floor(Date.now()/1000)+600;
+  const post=(type,used,resetsAt=reset)=>tracker.claudeEvent({rateLimitType:type,utilization:used,resetsAt});
+  post("five_hour",0.25);
+  post("seven_day",0.5);
+  let cap=await tracker.snapshot(["claude"]);
+  assert.equal(cap.providers.claude.left,50);
+  for(const used of [.58,.66,.74]) {
+    post("seven_day",used);
+    cap=await tracker.snapshot(["claude"],cap,[{assignment:{agent:"claude",model:"sonnet"},size:"large"}]);
+  }
+  assert.equal(cap.providers.claude.rates[0].cost,4);
+  post("seven_day",1,reset-700);
+  assert.equal((await tracker.snapshot(["claude"])).providers.claude.left,75);
+});
+
+test("high load holds launches and healthy samples allow more than seven builders",async()=>{
+  const {launchRate,chooseBuilders}=await import("./mission-capacity.mjs");
+  const jobs=Array.from({length:16},()=>({state:"waiting",depends:[],size:"medium"}));
+  const next=(cpu,pressure)=>chooseBuilders(jobs,{batch:launchRate(cpu,pressure),providers:{codex:{left:95}}},{agent:"codex",model:""});
+  assert.deepEqual(next(94,"normal"),[]);
+  assert.deepEqual(next(20,"high"),[]);
+  assert.equal(next(80,"normal").length,1);
+  assert.equal(next(null,"unknown").length,1);
+  for(let i=0;i<4;i++) {
+    const ids=next(30,"normal");
+    assert.equal(ids.length,4);
+    for(const id of ids)jobs[id].state="working";
+    assert.deepEqual(next(30,"high"),[]);
+  }
+  assert.equal(jobs.filter(j=>j.state==="working").length,16);
 });

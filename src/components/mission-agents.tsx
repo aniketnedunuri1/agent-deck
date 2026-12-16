@@ -31,7 +31,7 @@ export function useCrewDefaults() {
   return saved;
 }
 
-const roles={planner:"Planner",builder:"Builders",reviewer:"Reviewer"};
+const roles={planner:"Plan & review",builder:"Builders"};
 export function AgentSettings({installed,rows,change,action,label,requireValid=false}:{
   installed:AgentId[];rows:{name:string;value:Assignment}[];
   change:(index:number,a:Assignment)=>void;action:()=>void;label:string;requireValid?:boolean;
@@ -65,7 +65,7 @@ export function AgentSettings({installed,rows,change,action,label,requireValid=f
 }
 
 export function CrewSettings({crew,installed,change}:{crew:Crew;installed:AgentId[];change:(crew:Crew)=>void}) {
-  const keys=Object.keys(roles) as (keyof Crew)[];
+  const keys=Object.keys(roles) as (keyof typeof roles)[];
   return <AgentSettings installed={installed} rows={keys.map(key=>({name:roles[key],value:crew[key]}))}
     change={(i,a)=>change({...crew,[keys[i]]:a})} label="Save defaults" requireValid
     action={async()=>{

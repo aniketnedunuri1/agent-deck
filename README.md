@@ -21,17 +21,18 @@ build. **Testing** runs project tests and **Project checks** also runs build,
 lint and type checks. Older browser missions switch to code review on resume.
 
 Open **Agents & models** to choose Codex or Claude Code independently for the
-planner, builders and reviewer. Enter a model ID supported by the selected CLI
+planner and builders. Final verification uses a fresh read-only run with the
+planner’s provider and model by default. Enter a model ID supported by the selected CLI
 or leave it blank to inherit its configuration. **Save defaults** applies to
 new missions on this Mac. The CLI checks model availability when a role runs.
 
 Before approving a plan, expand **Agents & models** to override each builder
-and the reviewer. **Use defaults** loads saved choices for the remaining roles.
+and the reviewer. **Use defaults** restores the saved builder and the mission’s planner for review.
 Approval saves these choices with the mission. The completed planner stays
 unchanged. Expand **Mission board → View full plan** to read every task.
 
-The planner defaults to one builder and may propose up to four initial tasks
-when the required context warrants a split. At approval, leave the follow-up
+The planner chooses how many tasks the objective needs, with one builder per
+task and no fixed initial task count. At approval, leave the follow-up
 checkbox checked to allow up to two extra builders, one at a time. Only an
 explicit builder report of missing required work that needs a separate context
 triggers another planner call, after all scheduled tasks finish. The planner
@@ -40,8 +41,28 @@ use the mission’s default builder and consume CLI quota. Uncheck the box to ru
 only the approved tasks. Failures still stop for guidance. A manual revision
 runs only the requested task.
 
-Approve the plan to start. Up to two builders work
-at once in detached Git worktrees. Agent Deck stages non-ignored edits, creates
+Approve the plan to start. The planner estimates small, medium or large tasks.
+Missions starts independent tasks as capacity allows and checks again after
+each completion. While independent tasks are waiting, Missions samples CPU
+utilization and macOS memory pressure before launching more builders. At
+normal pressure it starts up to four per check below 75% CPU, or one at
+75–89%. At 90% CPU or elevated memory pressure it waits and automatically
+rechecks. Running builders continue. Checks are spaced about two seconds
+apart or triggered by a completion. Missing system readings allow one new
+builder per check. There is no fixed ceiling on the total running. The
+village shows two builder positions. The task list shows the full team.
+
+The estimate uses the tightest reported Codex quota window or recent Claude
+five-hour and weekly readings from mission runs (up to 15 minutes old).
+It initially budgets 2.5, 5 or 10 percentage points per task and keeps 10
+points for review and fixes. After three comparable samples it uses the
+75th percentile of recent workload-adjusted usage by provider, model and
+window. Only numeric usage data and model IDs are saved in the local estimate
+cache. Other sessions can affect these estimates. They are not spending limits.
+Missing quota data halves that provider's launch rate, rounded up.
+If nothing fits the remaining quota, resume after reset to recheck.
+
+Builders work in detached Git worktrees. Agent Deck stages non-ignored edits, creates
 local commits and merges them into the mission branch. Later tasks start with
 the combined results of earlier stages. Git worktrees share repository metadata.
 They isolate file edits and do not sandbox commands or separate credentials.
@@ -94,7 +115,7 @@ Posts stay in that mission's local `board.jsonl`. The board shows up to 200
 recent messages. Agents receive the latest eight posts plus the most recent
 decision, contract and warning and relevant question references from that
 window. User and builder posts are limited to 600 characters. The planner
-can post the complete four-task plan. A builder can send up to 20
+can post the complete plan. A builder can send up to 20
 distinct posts per attempt. Keep secrets out. Board content can reach the
 selected CLI providers. Posts never automatically enter project memory.
 

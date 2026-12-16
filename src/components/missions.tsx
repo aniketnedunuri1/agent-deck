@@ -13,6 +13,7 @@ import { activeMission,followUpLimit,missionLabels,type Mission } from "@/lib/mi
 import { reviewModes,teamAgents, type ReviewMode } from "@/lib/teams";
 import type { AgentId } from "@/lib/types";
 import { act, desktop, shortPath } from "@/lib/client";
+import { chooseBuilders,reserve } from "../../scripts/mission-capacity.mjs";
 import { resolveMissionMode } from "../../scripts/qa-plan.mjs";
 import { Companion } from "./party";
 import { AgentSettings, CrewSettings, defaults, useCrewDefaults } from "./mission-agents";
@@ -187,7 +188,8 @@ function Launch({installed,folder,home,busy,send}:{installed:AgentId[];folder?:s
   const available=teamAgents.filter(a=>installed.includes(a));
   const saved=useCrewDefaults();
   const [custom,setCustom]=useState<Crew>();
-  const crew=custom??saved??defaultCrew(available[0]??"codex");
+  const selected=custom??saved??defaultCrew(available[0]??"codex");
+  const crew={...selected,reviewer:selected.planner};
   const builder=crew.builder.agent, reviewer=crew.reviewer.agent;
   const canLaunch=saved!==undefined&&Object.values(crew).every(a=>validAssignment(a)&&installed.includes(a.agent));
   const [mode,setMode]=useState("auto");
@@ -256,6 +258,9 @@ function Board({m,busy,send,role,inspect,installed,posts,update,error,page,setPa
   const [dynamic,setDynamic]=useState(true);
   const [assignments,setAssignments]=useState(()=>m.jobs.map(j=>j.assignment??crew.builder));
   const [reviewAssignment,setReview]=useState(crew.reviewer);
+  const previewJobs=planned?m.jobs.map((j,i)=>({...j,assignment:assignments[i]})):m.jobs;
+  const starts=planned&&m.capacity?chooseBuilders(previewJobs,m.capacity,crew.builder).length:0;
+  const providers=[...new Set(previewJobs.map(j=>(j.assignment??crew.builder).agent))];
   const validRoles=!planned||[...assignments,reviewAssignment].every(a=>validAssignment(a)&&installed.includes(a.agent));
   const command=(action:string)=>send({id:m.id,action,guidance,...(planned?{assignments,reviewAssignment,dynamic}:{})});
   const total=m.events.reduce((n,e)=>n+(e.tokens||0),0);
@@ -301,13 +306,13 @@ function Board({m,busy,send,role,inspect,installed,posts,update,error,page,setPa
   const browserPassed=mode==="browser"&&!issue&&["Desktop","Mobile"].every(name=>checks.some(c=>c.name===name&&c.status==="passed"));
   const nextStep=approved?(unresolved?"Reopen review to request fixes.":"Open GitHub to check delivery or publish the approved commit."):
     ready?(unresolved?"Resolve the findings or review them before approving.":"Review the diff, then decide whether to approve locally."):
-    planned?"Review the tasks and assignments, then start the builders.":
+    planned?"Review the plan and start the builders. The planner’s model handles final review unless you change the reviewer.":
     m.status==="failed"?"Inspect the blocked step. Retry keeps completed work.":
     m.status==="paused"||m.status==="stopped"?"Resume when you’re ready. Completed work is saved.":
     m.status==="planning"?"The planner is preparing your task list. You’ll approve it before work starts.":
     m.status==="verifying"?(checks.length?"Latest result · "+checks.at(-1)?.name+" "+checks.at(-1)?.status:"Checking the combined branch.") :
     m.status==="reviewing"?"All tasks built. The reviewer is checking the diff against your goal and the results.":
-    m.replanning?"Checking for missing work…":working.length?working.map(i=>"Builder "+(i+1)+" · "+assignmentLabel(assignments[i]??crew.builder)).join(" / "):"Combining finished work.";
+    m.replanning?"Checking for missing work…":working.length?working.map(i=>"Builder "+(i+1)+" · "+assignmentLabel(assignments[i]??crew.builder)).join(" / "):m.capacity?.batch===0?"Waiting for system resources.":"Combining finished work.";
   const current=m.stopping?"Stopping…":m.pausing?"Pausing after this stage":approved?"Approved locally":
     ready?(unresolved?"Run complete · Needs attention":"Run complete · Awaiting approval"):
     m.status==="running"&&m.replanning?"Replanning":m.status==="running"&&previous?"Building revision":missionLabels[m.status];
@@ -351,6 +356,20 @@ function Board({m,busy,send,role,inspect,installed,posts,update,error,page,setPa
               {approved&&unresolved&&<span className="text-xs text-muted-foreground">Issues remain</span>}
             </div>
             <p className="text-sm leading-5">{nextStep}</p>
+            {m.capacity&&(planned||m.status==="running"||m.status==="paused")&&
+              <div className="rounded-lg border px-3 py-2 text-xs space-y-1">
+                <strong>{planned?`First launch estimate · ${starts} of ${m.jobs.length} builders`:`${working.length} running · ${m.jobs.filter(j=>j.state==="waiting").length} waiting`}</strong>
+                {providers.map(agent=>{
+                  const quota=m.capacity?.providers[agent];
+                  return <p key={agent}>{agent==="codex"?"Codex":"Claude"} · {quota?
+                    `${Math.floor(quota.left)}% remaining${quota.reset?" · resets "+new Date(quota.reset*1000).toLocaleString():""}`:
+                    "Quota unavailable · slower launches"}</p>;
+                })}
+                {m.capacity.pressure&&<p>CPU {m.capacity.cpu==null?"unavailable":m.capacity.cpu+"%"} · Memory pressure {m.capacity.pressure}</p>}
+                <p className="mission-note">Builders start gradually as resources allow. Missions reserves {reserve}% of known quota for review and fixes.</p>
+                {m.capacity.batch===0&&m.status!=="paused"&&<p>High system load. New builders will start automatically when load drops.</p>}
+                {planned&&!starts&&m.capacity.batch!==0&&<p>Builders will wait if quota is still low at approval.</p>}
+              </div>}
             {active&&<div className="mission-note">
               {m.status==="running"&&working.map(i=>{
                 const files=m.edits?.[i];
@@ -386,7 +405,7 @@ function Board({m,busy,send,role,inspect,installed,posts,update,error,page,setPa
             label="Use defaults" action={async()=>{
               try {
                 const saved=await defaults()??defaultCrew(teamAgents.find(a=>installed.includes(a))??"codex");
-                setAssignments(m.jobs.map(()=>saved.builder));setReview(saved.reviewer);
+                setAssignments(m.jobs.map(()=>saved.builder));setReview(crew.planner);
               } catch(e){toast.error((e as Error).message);}
             }}/>}
           {m.jobs.map((job,i)=><details key={i} className="desk-job">
@@ -396,7 +415,7 @@ function Board({m,busy,send,role,inspect,installed,posts,update,error,page,setPa
               <span className="mission-note capitalize">{states[i]}{job.state==="built"&&" · integration"}</span><ChevronRight size={15}/>
             </summary>
             <div className="space-y-2 px-2 pb-3">
-              <p className="mission-note">{assignmentLabel(assignments[i]??crew.builder)} · {job.depends.length?"After "+job.depends.map(d=>"#"+d).join(", "):"Independent"} {job.commit&&" · "+job.commit.slice(0,8)}</p>
+              <p className="mission-note">{assignmentLabel(assignments[i]??crew.builder)} · {job.size&&job.size+" · "}{job.depends.length?"After "+job.depends.map(d=>"#"+d).join(", "):"Independent"} {job.commit&&" · "+job.commit.slice(0,8)}</p>
               <p className="whitespace-pre-wrap break-words">{job.title}</p>
               {job.reason&&<p className="mission-note break-words">Why this builder was added · {job.reason}</p>}
               {job.error&&<pre>{job.error} {job.path}</pre>}
@@ -430,7 +449,7 @@ function Board({m,busy,send,role,inspect,installed,posts,update,error,page,setPa
         <h3>Code review · {reviewText}</h3>
         <div className="space-y-1 rounded-lg border p-3">
           <strong>{assignmentLabel(reviewAssignment)} · Read-only</strong>
-          <p>The reviewer compares the combined diff with your objective and check results, then reports issues and gaps. It cannot edit the code.</p>
+          <p>The reviewer checks every planned task against the combined code, your objective and check results. It cannot edit the code.</p>
           <button className="text-left text-primary" onClick={()=>go("Checks")}>{checkLabel} · {checkPlan[mode]} →</button>
         </div>
         {m.review&&<>

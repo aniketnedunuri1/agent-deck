@@ -7,12 +7,16 @@ export const missionLabels = {
 };
 export const followUpLimit=2;
 export type Job = {
+  size?:"small"|"medium"|"large";
   addedByPlanner?:boolean; reason?:string;
   workshop?:number; assignment?:Assignment; title:string; depends:number[]; state:"waiting"|"working"|"done"|"failed"|"built";
   commit?:string; report?:string; error?:string; path?:string;
 };
 export type Mission = {
   id:string; runId?:string; goal:string; cwd:string; base:string; branch:string; workspace:string;
+  capacity?:{batch?:number;cpu?:number|null;pressure?:"normal"|"high"|"unknown";time:number;providers:Partial<Record<TeamAgent,{
+    left:number;reset?:number;window:string;rates:{model:string;cost:number;samples:number}[]
+  }>>};
   crew?:Crew; builder:TeamAgent; reviewer:TeamAgent; status:keyof typeof missionLabels;
   heartbeat?:number; stageStarted?:number; edits?:Record<number,string[]>;
   created:number; updated:number; jobs:Job[]; error?:string; pausing?:boolean; stopping?:boolean;

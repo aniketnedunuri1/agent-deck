@@ -3,6 +3,7 @@ import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { osascript } from "./sh";
+import type { AgentId } from "../types";
 export { matchTerminals } from "./session-routing";
 export type Terminal = { id: string; name: string; cwd: string };
 
@@ -70,7 +71,12 @@ export async function focusTerminal(id: string) {
  * Paste each image path on its own (Claude Code and Codex turn a pasted image path into an
  * attachment), then the text, then press Enter.
  */
-export async function sendText(id: string, text: string, images: string[] = [], submit = true) {
+export async function sendText(id: string, text: string, images: string[] = [], submit = true, agent?: AgentId) {
+  // Ctrl-X then c focuses Codex’s composer without closing previews or interrupting work.
+  // Ghostty can drop printable letters sent with AppleScript’s send key.
+  const focusComposer = agent === "codex" ? `
+          if not (perform action "text:\\\\x18c" on t) then error "Couldn’t focus the Codex prompt."
+          delay 0.1` : "";
   // Keep large and multiline pastes intact without putting the prompt in process argv.
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "agent-deck-paste-"));
   try {
@@ -82,7 +88,7 @@ export async function sendText(id: string, text: string, images: string[] = [], 
         if (item 2 of argv) is not "" then set promptText to read (POSIX file (item 2 of argv)) as «class utf8»
         set n to count of argv
         tell application "Ghostty"
-          set t to (first terminal whose id is (item 1 of argv))
+          set t to (first terminal whose id is (item 1 of argv))${focusComposer}
           repeat with i from 4 to n
             input text (item i of argv) to t
             delay 0.35

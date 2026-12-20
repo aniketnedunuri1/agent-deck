@@ -162,7 +162,7 @@ export async function POST(req: Request) {
     const images: string[] = Array.isArray(body.images) ? body.images.map(String) : [];
     for (const p of images) if (!(await isUpload(p))) return fail("Unknown image attachment");
     if (!text.trim() && !images.length) return fail("Message is empty");
-    r = await sendText(session.terminalId, text, images);
+    r = await sendText(session.terminalId, text, images, true, session.agent);
   } else if (body.action === "interrupt") r = await sendKey(session.terminalId, "escape");
   else return fail("Unknown action");
   return r.ok ? Response.json({ ok: true }) : fail(r.err || "Ghostty didn't respond", 500);

@@ -1,6 +1,6 @@
 # Persistent agents
 
-[Step 5.5](STEP-5.5.md) adds [Tools & Permissions](#tools--permissions) for local Codex agents. The [roadmap](PLAN.md#next-steps) continues with separately approved live validation, private deployment, lead-agent coordination and daily operations.
+[Step 5.5](STEP-5.5.md) adds [Tools & Permissions](#tools--permissions) for local Codex agents. Next on the [roadmap](PLAN.md#step-56--native-codex-sessions-and-multi-project-agents) is Step 5.6, which proposes native Codex sessions and multiple projects per agent. The current release still uses one workspace and one active turn per agent.
 
 **Learning the architecture?** Start with the [one-page system map](system-map.png), then open the [interactive field guide](field-guide.html) in a browser or read the [11-page PDF](field-guide.pdf). Follow a request through the worker, try the concurrency simulator and practice six interview questions. The examples run offline without model calls.
 

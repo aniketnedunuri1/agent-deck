@@ -21,7 +21,7 @@ Steps 1–5 are the scope of [PR #11](https://github.com/aniketnedunuri1/agent-d
 
 ## Next steps
 
-**Step 5.5 is implemented. Wait for approval before Step 6.** Keep automated tests isolated with simulated providers. Live CLI runs consume quota and require separate approval, as do deployment and any spending.
+**Step 5.5 is implemented. Next up is the first Step 5.6 milestone.** Keep automated tests isolated with simulated providers. Live CLI runs consume quota and require separate approval, as do deployment and any spending.
 
 ### Step 5.5 — Personal Codex integration and agent permissions
 
@@ -32,6 +32,42 @@ Implemented on `feature/resident-permissions` from `a200706` after PR #11. See t
 - [x] Keep existing profiles, queued work, cloud runs, groups, helpers and routines restricted by default. Check permissions at enqueue and launch, honor revocation and prevent retries from gaining access.
 - [x] Run approved file changes in a task-specific Git worktree using Mission safeguards. Show the diff and test results in the task. Require separate approval for delivery and external actions, including MCP side effects.
 - [x] Verify isolation, continuity, cancellation, retry and recovery with temporary repositories, databases, fake CLIs and mock MCP servers. Update the guide and handoff before Step 6.
+
+### Step 5.6 — Native Codex sessions and multi-project agents
+
+**Planned.** An agent is a persistent identity with a job. A session is a conversation about one task in one project. Commando coordinates work. Forge can work in two approved repositories at once, each with its own history, files and context window. The operator can open either session, take over and hand it back. Ghostty remains available for manual development.
+
+**First milestone — 5.6.1 and 5.6.2 together.** Design the task and project bindings before creating any native threads. Implement and verify each part in order on the active follow-up PR. Start with opt-in local direct tasks. Keep Step 5.5 available as an explicit choice. Never silently switch runners, send a second request after an uncertain result or fall back to a paid API. Preserve existing sessions, Team tasks, Missions, other providers and outbound workers.
+
+#### 5.6.1 — Native Codex integration
+
+- [ ] Check the installed [Codex App Server](https://developers.openai.com/codex/app-server/) protocol and capabilities. Start a background process over local stdio. Verify the expected CLI account and supported preferences. Stream activity, usage, cancellation and completion into the existing queue. Deny unsupported approval requests until the operator can review them.
+- [ ] Persist a native thread reference per task alongside Agent Deck’s portable checkpoint. Resume only when the host, account, agent, project, workspace, runtime and effective permissions still match. Recheck grants before launch and resume. Never put credentials in task state.
+- [ ] Test context compaction, missing threads, permission changes and restarts. If a thread is unusable, offer a fresh thread from the approved task checkpoint with decisions, evidence and next actions. Preserve previous history and surface uncertain work for manual review.
+
+#### 5.6.2 — Multiple projects per agent
+
+- [ ] Migrate the existing folder into an approved project list. Show the selected repository and worktree before sending. Bind each task to a canonical project. Share agent identity and explicitly global preferences only. Keep facts, drafts, history, approvals and checkpoints scoped to their project and task.
+- [ ] Allow parallel turns on independent tasks within host capacity, agent budgets and quota limits. Serialize turns within each task and preserve room ordering. Reject competing writes to the same checkout. Revoking one project must stop its work without disturbing another.
+
+**Milestone demonstration** — use a fake App Server, temporary homes, a disposable database and two temporary Git repositories. Run two Forge tasks concurrently, interrupt one and let the other finish. Restart, resume the correct thread and force a checkpoint handoff after context exhaustion. Verify independent diffs, no cross-project context, no duplicate calls and no visible terminal. Repeat regression checks with the native option off. Reserve live validation for Step 6.
+
+#### 5.6.3 — Unified sessions and intervention
+
+- [ ] List agent-owned sessions alongside Ghostty sessions with owner, repository, task and live status. **Open session** shows the conversation and progress. **Intervene** pauses agent dispatch and transfers control at a safe turn boundary. **Return to agent** records the handoff and resumes the queue. Test two tabs and reconnects so only one controller can send.
+
+#### 5.6.4 — Approvals and workspace access
+
+- [ ] Build a shared desktop and mobile inbox for supported Codex approvals. Show the agent, task, target and exact action. Bind each decision to one pending request. Reject stale, revoked and duplicate approvals. Verify denial, disconnect and recovery.
+- [ ] Offer read-only access, isolated worktrees and explicitly approved direct checkout editing. Show existing edits and warn about conflicts before direct writes. Keep worktrees the default for parallel edits. Verify personal MCP, skills and plugins individually. Disable actions that cannot honor review. Require separate approval for external actions and delivery.
+
+#### 5.6.5 — Context-aware routing
+
+- [ ] Keep status lookups local. Test minimal or low effort for standalone greetings and higher effort for complex work. Use task context so a short follow-up like “do it” retains the relevant scope and approval requirements. Compare supported models within the approved account, honor overrides, show the choice and avoid an extra model call per message. Measure actual cost and quality in Step 6.
+
+#### 5.6.6 — Delegation from Commando to Forge
+
+- [ ] Let Commando propose a scoped assignment to Forge, track the resulting session and report linked results. Start with one reviewed brief per task. Verify cancellation, duplicate delivery and restart. Never transfer a parent’s private context or tool grants implicitly. Step 8 expands this into multi-agent planning, dependencies and budgets.
 
 ### Step 6 — Validate real Codex tasks locally
 
@@ -71,7 +107,7 @@ Implemented on `feature/resident-permissions` from `a200706` after PR #11. See t
 
 ## Resume here
 
-**Next action** — review Step 5.5 on `feature/resident-permissions`. Leave the follow-up PR open. Step 6 has not started. Obtain separate approval before any live provider or integration use.
+**Next action** — start 5.6.1 and 5.6.2 as one milestone on `feature/resident-permissions` and [PR #12](https://github.com/aniketnedunuri1/agent-deck/pull/12). First define the task-to-thread mapping and fake App Server tests for two repositories. Step 5.6 is planned only. Leave the PR open. Obtain separate approval before any live provider or integration use.
 
 **Step 5.5 handoff** — stop the old server and detached worker, back up state and reload every tab after updating. In **Persistent agents → Agent settings → Profile**, new local Codex profiles default to Personal with read-only files and restricted MCP. Existing profiles and queued jobs retain restricted access. The queue pins permissions, model and effort. Changes cancel affected direct turns. Local writes require per-turn approval and persist under the task’s **Worktree** button. Review retained files before retrying an interrupted job. Delivery remains separate.
 

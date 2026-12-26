@@ -21,7 +21,7 @@ Steps 1–5 are the scope of [PR #11](https://github.com/aniketnedunuri1/agent-d
 
 ## Next steps
 
-**Steps 5.5 through 5.6.2.5 are implemented. Next up is 5.6.3.** Keep automated tests isolated with simulated providers. Live CLI runs consume quota and require separate approval, as do deployment and any spending.
+**Steps 5.5 through 5.6.3 are implemented in source. Step 5.6.4 is next.** Keep automated tests isolated with simulated providers. Live CLI runs consume quota and require separate approval, as do deployment and any spending.
 
 ### Step 5.5 — Personal Codex integration and agent permissions
 
@@ -60,7 +60,7 @@ Implemented on `feature/resident-permissions` from `a200706` after PR #11. See t
 
 #### 5.6.3 — Unified sessions and intervention
 
-- [ ] List agent-owned sessions alongside Ghostty sessions with owner, repository, task and live status. **Open session** shows the conversation and progress. **Intervene** pauses agent dispatch and transfers control at a safe turn boundary. **Return to agent** records the handoff and resumes the queue. Test two tabs and reconnects so only one controller can send.
+- [x] List agent-owned sessions alongside Ghostty sessions with owner, repository, task and live status. **Open session** shows the conversation and progress. **Intervene** pauses agent dispatch and transfers control at a safe turn boundary. **Return to agent** records the handoff and resumes the queue. Test two tabs and reconnects so only one controller can send.
 
 #### 5.6.4 — Approvals and workspace access
 
@@ -118,13 +118,17 @@ Implemented on `feature/resident-permissions` from `a200706` after PR #11. See t
 
 ## Resume here
 
-**Next action** — implement 5.6.3 on `feature/resident-permissions` and [PR #12](https://github.com/aniketnedunuri1/agent-deck/pull/12). Keep the PR open and reserve real provider validation for Step 6.
+**5.6.3 handoff** — [Unified sessions](README.md#unified-sessions-and-intervention) adds a desktop roster and direct task navigation. SQLite stores task holds, revisioned controller leases and handoff events. A running turn settles before takeover. Controller turns can pass held requests while preserving actual execution order in history and checkpoints. A disconnected controller leaves dispatch on hold until explicit reclaim. Existing provider limits, approvals and Ghostty operations remain in place. Upgrade web and worker together.
+
+Review fixed a stale lease check at dispatch and removed generated delegation briefs from the roster. Node 24.13.1 passed seven session tests, all 98 agent tests, full npm test, typecheck, targeted lint, the default Turbopack production build and packaging. Six existing upload and ship warnings remain. Chrome verified a packaged session in two tabs at 1280 and 375 px, including opening, exclusive control, disconnect, lease expiry, reclaim and return. Simulated state only. Forge’s original detached worktree retains its uncommitted draft. Start new development in a new task from the reviewed branch.
+
+**Next action** — implement 5.6.4 on `feature/resident-permissions` and [PR #12](https://github.com/aniketnedunuri1/agent-deck/pull/12). Keep the PR open and reserve real provider validation for Step 6.
 
 **Native login follow-up** — Codex 0.180.0 requires the experimental API capability for external ChatGPT tokens. Reproduced the initialization rejection offline with synthetic credentials. The updated worker passed sign-in and reached workspace discovery, which requires network access. Added distinct, sanitized compatibility and account errors and checked the routed workspace ID when present. A simulated retry from the previous desktop build completed on the new bundle and was verified on desktop and mobile. Node 24 passed 76 agent tests, full npm test, TypeScript, targeted lint and production build. No automatic prompt replay.
 
 **Native resume follow-up** — Codex 0.180.0 writes a trust marker for the main Git checkout when starting a workspace-write thread in a linked tree. Reproduced offline without a model turn. The worker isolates only a single matching entry and rejects unrelated configuration. Node 24 passed 91 agent tests, full npm test, typecheck, targeted lint and production build. In the packaged app, a desktop retry of a previously blocked simulated turn resumed the same thread and updated the checkpoint. Mobile Activity confirmed the resume. No live task replay.
 
-**5.6.2.5 handoff** — [Workspace readiness](README.md#engineering-workspace-readiness) runs on the next approved write. Node 24.13.1 passed 90 agent tests, full npm test, TypeScript, targeted lint, production build and desktop packaging. The build retained six upload and ship tracing warnings. In a disposable repository initialized from `ccb5014`, a task created with the previous bundle advanced to the new local baseline on the same path, copied independent dependencies, ran Next 16.5.0 and a Node test, and resumed a simulated Codex thread. Chrome desktop and mobile verified the saved checkpoint. Codex 0.180.0 accepted the tool registration and Node shell configuration offline. Live Forge was not dispatched. Step 5.6.3 remains unimplemented.
+**5.6.2.5 handoff** — [Workspace readiness](README.md#engineering-workspace-readiness) runs on the next approved write. Node 24.13.1 passed 90 agent tests, full npm test, TypeScript, targeted lint, production build and desktop packaging. The build retained six upload and ship tracing warnings. In a disposable repository initialized from `ccb5014`, a task created with the previous bundle advanced to the new local baseline on the same path, copied independent dependencies, ran Next 16.5.0 and a Node test, and resumed a simulated Codex thread. Chrome desktop and mobile verified the saved checkpoint. Codex 0.180.0 accepted the tool registration and Node shell configuration offline. Live Forge was not dispatched.
 
 **Memory pressure follow-up** — local and outbound persistent workers allow one new start per second during elevated macOS pressure, respecting the concurrency ceiling. Critical pressure holds new starts. Active runs continue. Mission scheduling is unchanged. Node 24 passed 75 agent tests, full npm test, typecheck, targeted lint and production build. Packaged desktop and mobile layouts showed a simulated task queued at critical pressure and running at elevated pressure without resubmission.
 

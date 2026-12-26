@@ -64,7 +64,7 @@ export function NativeSession({ task, data, pending, busy, save }: Controls & {
         <DialogFooter>
           <Button variant="ghost" disabled={busy} onClick={() => setReview(undefined)}>Cancel</Button>
           <Button disabled={busy || pending || changed} onClick={async () => {
-            if (review.native && await save({ action: "resetNative", thread: review.thread, taskId: review.id,
+            if (review.native && await save({ action: "resetNative", controlRevision: review.control?.revision, thread: review.thread, taskId: review.id,
               revision: review.native.revision })) {
               setReview(undefined);
               toast.success("Your next run will start a fresh thread.");

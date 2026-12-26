@@ -1,3 +1,4 @@
+import { invalidateSessions } from "./resident-sessions.mjs";
 import { realpathSync, statSync } from "node:fs";
 import path from "node:path";
 
@@ -47,6 +48,7 @@ export function revokeProject(db,id,folder) {
   if (!db.prepare("DELETE FROM resident_projects WHERE agent=? AND folder=?").run(id,folder).changes) {
     throw Error("Choose an approved secondary project.");
   }
+  invalidateSessions(db,id,folder,Date.now());
   db.prepare(`UPDATE turns SET cancelled=1,activity='Project revoked',
     status=CASE WHEN status='queued' THEN 'stopped' ELSE status END
     WHERE status IN ('queued','running') AND taskId IN

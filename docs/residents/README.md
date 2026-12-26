@@ -22,6 +22,18 @@ Download either source file and use **Open** in Excalidraw. Shapes, labels and c
 
 Each live request can consume provider quota. For a local verification without sending a prompt to a real model, run `npm run test:agents` from the checkout.
 
+## Unified sessions and intervention
+
+On desktop, **Active sessions** includes agent tasks alongside Ghostty. Use **All sessions** to find completed and stopped tasks. Search by owner, task or repository. Choose **Open session** to see the exact project and task, saved progress, conversation and live activity. Opening a session leaves its queue alone. Ghostty controls still apply only to terminal sessions.
+
+In a direct agent conversation, choose **Intervene** to hold queued work for that task, including routines on General. A running turn finishes first. Use **Stop** separately if you need to interrupt it. Other tasks keep their normal scheduling and concurrency limits. **Pause** still applies to the whole agent.
+
+While you control the task, only this tab can send or retry. Intervention turns use the normal worker, provider, account limits and write approvals. They run before held work. Check older queued prompts and stop any that no longer apply. After your intervention turns finish or are stopped, choose **Return to agent**. Agent Deck records the handoff and releases the queue. Existing pauses, limits and blocked native threads still apply.
+
+Keep the task open while controlling it. The active view renews control every 10 seconds. Closing, reloading, switching tasks or losing connectivity can interrupt renewal. After 30 seconds without renewal, the task stays on hold. Choose **Reclaim control** to invalidate the previous tab and stop its unstarted intervention turns. A running turn still needs to settle. Review the results before sending again or returning control. Reclaiming never replays an uncertain request.
+
+When upgrading, stop old workers before migrating the database, back up the state directory, update the web service and worker together and reload open tabs. Older workers cannot enforce task holds.
+
 ## Tasks and memory
 
 Each agent and room starts with **General**. Use **New task** to separate a workstream such as a release review from other conversations. Give it a unique name and an optional objective. The task selector switches between histories. **Activity** shows all attempts in this project for the selected agent or room. Choose a task name there to jump to a reply. Routines use General. Retrying a stopped or failed turn keeps its original task ID.
@@ -297,6 +309,7 @@ The database contains sensitive text. Protect the directory and its backups. Use
 | --- | --- |
 | Agent profiles, room selection, history, activity and controls | [React view](../../src/components/residents.tsx) and [types](../../src/lib/residents.ts) |
 | Request authorization, snapshots and commands | [Route handler](../../src/app/api/residents/route.ts) and [cloud access checks](../../src/lib/server/cloud-access.ts) |
+| Session list, control leases and handoff history | [Session controls](../../src/components/resident-sessions.tsx) and [session runtime](../../scripts/resident-sessions.mjs) |
 | Task selection, checkpoints and project facts | [Task controls](../../src/components/resident-tasks.tsx) and [task storage](../../scripts/resident-tasks.mjs) |
 | Durable queue, worker lease, schedules and state transitions | [Runtime](../../scripts/residents.mjs) |
 | Delegation and host selection | [Controls](../../src/components/resident-delegation.tsx) and [task links](../../scripts/resident-delegation.mjs) |

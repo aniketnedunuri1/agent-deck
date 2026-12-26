@@ -42,7 +42,20 @@ export type Resident = Profile & {
 };
 
 export type Room = { id: string; name: string; members: string[] };
+export type SessionSummary = {
+  thread: string; taskId: string; project: string; title: string; owner: string;
+  provider: Provider; updatedAt: number;
+  control: "agent" | "operator" | "expired";
+  status: Turn["status"] | "idle" | "paused" | "blocked";
+};
+export type SessionControl = {
+  state: "agent" | "draining" | "operator" | "expired";
+  revision: number;
+  mine: boolean;
+  returnedAt?: number | null;
+};
 export type Task = {
+  control?: SessionControl;
   native: { state: "ready" | "blocked"; revision: number } | null;
   worktree: { path: string; base: string; diff: string; checks: string; state: string } | null;
   id: string;
@@ -65,6 +78,8 @@ export type Fact = {
   revision: number;
 };
 export type Turn = {
+  controllerRevision?: number | null;
+  sequence: number;
   runner: Runner;
   permissions: Permissions;
   id: string;
@@ -115,6 +130,7 @@ export type Snapshot = {
 };
 type ExpectedRoute = Pick<Profile, "folder" | "provider" | "model" | "runner" | "permissions">;
 export type Action =
+  | { action: "intervene" | "renewControl" | "returnControl"; thread: string; taskId: string; project: string; controlRevision: number }
   | { action: "addProject"; thread: string; folder: string; expectedRoute: ExpectedRoute }
   | { action: "revokeProject"; thread: string; folder: string }
   | { action: "settings"; settings: RuntimeSettings }
@@ -123,18 +139,18 @@ export type Action =
   | { action: "group"; name: string; members: string[] }
   | { action: "newTask"; thread: string; generalId: string; title: string; objective: string }
   | ({ action: "checkpoint" } & Omit<Task, "native" | "worktree" | "latestTurnId" | "reasoning">)
-  | { action: "resetNative"; thread: string; taskId: string; revision: number }
+  | { action: "resetNative"; controlRevision?: number; thread: string; taskId: string; revision: number }
   | ({ action: "reasoning" } & Pick<Task, "id" | "thread" | "reasoning" | "revision">)
   | ({ action: "rate" } & Pick<Turn, "id" | "rating">)
   | ({ action: "remember" } & Pick<Fact, "thread" | "sourceTurnId" | "text">)
   | ({ action: "editFact" } & Omit<Fact, "sourceTurnId">)
   | ({ action: "forget" } & Pick<Fact, "thread" | "id" | "revision">)
-  | { action: "delegate"; thread: string; taskId: string; prompt: string; requestId: string;
+  | { action: "delegate"; controlRevision?: number; thread: string; taskId: string; prompt: string; requestId: string;
       expectedRoutes: Pick<Resident, "id" | "provider" | "model">[] }
-  | { action: "send"; thread: string; taskId: string; prompt: string; requestId: string;
+  | { action: "send"; controlRevision?: number; thread: string; taskId: string; prompt: string; requestId: string;
       runner: Runner; permissions: Permissions; expectedPersonal?: Pick<Personal, "model" | "effort">; writeApproval?: WriteApproval;
       expectedRoutes: Pick<Resident, "id" | "provider" | "model">[]; reasoning: Reasoning }
-  | { action: "retry"; id: string; runner: Runner; permissions: Permissions; writeApproval?: WriteApproval }
+  | { action: "retry"; controlRevision?: number; id: string; runner: Runner; permissions: Permissions; writeApproval?: WriteApproval }
   | { action: "pause" | "resume" | "stop"; id: string };
 
 export type Save = (operation: Action) => Promise<boolean>;

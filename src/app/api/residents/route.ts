@@ -1,7 +1,7 @@
 import { cloudAllowed } from "@/lib/server/cloud-access";
 import { guard } from "@/lib/server/guard";
 import { wakeResidents } from "@/lib/server/resident-worker";
-import { mutate, snapshot } from "../../../../scripts/residents.mjs";
+import { ControlConflict, listSessions, mutate, snapshot } from "../../../../scripts/residents.mjs";
 
 export const runtime = "nodejs";
 
@@ -20,7 +20,8 @@ export async function GET(request: Request) {
   if (!allowed(request)) return reply({ error: "Access denied" }, 403);
   const params = new URL(request.url).searchParams;
   try {
-    const state = snapshot(params.get("thread") || undefined, params.get("project") || undefined);
+    if (params.get("view") === "sessions") return reply(listSessions());
+    const state = snapshot(params.get("thread") || undefined, params.get("project") || undefined, request.headers.get("x-deck-controller"));
     if (!state.online) await wakeResidents();
     return reply(state);
   } catch (error) {
@@ -40,9 +41,10 @@ export async function POST(request: Request) {
         ((command?.action === "edit" || command?.action === "addProject") && !command.expectedRoute?.permissions)) {
       return reply({ error: "Reload Agent Deck and review the provider and permissions before continuing." }, 409);
     }
-    id = mutate(command);
+    id = mutate({ ...command, controller: request.headers.get("x-deck-controller") });
+    if (command.action === "renewControl") return reply({ id });
   } catch (error) {
-    return reply({ error: error instanceof Error ? error.message : "Invalid request" }, 400);
+    return reply({ error: error instanceof Error ? error.message : "Invalid request" }, error instanceof ControlConflict ? 409 : 400);
   }
   // The action has committed. Do not make the caller resubmit it on a
   // transient startup failure. The next authenticated poll retries startup.

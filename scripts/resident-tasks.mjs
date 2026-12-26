@@ -56,7 +56,7 @@ export function installTasks(db) {
 
 const taskFields = `id,thread,title,objective,progress,evidence,decisions,nextActions,revision,reasoning,
   (SELECT t.id FROM turns t WHERE t.taskId=tasks.id AND t.status='completed' AND t.local=0
-   ORDER BY t.rowid DESC LIMIT 1) AS latestTurnId`;
+   ORDER BY coalesce(t.dispatchOrder,t.rowid) DESC LIMIT 1) AS latestTurnId`;
 
 export function tasksFor(db, thread, project) {
   return db.prepare(`SELECT ${taskFields} FROM tasks WHERE thread=? AND project=?

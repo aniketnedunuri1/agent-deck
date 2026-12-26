@@ -17,6 +17,8 @@ import { prepareDependencies } from "./resident-dependencies.mjs";
 import { initWorktrees, prepareWorktree, validateWorktree, getWorktree, finishWorktree } from "./resident-worktree.mjs";
 import { routePrompt } from "./resident-routing.mjs";
 import { changeTask, ensureGeneral, factsFor, installTasks, projectFor, taskContext, taskForSend, tasksFor } from "./resident-tasks.mjs";
+import { authorizeSend, changeControl, dispatchable, installSessions, invalidateSessions, sessionControl, sessionRows } from "./resident-sessions.mjs";
+export { ControlConflict } from "./resident-sessions.mjs";
 
 const cloud = process.env.DECK_WORKSPACE && realpathSync(process.env.DECK_WORKSPACE);
 export const dataDir = path.resolve(
@@ -108,6 +110,7 @@ function open() {
     `);
   });
   if (missing("turns","runner")) transaction(db,()=>installThreads(db));
+  if (missing("turns","controllerRevision")) transaction(db,()=>installSessions(db));
   installProjects(db);
   initWorktrees(db);
   return db;
@@ -156,7 +159,13 @@ function hostInfo() {
   return {name,links:[...links].slice(0,12),outbound:!!cloud && process.env.DECK_OUTBOUND_WORKER === "1"};
 }
 
-export function snapshot(thread,requestedProject) {
+export function listSessions() {
+  const db=open();
+  try { return transaction(db,()=>sessionRows(db,Date.now()),true); }
+  finally { db.close(); }
+}
+
+export function snapshot(thread,requestedProject,controller) {
   const db = open();
   try {
     return transaction(db, () => {
@@ -171,11 +180,12 @@ export function snapshot(thread,requestedProject) {
         : rooms.some(r=>r.id===thread) ? projectFor(db,thread) : null;
       const tasks = project ? tasksFor(db,thread,project) : [];
       for (const task of tasks) {
+        if (direct) task.control = sessionControl(db,task.id,now,controller);
         task.worktree = getWorktree(db,task.id);
         task.native = nativeState(db,task.id);
       }
       const facts = direct ? factsFor(db,thread,project) : [];
-      const turns = project ? db.prepare(`SELECT ${turnFields} FROM turns WHERE thread=?
+      const turns = project ? db.prepare(`SELECT ${turnFields},controllerRevision,coalesce(dispatchOrder,rowid) AS sequence FROM turns WHERE thread=?
         AND taskId IN (SELECT id FROM tasks WHERE thread=? AND project=?) ORDER BY rowid`).all(thread,thread,project) : [];
       const seen = db.prepare("SELECT seen FROM worker").get()?.seen;
       const online = seen != null && seen > now - leaseMs;
@@ -274,6 +284,7 @@ function statusText(db, thread, taskId, project) {
 
 function enqueue(db, thread, members, prompt, source, now, request=randomUUID(), requestedTask, options={}, retry) {
   const taskId = taskForSend(db,thread,requestedTask,options.project);
+  const controlRevision=source==="routine" && !retry ? null : authorizeSend(db,taskId,now,options);
   const prior = db.prepare("SELECT thread,prompt,taskId FROM turns WHERE request=?").get(request);
   if (prior) {
     check(prior.thread === thread && prior.taskId === taskId && prior.prompt === prompt,"Request ID was already used.");
@@ -287,7 +298,7 @@ function enqueue(db, thread, members, prompt, source, now, request=randomUUID(),
   }
   const cliOnly = settings(db).cliOnly;
   const insert = db.prepare(`INSERT INTO turns(id,thread,taskId,agent,request,prompt,source,createdAt,provider,model,
-    effort,reason,local,status,answer,error,permissions,profileModel,runner,accountKey) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
+    effort,reason,local,status,answer,error,permissions,profileModel,runner,accountKey,controllerRevision) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
   for (const [index,agent] of members.entries()) {
     const profile = JSON.parse(db.prepare("SELECT profile FROM agents WHERE id=?").get(agent).profile);
     if (expectedRoutes) {
@@ -301,7 +312,7 @@ function enqueue(db, thread, members, prompt, source, now, request=randomUUID(),
     if (route.local) {
       // One snapshot per request, even in rooms. Never seed context or consume a run.
       insert.run(randomUUID(),thread,taskId,agent,request,prompt,source,now,profile.provider,"",
-        "",route.reason,1,"completed",statusText(db,thread,taskId,options.project),"",null,profile.model,"exec",null);
+        "",route.reason,1,"completed",statusText(db,thread,taskId,options.project),"",null,profile.model,"exec",null,controlRevision);
       return;
     }
     check(!cliOnly || profile.provider !== "compatible","CLI only is enabled. Switch the API agent to a CLI before sending.");
@@ -328,12 +339,13 @@ function enqueue(db, thread, members, prompt, source, now, request=randomUUID(),
       if (!effort && defaults.effort) { effort=defaults.effort; reason+=" · Personal effort"; }
     }
     insert.run(randomUUID(),thread,taskId,agent,request,prompt,source,now,profile.provider,model,
-      effort,reason,0,route.blocked ? "failed":"queued","",route.blocked || "",JSON.stringify(scope),profile.model,runner,key);
+      effort,reason,0,route.blocked ? "failed":"queued","",route.blocked || "",JSON.stringify(scope),profile.model,runner,key,controlRevision);
   }
 }
 
 function apply(db, body, now) {
   const {action} = body ?? {};
+  if (["intervene","renewControl","returnControl"].includes(action)) return changeControl(db,body,now);
   if (action==="addProject" || action==="revokeProject") {
     const thread = field(body.thread,"agent",64,true);
     const row = db.prepare("SELECT * FROM agents WHERE id=?").get(thread);
@@ -355,10 +367,14 @@ function apply(db, body, now) {
   if (action === "resetNative") {
     const thread = field(body.thread,"agent",64,true);
     const taskId = taskForSend(db,thread,field(body.taskId,"task",64,true),body.project);
+    authorizeSend(db,taskId,now,body);
     resetNative(db,taskId,body.revision);
     return taskId;
   }
-  if (action === "delegate") return delegate(db,body,now,{enqueue,field,check});
+  if (action === "delegate") {
+    authorizeSend(db,field(body.taskId,"task",64,true),now,body);
+    return delegate(db,body,now,{enqueue,field,check});
+  }
   if (action === "rate") {
     const id = field(body.id,"turn",64,true);
     check([1,-1,null].includes(body.rating),"Invalid rating.");
@@ -421,6 +437,7 @@ function apply(db, body, now) {
         "Finish or stop pending direct, delegated and group turns before switching projects.");
     }
     if (prev && (moved || prev.provider!==next.provider)) {
+      invalidateSessions(db,id,prev.folder,now);
       for (const extra of projectsFor(db,prev).slice(1)) revokeProject(db,id,extra);
       db.prepare(`UPDATE native_sessions SET state='blocked',revision=revision+1 WHERE state='ready'
         AND taskId IN (SELECT id FROM tasks WHERE thread=?)`).run(id);
@@ -467,6 +484,7 @@ function apply(db, body, now) {
     const t = db.prepare("SELECT * FROM turns WHERE id=?").get(field(body.id,"turn",64,true));
     check(t,"Turn not found.");
     if (action === "retry") {
+      authorizeSend(db,t.taskId,now,body);
       check(["failed","stopped"].includes(t.status),"Only stopped or failed turns can be retried.");
       // Suppress duplicate retries in flight. A completed retry must not make
       // the original turn's Retry button silently stop working forever.
@@ -497,9 +515,9 @@ export function mutate(body) {
 }
 
 function pending(db) {
-  return !!db.prepare(`SELECT 1 FROM agents WHERE paused=0 AND nextRun IS NOT NULL
-    UNION ALL SELECT 1 FROM turns t JOIN agents a ON a.id=t.agent
-    WHERE t.status='running' OR (t.status='queued' AND a.paused=0) LIMIT 1`).get();
+  return !!db.prepare(`${dispatchable} SELECT 1 FROM agents WHERE paused=0 AND nextRun IS NOT NULL
+    UNION ALL SELECT 1 FROM turns WHERE status='running'
+    UNION ALL SELECT 1 FROM eligible t JOIN agents a ON a.id=t.agent WHERE a.paused=0 LIMIT 1`).get(Date.now());
 }
 
 // Reserve startup across server processes before spawning. The worker itself
@@ -555,17 +573,18 @@ function schedule(db, now) {
 // lock. Parallelism is opt-in via Native direct tasks. A room, routine,
 // delegated job or classic CLI turn still uses the original agent-wide lock.
 function candidate(db, now) {
-  return db.prepare(`SELECT t.id AS job,t.taskId,t.thread,t.agent,t.provider,t.model,t.prompt,t.source,t.permissions,t.profileModel,t.runner,t.accountKey,a.* FROM turns t JOIN agents a ON t.agent=a.id
-    WHERE t.status='queued' AND a.paused=0
+  return db.prepare(`${dispatchable} SELECT t.id AS job,t.taskId,t.thread,t.agent,t.provider,t.model,t.prompt,t.source,t.permissions,t.profileModel,t.runner,t.accountKey,a.* FROM eligible t JOIN agents a ON t.agent=a.id
+    WHERE a.paused=0
     AND (a.runDay IS NOT ? OR json_extract(a.profile,'$.dailyLimit') IS NULL
       OR a.attempts < json_extract(a.profile,'$.dailyLimit'))
     AND NOT EXISTS (SELECT 1 FROM providerLimits l WHERE l.provider=t.provider AND l.untilMs>?)
     AND NOT EXISTS (SELECT 1 FROM turns r WHERE r.status='running' AND r.agent=t.agent
       AND (r.runner!='native' OR t.runner!='native' OR r.taskId=t.taskId))
-    AND NOT EXISTS (SELECT 1 FROM turns p WHERE p.thread=t.thread AND p.rowid<t.rowid
-                    AND p.status IN ('queued','running')
+    AND NOT EXISTS (SELECT 1 FROM turns r WHERE r.thread=t.thread AND r.status='running'
+                    AND (r.runner!='native' OR t.runner!='native' OR r.taskId=t.taskId))
+    AND NOT EXISTS (SELECT 1 FROM eligible p WHERE p.thread=t.thread AND p.position<t.position
                     AND (p.runner!='native' OR t.runner!='native' OR p.taskId=t.taskId))
-    ORDER BY t.rowid LIMIT 1`).get(day(now),now);
+    ORDER BY t.position LIMIT 1`).get(now,day(now),now);
 }
 
 function bindProject(db,agent,row) {
@@ -623,13 +642,17 @@ function claim(db, now) {
     db.prepare("UPDATE turns SET status='failed',error='Task unavailable in this project.' WHERE id=?").run(row.job);
     return;
   }
-  const turn = db.prepare(`UPDATE turns SET status='running',activity='Starting…'
-    WHERE id=? RETURNING ${turnFields}`).get(row.job);
+  // Controller turns may overtake held prompts. Keep provider history and
+  // checkpoint excerpts in execution order even when submission order differs.
+  const turn = db.prepare(`UPDATE turns SET status='running',activity='Starting…',
+    dispatchOrder=max(rowid,coalesce((SELECT max(coalesce(dispatchOrder,rowid))+1 FROM turns
+      WHERE taskId=? AND status IN ('completed','failed','stopped')),0))
+    WHERE id=? RETURNING ${turnFields}`).get(row.taskId,row.job);
   turn.permissions = agent.permissions;
   db.prepare("UPDATE agents SET runDay=?, attempts=? WHERE id=?").run(day(now),++agent.runsToday,agent.id);
   const history = db.prepare(`SELECT id,taskId,thread,agent,status,substr(prompt,1,4000) AS prompt,
     substr(answer,1,8000) AS answer FROM turns WHERE taskId=? AND status='completed' AND local=0
-    ORDER BY rowid DESC LIMIT 30`).all(turn.taskId).reverse();
+    ORDER BY coalesce(dispatchOrder,rowid) DESC LIMIT 30`).all(turn.taskId).reverse();
   const agentNames = Object.fromEntries(db.prepare(`SELECT id,json_extract(profile,'$.name') AS name FROM agents
     WHERE id IN (SELECT agent FROM turns WHERE taskId=?)`).all(turn.taskId).map(a=>[a.id,a.name]));
   if (turn.thread !== agent.id) {
@@ -849,7 +872,7 @@ export async function runWorker(runTurn, {idleExit=false, signal, tickMs=1000, n
       for (let n=0; n<slots; n++) {
         const work = transaction(db, () => {
           if (active.size < ceiling(db) && db.prepare("SELECT 1 FROM worker WHERE owner=?").get(owner)) {
-            return claim(db,time);
+            return claim(db,now());
           }
         });
         if (!work) break;

@@ -9,11 +9,12 @@ import {
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { toast } from "sonner";
-import type { Action, Profile, Provider, Resident, Room, RuntimeSettings, Save, Snapshot, Task, Turn } from "@/lib/residents";
+import type { Action, Profile, Provider, Resident, Room, RuntimeSettings, Save, SessionSummary, Snapshot, Task, Turn } from "@/lib/residents";
 import { desktop } from "@/lib/client";
 import { cn } from "@/lib/utils";
 import { Companion } from "./party";
 import { DelegationBar, HostPicker } from "./resident-delegation";
+import { canSend, SessionBar, tabController } from "./resident-sessions";
 import { ProjectBar } from "./resident-projects";
 import { PermissionFields, restricted, WorktreeDetails, WriteReview, type Review } from "./resident-permissions";
 import { describeRoute, previewRoutes, providers, RateReply, RouteBar, RunDetails } from "./resident-routing";
@@ -31,6 +32,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "./ui/tabs";
 import { Textarea } from "./ui/textarea";
 
 type Props = {
+  initial?: SessionSummary;
   cloud: boolean;
   onClose: () => void;
   onMission?: (objective: string, folder: string) => void;
@@ -62,7 +64,7 @@ async function request<T>(thread: string, operation?: Action, project?: string):
   const query = new URLSearchParams({ thread });
   if (project) query.set("project", project);
   const res = await fetch("/api/residents?" + query, {
-    headers: { "x-agent-deck": "1", "content-type": "application/json" },
+    headers: { "x-agent-deck": "1", "x-deck-controller": tabController(), "content-type": "application/json" },
     cache: "no-store",
     ...(operation && { method: "POST", body: JSON.stringify(operation) }),
   });
@@ -428,9 +430,12 @@ function Conversation({ data, current, task, choose, chooseProject, edit, save, 
     const reason = holdReason(member);
     if (reason) held.set(reason, [...(held.get(reason) ?? []), member.name]);
   }
-  const turns = activity ? data.turns : data.turns.filter(t => t.taskId === task.id);
+  // Activity keeps submission order. In chat, a held prompt can run after
+  // the intervention even though it was submitted first.
+  const turns = activity ? data.turns : data.turns.filter(t => t.taskId === task.id)
+    .sort((a, b) => Number(a.status === "queued") - Number(b.status === "queued") || a.sequence - b.sequence);
   const active = data.turns.filter(pending);
-  const last = turns.at(-1);
+  const last = turns.findLast(t => t.status === "running") ?? turns.at(-1);
   const jump = (turn: Turn) => {
     follow.current = false;
     choose(turn.taskId);
@@ -461,12 +466,13 @@ function Conversation({ data, current, task, choose, chooseProject, edit, save, 
 
   function retry(turn: Turn) {
     const target = data.tasks.find(t => t.id === turn.taskId);
+    if (!canSend(target)) return toast.error("Take control of this task before retrying.");
     if (turn.runner === "native" && target?.native?.state === "blocked") {
       jump(turn);
       toast.error("Review the task checkpoint and choose Fresh thread before retrying.");
       return;
     }
-    const operation = { action: "retry" as const, id: turn.id, runner: turn.runner, permissions: turn.permissions };
+    const operation = { action: "retry" as const, controlRevision: target?.control?.revision, id: turn.id, runner: turn.runner, permissions: turn.permissions };
     if (turn.permissions.files !== "write") return void save(operation);
     if (!target || !agent) return;
     const writeApproval = { taskId: target.id, cwd: data.project ?? agent.folder, prompt: turn.prompt };
@@ -484,14 +490,14 @@ function Conversation({ data, current, task, choose, chooseProject, edit, save, 
 
   async function send(lookup = false) {
     const prompt = lookup ? "/status" : draft.trim();
-    if (busy || !prompt || (!lookup && (preview.warning || (blocked && !preview.local)))) return;
+    if (busy || !canSend(task) || !prompt || (!lookup && (preview.warning || (blocked && !preview.local)))) return;
     const taskId = task.id;
     const requestId = !lookup && attempt.current?.prompt === prompt && attempt.current.taskId === taskId
       ? attempt.current.requestId : crypto.randomUUID();
     if (!lookup) attempt.current = { taskId, prompt, requestId };
     const expectedRoutes = members.map(({ id, provider, model }) => ({ id, provider, model }));
     const local = lookup || preview.local;
-    const operation = { action: "send" as const, thread: current.id, taskId, prompt, requestId, expectedRoutes,
+    const operation = { action: "send" as const, controlRevision: task.control?.revision, thread: current.id, taskId, prompt, requestId, expectedRoutes,
       runner, reasoning: task.reasoning, permissions: local ? restricted : permissions,
       expectedPersonal: !local && personal ? { model: personal.model, effort: personal.effort } : undefined };
     if (!local && agent && permissions.files === "write") {
@@ -537,11 +543,13 @@ function Conversation({ data, current, task, choose, chooseProject, edit, save, 
     {!activity && <TaskBar data={data} task={task} busy={busy} save={save} jump={jump}
       choose={id => { follow.current = true; setSource(undefined); choose(id); }} />}
 
+    {!activity && agent && data.project && <SessionBar task={task} project={data.project}
+      active={active.filter(t => t.taskId === task.id)} busy={busy} save={save} />}
     {!activity && secondary && task.worktree && <div className="flex shrink-0 border-b px-3 py-1.5 sm:px-5">
       <WorktreeDetails task={task} />
     </div>}
     {!activity && agent && !secondary && <DelegationBar key={"delegate-" + task.id} data={data} task={task} agent={agent}
-      busy={busy} save={save} visit={visit} />}
+      busy={busy || !canSend(task)} save={save} visit={visit} />}
     {!data.online && data.expected && active.length > 0 && <p role="status" className="px-4 pt-3 text-center text-xs text-muted-foreground">
       Waiting for the worker. If this continues, check the worker on your host.
     </p>}
@@ -573,6 +581,7 @@ function Conversation({ data, current, task, choose, chooseProject, edit, save, 
               <span className="truncate">{data.tasks.find(t => t.id === turn.taskId)?.title}</span>
             </Button>}
             {!activity && !duplicate && <div className="ml-auto w-fit max-w-[92%] rounded-lg bg-muted px-3.5 py-2.5 leading-relaxed whitespace-pre-wrap wrap-anywhere">
+              {turn.controllerRevision != null && <div className="mb-1 text-xs text-muted-foreground">Intervention</div>}
               {turn.source === "routine" && <div className="mb-1 flex items-center gap-1 text-xs text-muted-foreground"><CalendarClock className="size-3.5" />Routine</div>}
               {turn.prompt}
             </div>}
@@ -587,12 +596,12 @@ function Conversation({ data, current, task, choose, chooseProject, edit, save, 
       {!preview.local && !preview.warning && !!held.size && <p role="status" className="mb-2 max-h-[12dvh] overflow-y-auto text-xs text-muted-foreground wrap-anywhere">
         {Array.from(held, ([reason, names]) => names.join(", ") + " (" + reason + ")").join(". ")}. New messages will queue.
       </p>}
-      {runner === "native" && <NativeSession key={task.id} task={task} data={data} busy={busy} save={save}
+      {runner === "native" && <NativeSession key={task.id} task={task} data={data} busy={busy || !canSend(task)} save={save}
         pending={active.some(turn => turn.taskId === task.id)} />}
       <RouteBar task={task} codex={members.some(member => member.provider === "codex")} preview={preview}
-        save={save} busy={busy} lookup={() => void send(true)} />
+        save={save} busy={busy || !canSend(task)} lookup={() => void send(true)} />
       <form className="rounded-lg border focus-within:border-ring" onSubmit={e => { e.preventDefault(); void send(); }}>
-        <Textarea aria-label="Message" maxLength={16000} readOnly={busy} value={draft}
+        <Textarea aria-label="Message" maxLength={16000} readOnly={busy || !canSend(task)} value={draft}
           onChange={e => changeDraft(e.target.value)} placeholder={"Message " + current.name + "…"}
           className="max-h-[24dvh] min-h-14 resize-none border-0 shadow-none focus-visible:ring-0 dark:bg-transparent"
           onKeyDown={e => {
@@ -611,7 +620,7 @@ function Conversation({ data, current, task, choose, chooseProject, edit, save, 
               {agent.runsToday}{agent.dailyLimit === null ? (agent.runsToday === 1 ? " run" : " runs") : "/" + agent.dailyLimit} today
             </span>
           </> : <span className="mr-auto flex min-w-0 items-center gap-1 truncate"><ChevronsRight className="size-4" />{members.length} replies per message</span>}
-          <Button type="submit" aria-label="Send message" title={!preview.local && permissions.files === "write" ? "Review workspace write" : "Send message"} size="icon" disabled={busy || !draft.trim() || !!preview.warning || (blocked && !preview.local)}><ArrowUp /></Button>
+          <Button type="submit" aria-label="Send message" title={!preview.local && permissions.files === "write" ? "Review workspace write" : "Send message"} size="icon" disabled={busy || !canSend(task) || !draft.trim() || !!preview.warning || (blocked && !preview.local)}><ArrowUp /></Button>
         </div>
       </form>
     </div>}
@@ -620,10 +629,11 @@ function Conversation({ data, current, task, choose, chooseProject, edit, save, 
   </section>;
 }
 
-export function Residents({ cloud, onClose, onMission }: Props) {
-  const [thread, setThread] = useState("");
-  const [project, setProject] = useState<string>();
-  const destination = useRef<{ thread: string; id: string } | undefined>(undefined);
+export function Residents({ cloud, onClose, onMission, initial }: Props) {
+  const [thread, setThread] = useState(initial?.thread ?? "");
+  const [project, setProject] = useState<string | undefined>(initial?.project);
+  const destination = useRef<{ thread: string; id: string } | undefined>(
+    initial && { thread: initial.thread, id: initial.taskId });
   function select(thread: string, id?: string) {
     destination.current = id ? { thread, id } : undefined;
     setProject(undefined);
@@ -660,7 +670,11 @@ export function Residents({ cloud, onClose, onMission }: Props) {
           if (result.tasks.some(t => t.id === target)) {
             const project = result.tasks[0].id;
             setSelections(old => ({ ...old, [project]: target }));
-          } else toast.error("The linked task is unavailable in the current workspace.");
+          } else {
+            toast.error("The linked task is unavailable in the current workspace.");
+            select("");
+            return;
+          }
         }
         // The host canonicalizes newly approved paths and falls back to the
         // primary project if a grant was revoked in another window.
@@ -679,6 +693,19 @@ export function Residents({ cloud, onClose, onMission }: Props) {
     void poll();
     return () => { disposed = true; clearTimeout(timer); };
   }, [thread, project, refresh]);
+
+  const revision = task?.control?.revision;
+  const mine = snapshot?.thread === thread && snapshot.project === project && task?.control?.mine;
+  const controlledProject = data?.project;
+  const taskId = task?.id;
+  useEffect(() => {
+    if (!mine || revision == null || !taskId || !controlledProject) return;
+    const timer = setInterval(() => {
+      void request(thread, { action: "renewControl", taskId, thread, project: controlledProject, controlRevision: revision })
+        .catch(() => reload(n => n + 1));
+    }, 10000);
+    return () => clearInterval(timer);
+  }, [mine, revision, taskId, thread, controlledProject]);
 
   const save: Save = async operation => {
     if (busy) return false;

@@ -97,7 +97,7 @@ function DelegateForm({ agent, task, data, busy, save, active, close }: Props & 
     const expectedRoutes = helpers.map(({ id, provider, model }) => ({ id, provider, model }));
     const payload = JSON.stringify({ prompt, expectedRoutes });
     if (attempt.current?.payload !== payload) attempt.current = { payload, requestId: crypto.randomUUID() };
-    if (await save({ action: "delegate", taskId: task.id, thread: task.thread, prompt,
+    if (await save({ action: "delegate", controlRevision: task.control?.revision, taskId: task.id, thread: task.thread, prompt,
       expectedRoutes, requestId: attempt.current.requestId })) {
       toast.success("Helper tasks queued");
       close();

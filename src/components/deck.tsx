@@ -288,7 +288,7 @@ export function Deck() {
 
   if (residents) return (
     <div className="h-dvh overflow-hidden bg-background">
-      <Residents initial={typeof residents === "object" ? residents : undefined} cloud={false} onClose={() => showResidents(false)}
+      <Residents roster={roster.rows} initial={typeof residents === "object" ? residents : undefined} cloud={false} onClose={() => showResidents(false)}
         onMission={(objective, folder) => setHandoff({objective, folder})} />
       {handoff && <Missions initial="new" monitor={monitor} close={() => setHandoff(undefined)}
         installed={meta.installed} folder={handoff.folder} home={meta.home} objective={handoff.objective.slice(0, 8000)} />}

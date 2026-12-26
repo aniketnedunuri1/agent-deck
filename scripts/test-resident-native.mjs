@@ -494,3 +494,59 @@ test("account model comparison checks all pages, honors profile pins and rejects
   assert.equal(calls("turn/start")[0].params.model,selected.model);
   assert.match(latest().activity,/Pinned model.*2 eligible/);
 });
+
+test("native traces persist safe command, file, commentary and test events only on the matching turn",async t=>{
+  const {send,mode,run,latest,state,calls}=await fixture(t);
+  mode({mode:"trace"});
+  send("Check this project");
+  await run();
+  const first=latest();
+  assert.equal(first.status,"completed",first.error);
+  assert.equal(first.answer,"Simulated response");
+  assert.match(first.trace,/^\d\d:\d\d:\d\d UTC  \$ npm test/m);
+  assert.match(first.trace,/Codex  Checking the routing rules\./);
+  assert.match(first.trace,/Edited  lib\/example.ts/);
+  assert.match(first.trace,/Shell command · exit 1/);
+  assert.match(first.trace,/rg src · exit 0/);
+  assert.match(first.trace,/npm test · exit 0 · pass 42 · fail 0/);
+  assert.doesNotMatch(first.trace,/passwd|outside|\.env|private patch|shouldNeverAppear|Hidden reasoning|Stale update/);
+  mode({});
+  send("Another check");
+  await run();
+  assert.equal(state().turns[0].trace,first.trace);
+  assert.equal(latest().trace,"");
+  assert.doesNotMatch(JSON.stringify(calls("turn/start").at(-1).params.input),/Checking the routing rules|lib\/example/);
+});
+
+test("native traces are visible during work and survive stopping a turn",async t=>{
+  const {send,mode,run,latest,mutate}=await fixture(t);
+  mode({mode:"hold"});
+  send("Inspect the checkout");
+  await run(async until=>{
+    await until(()=>latest().trace.includes("$ git status") || latest().status==="failed");
+    assert.equal(latest().status,"running",latest().error);
+    mutate({action:"stop",id:latest().id});
+  });
+  assert.equal(latest().status,"stopped");
+  assert.match(latest().trace,/\$ git status/);
+});
+
+test("the local trace tail keeps whole lines and never becomes provider history",async t=>{
+  const {send,run,latest}=await fixture(t);
+  send("Check many files");
+  await run(undefined,async({onTrace})=>{
+    for (let i=0;i<120;i++) onTrace("Edited  src/"+i+"-"+"a".repeat(150));
+    return "done";
+  });
+  const {trace}=latest();
+  assert.ok(trace.length<=16384);
+  assert.match(trace,/src\/119-/);
+  assert.doesNotMatch(trace,/src\/0-/);
+  for (const line of trace.split("\n")) assert.match(line,/^\d\d:\d\d:\d\d UTC  Edited  src\/\d+-a{150}$/);
+  send("Report changes");
+  await run(undefined,async({history,turn})=>{
+    if ("trace" in turn || history.some(message=>"trace" in message)) throw Error("Unexpected trace in context");
+    return "done";
+  });
+  assert.equal(latest().status,"completed",latest().error);
+});

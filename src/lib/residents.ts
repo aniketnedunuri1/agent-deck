@@ -102,6 +102,7 @@ export type Turn = {
   answer: string;
   source: "user" | "routine" | "group";
   status: "queued" | "running" | "completed" | "failed" | "stopped";
+  trace?: string;
   activity: string;
   error: string;
   createdAt: number;
@@ -153,7 +154,7 @@ export type Action =
   | { action: "workspace" | "cancelWorkspaceReview"; thread: string; taskId: string; project: string; controlRevision?: number;
       step: WorkspaceStep; request: string; decision?: string }
   | { action: "decideCommand"; thread: string; project: string; taskId: string; id: string; allow: boolean; controlRevision: number }
-  | { action: "intervene" | "renewControl" | "returnControl"; thread: string; taskId: string; project: string; controlRevision: number }
+  | { action: "intervene" | "renewControl" | "returnControl" | "resumeChat"; thread: string; taskId: string; project: string; controlRevision: number }
   | { action: "addProject"; thread: string; folder: string; expectedRoute: ExpectedRoute }
   | { action: "revokeProject"; thread: string; folder: string }
   | { action: "settings"; settings: RuntimeSettings }

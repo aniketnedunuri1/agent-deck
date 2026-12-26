@@ -136,6 +136,27 @@ for await (const line of createInterface({input:process.stdin})) {
         event("item/started",{threadId,turnId,item:{type:"commandExecution",command:"git status",id:"progress"}});
         break;
       }
+      if (mode==="trace") {
+        const message={type:"agentMessage",phase:"commentary",text:"Checking the routing rules."};
+        const stale={...message,text:"Stale update"};
+        event("item/completed",{threadId,turnId:"wrong",item:stale});
+        event("item/completed",{threadId:"wrong",turnId,item:stale});
+        const test={type:"commandExecution",id:"test",cwd,command:"/bin/zsh -c 'npm test'"};
+        event("item/started",{threadId,turnId,item:test});
+        for (const item of [message,{...message,text:"FAKE_ACCESS_TOKEN"},
+          {...message,text:"api_key=shouldNeverAppear"},{type:"reasoning",text:"Hidden reasoning"},
+          {type:"commandExecution",command:"echo shouldNeverAppear",exitCode:1},
+          {type:"commandExecution",command:"rg shouldNeverAppear",commandActions:[
+            {type:"search",query:"shouldNeverAppear",path:join(cwd,"src")},{type:"read",path:"/etc/passwd"}],exitCode:0},
+          {type:"fileChange",status:"completed",changes:[
+            {path:join(cwd,"lib/example.ts"),diff:"private patch"},
+            {path:"../outside.js"},{path:join(cwd,".env")}]},
+          {...test,exitCode:0,aggregatedOutput:"PRIVATE_FIXTURE_DATA\nℹ pass 42\nℹ fail 0\n"}]) {
+          event("item/completed",{threadId,turnId,item});
+        }
+        complete();
+        break;
+      }
       if (mode==="testEvidence") {
         const item={type:"commandExecution",id:"suite",cwd,command};
         event("item/started",{threadId,turnId,item});

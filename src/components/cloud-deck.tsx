@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { ArrowLeft, ArrowUp, ChevronRight, Cloud, Laptop, Plus } from "lucide-react";
+import { useSessionRoster } from "./resident-sessions";
 import { Residents } from "./residents";
 import { RenameSession } from "./rename-session";
 import { CompanionDex } from "./companion-dex";
@@ -30,6 +31,11 @@ async function request(id: string, body?: object) {
   const data = await response.json();
   if (!response.ok) throw new Error(data.error);
   return data;
+}
+
+function CloudAgents({ close }: { close: () => void }) {
+  const roster = useSessionRoster();
+  return <Residents cloud roster={roster.rows} onClose={close} />;
 }
 
 export function CloudDeck({ remote }: { remote: boolean }) {
@@ -100,7 +106,7 @@ export function CloudDeck({ remote }: { remote: boolean }) {
 
   if (residents) return (
     <div className="h-dvh overflow-hidden bg-background">
-      <Residents cloud onClose={() => showResidents(false)} />
+      <CloudAgents close={() => showResidents(false)} />
     </div>
   );
 

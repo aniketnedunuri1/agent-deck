@@ -137,6 +137,56 @@ function checkThread(result, previous, cwd, model, write, approval) {
   }
 }
 
+// A display-only projection of matching App Server items. Never persist raw
+// RPCs, command arguments, output, patch contents, chain of thought or deltas.
+function traceItem(item,completed,cwd,credentials) {
+  const privateText = text => text.includes(credentials.accessToken) ||
+    text.includes(credentials.chatgptAccountId) || redactSecrets(text)!==text ||
+    /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]|password|passwd|secret|token|private|credential|api[_-]?key|authorization|bearer|cookie|\.env\b|\.npmrc|auth\.json|[\w-]{32}/iu.test(text);
+  function relative(file) {
+    if (typeof file!=="string" || file.length>4096) return;
+    const name=path.relative(cwd,path.resolve(cwd,file));
+    if (name && name.length<=240 && !privateText(name) && !name.startsWith("..") && !path.isAbsolute(name) &&
+        !/(?:^|\/)\.|[\\:=@]|\.(?:pem|key|p12|pfx)$/i.test(name)) return name;
+  }
+  if (item?.type==="contextCompaction") return completed ? "Context compacted" : "Compacting context";
+  if (item?.type==="agentMessage" && completed && item.phase==="commentary" && typeof item.text==="string") {
+    const text=item.text.replace(/\s+/g," ").trim();
+    if (!text || privateText(text) || /[=@]|:\/\/|(?:^|\s)[~\/]|DECK_CHECKPOINT/i.test(text)) return;
+    return "Codex  "+(text.length>480 ? text.slice(0,479)+"…" : text);
+  }
+  if (item?.type==="fileChange" && Array.isArray(item.changes)) {
+    const paths=item.changes.slice(0,6).map(change=>relative(change?.path)).filter(Boolean);
+    const action=!completed ? "Editing" : item.status==="completed" ? "Edited" : "Edit ended";
+    return action+"  "+(paths.join(", ") || "Workspace files")+(item.changes.length>6 ? " …" : "");
+  }
+  if (item?.type!=="commandExecution" || typeof item.command!=="string") return;
+  const cmd=item.command.length<=8192 ? item.command.trim() : "";
+  const program=/^\/bin\/(?:zsh|bash|sh) -l?c '([^']+)'$/.exec(cmd)?.[1] ?? cmd;
+  const known=exactCheck(program) || /^(?:git (?:status|log|diff|show|ls-files)(?: (?:-sb|--stat|--short|--oneline|--check|--cached))*|npm run build -- --webpack|node -v|pwd|ls|rg --files)$/.exec(program)?.[0];
+  const tool=/^(?:git (?:status|diff|show|log|ls-files)|node --test|npm run|npm|npx|node|python3?|cat|head|tail|sed|ls|rg|grep|find|wc|apply_patch)(?=\s|$)/.exec(program)?.[0];
+  const file=/^(?:cat|head|tail|wc|node --test) ([\w./-]+)$/.exec(program)?.[1];
+  const target=file && item.cwd===cwd && relative(file);
+  // Codex can identify files even for complex shell wrappers. Display only
+  // relative paths, never the search query or command action payload.
+  const paths=Array.isArray(item.commandActions) ? item.commandActions.slice(0,3)
+    .filter(action=>action?.type==="read" || action?.type==="listFiles" || action?.type==="search")
+    .map(action=>relative(action.path)).filter(Boolean) : [];
+  const summary=tool || "Shell command";
+  const detail=target || paths.join(", ");
+  const label=known || (detail ? summary+" "+detail : tool ? tool+" …" : summary);
+  if (!completed) return "$ "+label;
+  // Only reconstruct numeric test totals. Never copy lines from stdout.
+  const totals=[];
+  if (suites.has(known) && typeof item.aggregatedOutput==="string") {
+    for (const match of item.aggregatedOutput.slice(-2048).matchAll(/^(?:ℹ|#) (pass|fail|skipped) (\d{1,6})$/gm)) {
+      totals.push(match[1]+" "+match[2]);
+    }
+  }
+  const status=Number.isSafeInteger(item.exitCode) ? "exit "+item.exitCode : "ended";
+  return [label,status,...totals.slice(-3)].join(" · ");
+}
+
 function itemActivity(item,completed,onActivity,onTest,cwd) {
   switch (item?.type) {
     case "contextCompaction": onActivity(completed ? "Context compacted" : "Compacting context"); break;
@@ -157,7 +207,7 @@ function itemActivity(item,completed,onActivity,onTest,cwd) {
   }
 }
 
-export async function runNative({agent,turn,signal,onActivity,onUsage,onTest,onCheckpoint,requestCommand,folderOnly,runtime,verifyLaunch,native,env,flags,prompt}) {
+export async function runNative({agent,turn,signal,onActivity,onTrace,onUsage,onTest,onCheckpoint,requestCommand,folderOnly,runtime,verifyLaunch,native,env,flags,prompt}) {
   signal.throwIfAborted();
   verifyLaunch();
   const cwd = agent.folder;
@@ -194,6 +244,10 @@ export async function runNative({agent,turn,signal,onActivity,onUsage,onTest,onC
   child.stdin.once("close",disconnect);
   const reviewSignal=AbortSignal.any([signal,offline.signal]);
   const reviewed=new Set();
+  function update(message) {
+    onActivity(message);
+    onTrace?.(message);
+  }
   let serial=0, threadId, turnId, escalation, checkpoint, credentials;
   const send = message=>child.stdin.write(JSON.stringify(message)+"\n");
   const kill = name=>{
@@ -219,7 +273,7 @@ export async function runNative({agent,turn,signal,onActivity,onUsage,onTest,onC
         if (checkpoint && message.method==="item/tool/call") {
           const result=checkpoint.call(message.params,threadId,turnId);
           send({id:message.id,result});
-          if (result.success) onActivity("Checkpoint staged");
+          if (result.success) update("Checkpoint staged");
           continue;
         }
         if (review && turnId && message.method==="item/commandExecution/requestApproval" &&
@@ -227,19 +281,19 @@ export async function runNative({agent,turn,signal,onActivity,onUsage,onTest,onC
           reviewed.add(message.id);
           reviewSignal.throwIfAborted();
           verifyLaunch();
-          onActivity("Waiting for command approval");
+          update("Waiting for command approval");
           const accepted=await requestCommand({command:message.params.command,cwd,signal:reviewSignal});
           reviewSignal.throwIfAborted();
           verifyLaunch();
           if (accepted===true) {
             send({id:message.id,result:{decision:"accept"}});
-            onActivity("Command approved once");
+            update("Command approved once");
             continue;
           }
         }
         send(deny(message));
         if (message.method==="account/chatgptAuthTokens/refresh") throw Error(login);
-        onActivity("Approval request denied");
+        update("Approval request denied");
         continue;
       }
       return message;
@@ -322,7 +376,7 @@ export async function runNative({agent,turn,signal,onActivity,onUsage,onTest,onC
       const {method,params}=early.shift() ?? await receive();
       if (params?.threadId!==threadId || (params.turnId ?? params.turn?.id)!==turnId) continue;
       switch (method) {
-        case "thread/compacted": onActivity("Context compacted"); break;
+        case "thread/compacted": update("Context compacted"); break;
         case "item/agentMessage/delta":
           if (!writing) onActivity("Writing response");
           writing=true;
@@ -330,6 +384,10 @@ export async function runNative({agent,turn,signal,onActivity,onUsage,onTest,onC
         case "item/started":
         case "item/completed": {
           const {item}=params;
+          if (onTrace) {
+            const line=traceItem(item,method==="item/completed",cwd,credentials);
+            if (line) onTrace(line);
+          }
           itemActivity(item,method==="item/completed",onActivity,onTest,cwd);
           if (method==="item/completed" && item?.type==="agentMessage" &&
               (!item.phase || item.phase==="final_answer")) answer=item.text;

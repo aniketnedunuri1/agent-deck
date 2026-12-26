@@ -114,6 +114,9 @@ function open() {
   if (missing("turns","runner")) transaction(db,()=>installThreads(db));
   if (missing("turns","controllerRevision")) transaction(db,()=>installSessions(db));
   if (missing("turns","writeGrant")) transaction(db,()=>installApprovals(db));
+  if (missing("turns","trace")) transaction(db,()=>{
+    if (missing("turns","trace")) db.exec("ALTER TABLE turns ADD COLUMN trace TEXT NOT NULL DEFAULT ''");
+  });
   if (missing("turns","routeContext")) transaction(db,()=>{
     if (missing("turns","routeContext")) db.exec(`
       ALTER TABLE turns ADD COLUMN routeContext TEXT;
@@ -196,7 +199,7 @@ export function snapshot(thread,requestedProject,controller) {
         task.native = nativeState(db,task.id);
       }
       const facts = direct ? factsFor(db,thread,project) : [];
-      const turns = project ? db.prepare(`SELECT ${turnFields},resolvedModel,controllerRevision,coalesce(dispatchOrder,rowid) AS sequence FROM turns WHERE thread=?
+      const turns = project ? db.prepare(`SELECT ${turnFields},${!cloud && direct ? "trace," : ""}resolvedModel,controllerRevision,coalesce(dispatchOrder,rowid) AS sequence FROM turns WHERE thread=?
         AND taskId IN (SELECT id FROM tasks WHERE thread=? AND project=?) ORDER BY rowid`).all(thread,thread,project) : [];
       const seen = db.prepare("SELECT seen FROM worker").get()?.seen;
       const online = seen != null && seen > now - leaseMs;
@@ -484,7 +487,7 @@ function apply(db, body, now) {
     revokeWrites(db,thread,field(body.project,"project",4096,true),field(body.writeGrant,"grant",64,true));
     return thread;
   }
-  if (["intervene","renewControl","returnControl"].includes(action)) return changeControl(db,body,now);
+  if (["intervene","renewControl","returnControl","resumeChat"].includes(action)) return changeControl(db,body,now);
   if (action==="addProject" || action==="revokeProject") {
     const thread = field(body.thread,"agent",64,true);
     const row = db.prepare("SELECT * FROM agents WHERE id=?").get(thread);
@@ -908,6 +911,18 @@ async function perform(db, work, controller, runTurn, now) {
     }
     if (turn.runner==="native") {
       input.native = nativeSession(db,dataDir,project,input);
+      // Keep a bounded tail local to this attempt, separate from provider
+      // history, checkpoints, general activity and outbound worker payloads.
+      if (!cloud && turn.thread===agent.id && turn.source==="user") {
+        const saveTrace=db.prepare("UPDATE turns SET trace=? WHERE id=? AND status='running' AND cancelled=0");
+        let trace="";
+        input.onTrace=line=>{
+          if (input.signal.aborted) return;
+          trace+=(trace ? "\n" : "")+new Date(now()).toISOString().slice(11,19)+" UTC  "+line;
+          if (trace.length>16384) trace=trace.slice(trace.indexOf("\n",trace.length-16384)+1);
+          saveTrace.run(trace,turn.id);
+        };
+      }
       if (turn.permissions.files==="write") {
         input.folderOnly=!!db.prepare(`SELECT 1 FROM folder_limits l JOIN write_grants g ON l.grantId=g.id
           WHERE g.agent=? AND g.project=?`).get(turn.agent,project);

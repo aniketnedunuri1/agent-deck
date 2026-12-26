@@ -58,7 +58,7 @@ export function ResidentRows({ rows, open }: { rows: SessionSummary[]; open: (ro
     {rows.map(row => {
       const folder = row.project.endsWith("/" + row.thread) ? "Agent workspace" : row.project.split("/").pop() || "/";
       const state = category(row);
-      const owner = row.control === "expired" ? "Reclaim control" : row.control === "operator" ? "Intervention" : "Agent control";
+      const owner = row.control === "expired" ? "Chat paused" : row.control === "operator" ? "Intervention" : "Agent control";
       return <div key={row.taskId} className="party-card">
         <button className="party-row" onClick={() => open(row)} title={row.project}>
           <Companion id={row.thread} active={state === "running"} />
@@ -90,28 +90,26 @@ export function SessionBar({ task, project, active, busy, save, awaitingApproval
   task: Task; project: string; active: Turn[]; busy: boolean; save: Save;
 }) {
   const control = task.control;
-  if (!control) return null;
-  const { state, mine, revision, returnedAt } = control;
+  if (!control || control.state === "agent") return null;
+  const { state, mine, revision } = control;
   const held = active.filter(t => t.status === "queued" && t.controllerRevision == null).length;
-  const description = state === "agent" ? returnedAt ? "Returned to agent · " + new Date(returnedAt).toLocaleString() : "Agent control"
-    : state === "expired" ? "Disconnected. Reclaiming stops unsent operator turns."
+  const unsent = active.filter(t => t.status === "queued" && t.controllerRevision != null).length;
+  const resume = state === "expired" && !active.length;
+  const description = resume ? "Chat paused after manual control expired." : state === "expired"
+    ? "Manual control expired. Take control to resume this task." + (unsent ? " This cancels your unsent messages." : "")
     : !mine ? "Another tab controls this task"
-    : state === "draining" ? "Waiting for the active turn to finish" : "You control this task";
+    : state === "draining" ? "Waiting for the current reply before handing you control" : "You control this task";
   const command = { thread: task.thread, taskId: task.id, project, controlRevision: revision };
   return <div className="flex shrink-0 items-center justify-between gap-2 border-b bg-muted/40 px-3 py-1.5 text-xs sm:px-5">
-    <div className="min-w-0">
-      <span role="status">{description}{state !== "agent" && held > 0 && " · " + held + " queued for agent"}</span>
-      {task.progress && <details key={task.id} className="mt-1 text-muted-foreground">
-        <summary className="cursor-pointer truncate">Progress · {task.progress.split("\n")[0]}</summary>
-        <p className="max-h-[12dvh] overflow-y-auto whitespace-pre-wrap wrap-anywhere">{task.progress}</p>
-      </details>}
-    </div>
-    {mine ? <Button size="xs" variant="outline" disabled={busy || active.length > held}
+    <span role="status">{description}{held > 0 && " · " + held + " queued for agent"}</span>
+    {resume ? <Button size="xs" variant="outline" disabled={busy}
+      onClick={() => save({ action: "resumeChat", ...command })}><RotateCcw />Resume chat</Button>
+      : mine ? <Button size="xs" variant="outline" disabled={busy || active.length > held}
       onClick={() => save({ action: "returnControl", ...command })}><RotateCcw />Return to agent</Button>
-      : (state === "agent" || state === "expired") && <Button size="xs" variant="outline" disabled={busy}
+      : state === "expired" && <Button size="xs" variant="outline" disabled={busy}
         onClick={() => {
           if (awaitingApproval && !window.confirm("Taking control will deny the pending command. To approve it, cancel and choose Review command. Take control anyway?")) return;
           void save({ action: "intervene", ...command });
-        }}><Hand />{state === "expired" ? "Reclaim control" : "Intervene"}</Button>}
+        }}><Hand />Take control</Button>}
   </div>;
 }

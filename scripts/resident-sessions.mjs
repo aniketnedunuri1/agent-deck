@@ -77,7 +77,13 @@ export function changeControl(db,body,now) {
       ON CONFLICT(taskId) DO UPDATE SET revision=excluded.revision,owner=excluded.owner,expires=excluded.expires`)
       .run(taskId,next,owner,now+leaseMs);
   } else {
-    if (!current.mine) throw new ControlConflict("This tab no longer controls the session.");
+    if (action==="resumeChat") {
+      // Empty expired holds can be released in one explicit action. Never
+      // dispatch or discard a message that arrived after the UI snapshot.
+      if (current.state!=="expired" || db.prepare(
+        "SELECT 1 FROM turns WHERE taskId=? AND status IN ('running','queued')"
+      ).get(taskId)) throw new ControlConflict("Session changed. Review the task before resuming.");
+    } else if (!current.mine) throw new ControlConflict("This tab no longer controls the session.");
     if (action==="renewControl") {
       db.prepare("UPDATE session_controls SET expires=? WHERE taskId=?").run(now+leaseMs,taskId);
       return taskId;

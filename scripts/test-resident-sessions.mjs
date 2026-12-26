@@ -205,3 +205,24 @@ test("session summaries hide automatically generated delegation briefs",async t=
   assert.equal(listSessions().length,3);
   assert.ok(!JSON.stringify(listSessions()).includes("private brief"));
 });
+
+test("resume chat releases only an expired empty hold and leaves pending messages intact",async t=>{
+  const {control,send,first,second,state,dataDir,ControlConflict}=await fixture(t);
+  const expire=()=>{
+    const db=new DatabaseSync(join(dataDir,"state.sqlite"));
+    db.exec("UPDATE session_controls SET expires=0");
+    db.close();
+  };
+  control("intervene",first,{controlRevision:0});
+  assert.throws(()=>control("resumeChat",second),ControlConflict);
+  expire();
+  control("resumeChat",second);
+  assert.equal(state().tasks[0].control.state,"agent");
+  assert.throws(()=>control("resumeChat",first),ControlConflict);
+  send("wait for me",{}, {controlRevision:2});
+  control("intervene",first,{controlRevision:2});
+  expire();
+  assert.throws(()=>control("resumeChat",second,{controlRevision:3}),ControlConflict);
+  assert.equal(state().turns.at(-1).status,"queued");
+  assert.equal(state().tasks[0].control.state,"expired");
+});

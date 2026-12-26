@@ -1,4 +1,4 @@
-import { GitBranch, ShieldCheck, ShieldQuestion } from "lucide-react";
+import { ShieldCheck, ShieldQuestion } from "lucide-react";
 import { canSend } from "./resident-sessions";
 import * as React from "react";
 import type { Action, CommandApproval, Permissions, Personal, Resident, Save, Task, WorkspaceStep, WriteApproval } from "@/lib/residents";
@@ -164,18 +164,24 @@ function WorkspaceActions({ task, project, save, busy }: { task: Task; project: 
   </div>;
 }
 
-export function WorktreeDetails({ task, project, save, busy }: { task: Task; project?: string | null; save: Save; busy: boolean }) {
+export function WorktreeDetails({ task, project, save, busy, close }: {
+  task: Task; project?: string | null; save: Save; busy: boolean; close: () => void;
+}) {
   const tree = task.worktree;
   if (!tree) return null;
-  return <Dialog>
-    <DialogTrigger asChild>
-      <Button size="xs" variant="outline" className="ml-auto"><GitBranch />Worktree</Button>
-    </DialogTrigger>
+  return <Dialog open onOpenChange={open => { if (!open) close(); }}>
     <DialogContent className="max-h-[92dvh] overflow-y-auto sm:max-w-3xl">
       <DialogHeader className="min-w-0 wrap-anywhere">
-        <DialogTitle>{task.title} · {tree.state}</DialogTitle>
-        <DialogDescription className="font-mono text-xs">{tree.path}<br />Base {tree.base}</DialogDescription>
+        <DialogTitle>Changes · {task.title}</DialogTitle>
+        <DialogDescription>
+          This task edits a separate copy of your project. Your checkout stays unchanged until you apply a patch.
+          {!tree.taskBranch && " This older task has no managed branch. Start a new task to use Git delivery controls."}
+        </DialogDescription>
       </DialogHeader>
+      <details className="min-w-0 text-xs text-muted-foreground wrap-anywhere">
+        <summary className="cursor-pointer">Worktree location and base commit</summary>
+        <p className="mt-1 select-text font-mono">{tree.path}<br />{tree.base}</p>
+      </details>
       <div className="min-w-0 space-y-2">
         {tree.taskBranch && project && <WorkspaceActions task={task} project={project} save={save} busy={busy} />}
         <h3 className="font-medium">Workspace and checks</h3>

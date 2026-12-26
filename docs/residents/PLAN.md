@@ -119,6 +119,10 @@ Implemented on `feature/resident-permissions` from `a200706` after PR #11. See t
 
 ## Resume here
 
+**Task visibility follow-up** — [Task navigation and logs](README.md#unified-sessions-and-intervention) add cross-project task links, live progress, local Native Codex event history and full replies in Activity. Task tools hold takeover, workspace changes, thread reset and eligible helper delegation. Empty expired holds require one explicit Resume chat action. Pending work retains the original takeover safeguards. Install the UI and worker together. No live Step 6 validation was performed.
+
+Node 24.13.1 passed 144 agent tests and 71 other tests, typecheck, targeted ESLint, the production build and desktop packaging. Desktop and mobile browser checks used two disposable projects and simulated Codex sessions to verify task switching, live logs, completed replies and idle hold recovery.
+
 **5.6.6 handoff** — [Reviewed Forge assignments](README.md#reviewed-forge-assignments) use one explicitly reviewed brief per local Commando task. A completed proposal grants no authority. The SQLite assignment, native task, queued turn and attempt link commit together. The worker checks Forge’s own project, route and permissions again. For writes, the original Folder only grant must remain valid. Generic Delegate stays separate. Upgrade the UI, server and worker together.
 
 Node 24.13.1 passed 140 agent tests and 71 other tests, TypeScript, targeted lint, production build and desktop packaging. Simulated desktop and mobile assignments verified edited briefs, private memory isolation, read-only and Folder only access, results and return links. The shared project setup dialog grants no access.

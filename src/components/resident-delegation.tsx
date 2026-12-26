@@ -1,8 +1,7 @@
 import { useRef, useState } from "react";
-import { ArrowUpLeft, ExternalLink, GitFork, LoaderCircle, Server } from "lucide-react";
+import { ArrowUpLeft, ExternalLink, LoaderCircle, Server } from "lucide-react";
 import { toast } from "sonner";
 import type { Delegation, Resident, Save, Snapshot, Task } from "@/lib/residents";
-import { WorktreeDetails } from "./resident-permissions";
 import { previewRoutes, providers } from "./resident-routing";
 import { Button } from "./ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "./ui/dialog";
@@ -42,19 +41,16 @@ type Props = {
 
 export function DelegationBar(props: Props) {
   const { data, task, visit, busy } = props;
-  const [open, setOpen] = useState(false);
   const parent = data.delegations.find(d => d.childTaskId === task.id);
   const children = data.delegations.filter(d => d.parentTaskId === task.id);
-  const active = children.filter(d => d.status === "queued" || d.status === "running");
   const name = (id: string) => data.agents.find(a => a.id === id)?.name;
-  const primary = data.project === props.agent.folder;
   const assignment = children.find(d => d.sourceTurnId);
   // A brief is required before the server discloses the reviewed route.
   // Use only project membership to guide setup before drafting.
   const sharedProject = data.agents.filter(a => a.name.toLowerCase() === "forge" &&
     data.project && a.projects.includes(data.project)).length === 1;
   const canPropose = data.personal && props.agent.name.toLowerCase() === "commando" && !assignment && !task.forgeBrief;
-  if (!canPropose && !primary && !parent && !assignment && !task.forgeBrief && !task.worktree) return null;
+  if (!canPropose && !parent && !children.length && !task.forgeBrief) return null;
   return <div className="flex min-w-0 shrink-0 items-center gap-1 overflow-x-auto border-b px-3 py-1 sm:px-5">
     {parent ? <Button variant="link" className="max-w-full px-0" size="sm" disabled={!parent.available}
       onClick={() => visit(parent.parentThread, parent.parentTaskId, data.project ?? undefined, parent.sourceTurnId ?? undefined)}>
@@ -77,7 +73,6 @@ export function DelegationBar(props: Props) {
         title="Add a request for a proposal to your draft">Draft Forge request</Button>}
       {(task.forgeBrief || assignment) && <ForgeReview key={assignment?.turnId ?? task.latestTurnId}
         {...props} assignment={assignment} />}
-      {primary && <Button disabled={busy} variant="ghost" size="xs" onClick={() => setOpen(true)}><GitFork />Delegate</Button>}
       <div className="flex min-w-0 shrink-0 items-center gap-1">
         {children.filter(d => !d.sourceTurnId).reverse().map(child => {
           const running = child.status === "running";
@@ -91,17 +86,12 @@ export function DelegationBar(props: Props) {
           </Button>;
         })}
       </div>
-      {open && <Dialog open onOpenChange={value => { if (!busy) setOpen(value); }}>
-        <DialogContent className="max-h-[92dvh] overflow-y-auto sm:max-w-lg">
-          <DelegateForm {...props} active={active} close={() => setOpen(false)} />
-        </DialogContent>
-      </Dialog>}
     </>}
-    <WorktreeDetails task={task} project={data.project} save={props.save} busy={busy} />
   </div>;
 }
 
-function DelegateForm({ agent, task, data, busy, save, active, close }: Props & { active: Delegation[]; close: () => void }) {
+export function DelegateForm({ agent, task, data, busy, save, close }: Omit<Props, "visit" | "propose"> & { close: () => void }) {
+  const active = data.delegations.filter(d => d.parentTaskId === task.id && (d.status === "queued" || d.status === "running"));
   const [brief, setBrief] = useState("");
   // Keep the approved provider and model fixed even if a second tab changes a profile.
   const [helpers, setHelpers] = useState<Resident[]>([]);

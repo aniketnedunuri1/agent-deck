@@ -3,8 +3,8 @@
 import { memo, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import {
   Activity, ArrowLeft, ArrowUp, BookOpen, Bot, CalendarClock, ChevronLeft,
-  ChevronsRight, Cloud, Copy, Cpu, Folder, Laptop, ListChecks, LoaderCircle, Map as MissionIcon, MessageSquare,
-  Pause, Play, Plus, RotateCcw, Settings2, Square, Users,
+  ChevronsRight, Cloud, Copy, Cpu, Folder, Laptop, ListChecks, Map as MissionIcon, MessageSquare,
+  Pause, Play, Plus, RotateCcw, Settings2, Square, Terminal, Users,
 } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -12,6 +12,7 @@ import { toast } from "sonner";
 import type { Action, Profile, Provider, Resident, Room, RuntimeSettings, Save, SessionSummary, Snapshot, Task, Turn } from "@/lib/residents";
 import { desktop } from "@/lib/client";
 import { cn } from "@/lib/utils";
+import { ConsoleLog, LiveStep, TaskLinks, working } from "./resident-console";
 import { Companion } from "./party";
 import { DelegationBar, HostPicker } from "./resident-delegation";
 import { canSend, SessionBar, tabController } from "./resident-sessions";
@@ -34,6 +35,7 @@ import { Textarea } from "./ui/textarea";
 
 type Props = {
   initial?: SessionSummary;
+  roster?: SessionSummary[];
   cloud: boolean;
   onClose: () => void;
   onMission?: (objective: string, folder: string) => void;
@@ -350,8 +352,8 @@ const Answer = memo(function Answer({ text }: { text: string }) {
   </div>;
 });
 
-function ResponseRow({ turn, agent, helper, retry, save, busy, onMission, activity, reviewCommand }: {
-  reviewCommand?: () => void;
+function ResponseRow({ terminal, inspect, turn, agent, helper, retry, save, busy, onMission, activity, reviewCommand }: {
+  terminal: boolean; inspect: () => void; reviewCommand?: () => void;
   helper: boolean; retry: (turn: Turn) => void; turn: Turn; agent: Resident; save: Save; busy: boolean; activity: boolean;
   onMission: Props["onMission"];
 }) {
@@ -365,10 +367,9 @@ function ResponseRow({ turn, agent, helper, retry, save, busy, onMission, activi
     <div className="min-w-0 flex-1 space-y-2">
       <div className="flex min-h-7 flex-wrap items-center gap-2">
         <span className="max-w-full truncate font-medium">{turn.local ? "Task status" : agent.name}</span>
-        {running && <LoaderCircle className="size-3.5 animate-spin text-primary"/>}
-        {(activity || turn.status !== "completed") &&
+        {(terminal || activity || !turn.local) &&
           <Tag className="h-auto min-h-5 whitespace-normal" color={running ? "blue" : turn.status === "completed" ? "green" : turn.status === "failed" ? "red" : "gray"}>
-            {reviewCommand ? "Needs approval" : turn.status === "queued" ? waiting : turn.status[0].toUpperCase() + turn.status.slice(1)}
+            {reviewCommand ? "Needs approval" : turn.status === "queued" ? waiting : turn.status === "completed" ? "Done" : turn.status[0].toUpperCase() + turn.status.slice(1)}
           </Tag>}
         <time className="font-mono text-[11px] text-muted-foreground">{time(turn.createdAt)}</time>
         {turn.status !== "completed" && <Button size="xs" variant="outline" disabled={busy}
@@ -378,7 +379,15 @@ function ResponseRow({ turn, agent, helper, retry, save, busy, onMission, activi
       </div>
       <RunDetails turn={turn} activity={activity} helper={helper} />
       {activity && <p className="line-clamp-3 wrap-anywhere">{turn.prompt}</p>}
-      {(activity || running) && turn.activity && <pre className="max-h-52 overflow-y-auto rounded-md bg-muted p-3 text-xs whitespace-pre-wrap wrap-anywhere">{activity ? turn.activity : turn.activity.split("\n").at(-1)}</pre>}
+      {terminal ? <ConsoleLog turn={turn} live={running} /> : running ? <LiveStep turn={turn} open={inspect} /> :
+        activity && (turn.trace || turn.activity) ? <details>
+          <summary className="cursor-pointer text-xs text-muted-foreground">View log</summary>
+          <ConsoleLog turn={turn} live={false} />
+        </details> : null}
+      {activity && turn.answer && <details>
+        <summary className="cursor-pointer text-sm font-medium">Full reply</summary>
+        <Answer text={turn.answer} />
+      </details>}
       {reviewCommand && <Button size="sm" disabled={busy} onClick={reviewCommand}>Review command</Button>}
       {turn.error && <p className="text-sm whitespace-pre-wrap text-destructive wrap-anywhere">{turn.error}</p>}
       {!activity && turn.answer && <>
@@ -406,14 +415,15 @@ type ConversationProps = {
   task: Task; choose: (id: string) => void; chooseProject: (folder: string) => void;
   save: Save; busy: boolean; onMission: Props["onMission"]; back: () => void;
   visit: (thread: string, id: string, project?: string, turnId?: string) => void;
-  linkedTurn?: string;
+  linkedTurn?: string; terminal: boolean; setTerminal: (value: boolean) => void;
   draft: string; changeDraft: (value: string) => void;
 };
 
-function Conversation({ data, current, task, choose, chooseProject, edit, save, busy, onMission, back, visit, linkedTurn, draft, changeDraft }: ConversationProps) {
+function Conversation({ terminal, setTerminal, data, current, task, choose, chooseProject, edit, save, busy, onMission, back, visit, linkedTurn, draft, changeDraft }: ConversationProps) {
   const [review, setReview] = useState<Review>();
   const [commandId, selectCommand] = useState<string>();
   const [activity, setActivity] = useState(false);
+
   const [source, setSource] = useState<{ id: string } | undefined>(linkedTurn ? { id: linkedTurn } : undefined);
   const message = useRef<HTMLTextAreaElement>(null);
   const body = useRef<HTMLDivElement>(null);
@@ -450,6 +460,7 @@ function Conversation({ data, current, task, choose, chooseProject, edit, save, 
     follow.current = false;
     choose(turn.taskId);
     setActivity(false);
+    setTerminal(false);
     setSource({ id: turn.id });
   };
   useLayoutEffect(() => {
@@ -462,7 +473,7 @@ function Conversation({ data, current, task, choose, chooseProject, edit, save, 
   useLayoutEffect(() => {
     const el = body.current;
     if (el && follow.current && !activity) el.scrollTop = el.scrollHeight;
-  }, [activity, task.id, last?.id, last?.status, last?.answer, last?.activity, active.length, data.approvals?.length]);
+  }, [activity, terminal, task.id, last?.id, last?.status, last?.answer, last?.activity, last?.trace, active.length, data.approvals?.length]);
   useLayoutEffect(() => {
     const el = body.current;
     if (!el || activity) return;
@@ -542,14 +553,17 @@ function Conversation({ data, current, task, choose, chooseProject, edit, save, 
       </>}
     </header>
     <div className="flex shrink-0 items-center gap-1 overflow-x-auto border-b px-2 py-2 text-muted-foreground max-sm:[&_button]:px-1.5 sm:px-5">
-      <Button variant={!activity ? "secondary" : "ghost"} size="sm" aria-pressed={!activity}
-        onClick={() => { follow.current = true; setActivity(false); }}><MessageSquare />Chat</Button>
+      <Button variant={!activity && !terminal ? "secondary" : "ghost"} size="sm" aria-pressed={!activity && !terminal}
+        onClick={() => { follow.current = true; setActivity(false); setTerminal(false); }}><MessageSquare />Chat</Button>
+      {agent && <Button variant={terminal ? "secondary" : "ghost"} size="sm" aria-pressed={terminal}
+        title="Read this task’s command log and replies"
+        onClick={() => { follow.current = true; setActivity(false); setTerminal(true); }}><Terminal />Terminal</Button>}
       <Button variant={activity ? "secondary" : "ghost"} size="sm" aria-pressed={activity}
-        onClick={() => setActivity(true)}><Activity />Activity{active.length > 0 && <Tag color="blue">{active.length}</Tag>}</Button>
+        onClick={() => { setActivity(true); setTerminal(false); }}><Activity /><span>Activity</span>{active.length > 0 && <Tag color="blue">{active.length}</Tag>}</Button>
       {agent && <>
-        <Button variant="ghost" size="sm" className="ml-auto" onClick={() => edit("memory", jump)}><BookOpen />Memory</Button>
-        {!secondary && <Button variant="ghost" size="sm" title={agent.nextRun ? "Next run " + time(agent.nextRun) : "Set up a routine"}
-          onClick={() => edit("routine", jump)}><CalendarClock />Routine{agent.nextRun && <span className="size-1.5 rounded-full bg-chart-2" />}</Button>}
+        <Button variant="ghost" size="sm" className="ml-auto" aria-label="Memory" onClick={() => edit("memory", jump)}><BookOpen /><span className="hidden sm:inline">Memory</span></Button>
+        {!secondary && <Button variant="ghost" size="sm" aria-label="Routine" title={agent.nextRun ? "Next run " + time(agent.nextRun) : "Set up a routine"}
+          onClick={() => edit("routine", jump)}><CalendarClock /><span className="hidden sm:inline">Routine</span>{agent.nextRun && <span className="size-1.5 rounded-full bg-chart-2" />}</Button>}
       </>}
     </div>
     {agent?.provider === "codex" && data.personal && data.project &&
@@ -558,7 +572,7 @@ function Conversation({ data, current, task, choose, chooseProject, edit, save, 
     {agent && data.project && !!data.approvals?.length &&
       <CommandInbox key={data.project} agent={agent} project={data.project} tasks={data.tasks} requests={data.approvals} selected={commandId} select={selectCommand}
         busy={busy} save={save} />}
-    {!activity && <TaskBar data={data} task={task} busy={busy} save={save} jump={jump}
+    {!activity && <TaskBar key={"tasks-" + task.id} data={data} task={task} busy={busy} save={save} jump={jump}
       choose={id => { follow.current = true; setSource(undefined); choose(id); }} />}
 
     {!activity && agent && data.project && <SessionBar task={task} project={data.project}
@@ -608,7 +622,9 @@ function Conversation({ data, current, task, choose, chooseProject, edit, save, 
               {turn.source === "routine" && <div className="mb-1 flex items-center gap-1 text-xs text-muted-foreground"><CalendarClock className="size-3.5" />Routine</div>}
               {turn.prompt}
             </div>}
-            <ResponseRow reviewCommand={approval ? () => selectCommand(approval.id) : undefined} turn={turn} retry={retry} agent={byId.get(turn.agent)!} helper={helpers.has(turn.taskId)}
+            <ResponseRow terminal={terminal} inspect={() => {
+                follow.current = true; setSource(undefined); choose(turn.taskId); setActivity(false); setTerminal(true);
+              }} reviewCommand={approval ? () => selectCommand(approval.id) : undefined} turn={turn} retry={retry} agent={byId.get(turn.agent)!} helper={helpers.has(turn.taskId)}
               save={save} busy={busy} activity={activity} onMission={onMission} />
           </article>;
         })}
@@ -636,16 +652,16 @@ function Conversation({ data, current, task, choose, chooseProject, edit, save, 
           {preview.local ? <span className="mr-auto">No model call</span> : agent ? <>
             {agent.provider === "compatible" ? <><Cpu className="size-3.5" />Chat only</> :
               <span title={task.worktree?.path ?? data.project ?? agent.folder} className="flex min-w-0 items-center gap-1">
-                <Folder className="size-3.5 shrink-0" /><span className="truncate">{task.worktree ? "Worktree · " + task.worktree.path.split("/").pop() : !secondary && agent.folder.endsWith(agent.id) ? "Agent workspace" : (data.project ?? agent.folder).split("/").pop() || "/"}</span>
+                <Folder className="size-3.5 shrink-0" /><span className="truncate">{!secondary && agent.folder.endsWith(agent.id) ? "Agent workspace" : (data.project ?? agent.folder).split("/").pop() || "/"}</span>
                 {writeGrant && data.project
                   ? <ProjectTrust folderOnly={data.folderOnly} key={writeGrant} agent={agent} project={data.project} writeGrant={writeGrant} busy={busy} save={save} />
                   : <span className="shrink-0">{permissions.files === "write" ? "· Review first" : "· Read only"}</span>}
               </span>}
-            <span className="ml-auto shrink-0 font-mono" title={agent.dailyLimit === null ? "Runs today (UTC) · No daily limit" : "Runs used today (UTC)"}>
+            <span className="ml-auto hidden shrink-0 font-mono sm:inline" title={agent.dailyLimit === null ? "Runs today (UTC) · No daily limit" : "Runs used today (UTC)"}>
               {agent.runsToday}{agent.dailyLimit === null ? (agent.runsToday === 1 ? " run" : " runs") : "/" + agent.dailyLimit} today
             </span>
           </> : <span className="mr-auto flex min-w-0 items-center gap-1 truncate"><ChevronsRight className="size-4" />{members.length} replies per message</span>}
-          <Button type="submit" aria-label="Send message" title={!preview.local && !writeGrant && permissions.files === "write" ? "Review workspace write" : "Send message"} size="icon" disabled={busy || !canSend(task) || !draft.trim() || !!preview.warning || (blocked && !preview.local)}><ArrowUp /></Button>
+          <Button type="submit" className="ml-auto sm:ml-0" aria-label="Send message" title={!preview.local && !writeGrant && permissions.files === "write" ? "Review workspace write" : "Send message"} size="icon" disabled={busy || !canSend(task) || !draft.trim() || !!preview.warning || (blocked && !preview.local)}><ArrowUp /></Button>
         </div>
       </form>
     </div>}
@@ -658,17 +674,31 @@ function Conversation({ data, current, task, choose, chooseProject, edit, save, 
   </section>;
 }
 
-export function Residents({ cloud, onClose, onMission, initial }: Props) {
+export function Residents({ roster = [], cloud, onClose, onMission, initial }: Props) {
   const [thread, setThread] = useState(initial?.thread ?? "");
   const [project, setProject] = useState<string | undefined>(initial?.project);
   const destination = useRef<{ thread: string; id: string } | undefined>(
     initial && { thread: initial.thread, id: initial.taskId });
+  const [terminal, setTerminal] = useState(false);
+  const [navigation, navigate] = useState(0);
   const [linkedTurn, setLinkedTurn] = useState<string>();
   function select(thread: string, id?: string, folder?: string, turnId?: string) {
+    navigate(n => n + 1);
+    if (turnId || !id) setTerminal(false);
+    // Selecting a sibling in the current project does not change the fetch URL.
+    // Handle that selection directly so the old conversation cannot stay visible.
+    if (id && snapshot?.thread === thread && snapshot.project === project && snapshot.data.project === folder && snapshot.data.tasks.some(t => t.id === id)) {
+      destination.current = undefined;
+      setThread(thread);
+      choose(snapshot.data.tasks[0].id, id);
+      setLinkedTurn(turnId);
+      return;
+    }
     setLinkedTurn(turnId);
     destination.current = id ? { thread, id } : undefined;
     setProject(folder);
     setThread(thread);
+    if (id) reload(n => n + 1);
   }
   const [snapshot, update] = useState<{ thread: string; project?: string; data: Snapshot }>();
   const [editor, edit] = useState<Editor>();
@@ -703,7 +733,7 @@ export function Residents({ cloud, onClose, onMission, initial }: Props) {
             setSelections(old => ({ ...old, [project]: target }));
           } else {
             toast.error("The linked task is unavailable in the current workspace.");
-            select("");
+            setThread(""); setProject(undefined); setLinkedTurn(undefined); setTerminal(false);
             return;
           }
         }
@@ -781,18 +811,25 @@ export function Residents({ cloud, onClose, onMission, initial }: Props) {
             <p className="text-xs leading-relaxed text-muted-foreground">Give an agent a role and a workspace. Its history stays here between runs.</p>
             <div className="md:hidden">{newAgent}</div>
           </div>}
-          {data?.agents.map(agent => <Button key={agent.id} variant="ghost" aria-pressed={agent.id === thread}
+          {data?.agents.map(agent => {
+            const rows = roster.filter(row => row.thread === agent.id && agent.projects.includes(row.project));
+            const live = rows.filter(working);
+            const latest = live[0] ?? rows.find(row => row.updatedAt);
+            return <div key={agent.id}><Button variant="ghost" aria-pressed={agent.id === thread}
             className="h-auto w-full justify-start gap-2 px-2 py-1.5 text-left aria-pressed:bg-sidebar-accent [&_.buddy]:size-9"
-            onClick={() => select(agent.id)}>
-            <Companion id={agent.id} />
+            onClick={() => latest ? select(agent.id, latest.taskId, latest.project) : select(agent.id)}>
+            <Companion id={agent.id} active={live.some(row => row.status === "running")} />
             <span className="grid min-w-0 flex-1">
               <span className="truncate">{agent.name}</span>
               <span className="truncate text-xs font-normal text-muted-foreground" title={holdReason(agent) || undefined}>
-                {holdReason(agent, true) || providers[agent.provider]}
+                {holdReason(agent, true) || (live.length ? live.length + " active" : providers[agent.provider])}
               </span>
             </span>
             {agent.nextRun && <CalendarClock className="size-3.5 text-muted-foreground" />}
-          </Button>)}
+          </Button>
+          <TaskLinks rows={thread === agent.id || !thread ? rows : live} selected={thread === agent.id ? task?.id : undefined}
+            open={row => select(row.thread, row.taskId, row.project)} />
+          </div>; })}
           {!!data?.agents.length && <section className="mt-6 border-t pt-4">
             <div className="mb-2 flex items-center justify-between pl-2">
               <h2 className="flex items-center gap-2 font-medium"><Users className="size-4" />Groups</h2>
@@ -830,7 +867,7 @@ export function Residents({ cloud, onClose, onMission, initial }: Props) {
           </p>}
         </footer>
       </aside>
-      {thread ? current && snapshot?.thread === thread && snapshot.project === project && general && task ? <Conversation key={general.id}
+      {thread ? current && snapshot?.thread === thread && snapshot.project === project && general && task ? <Conversation key={general.id + navigation} terminal={terminal} setTerminal={setTerminal}
         current={current} chooseProject={folder => { setLinkedTurn(undefined); setProject(folder); }} data={snapshot.data} task={task} choose={id => choose(general.id, id)}
         edit={(tab, jump) => edit({ group: false, agent: current as Resident, project: snapshot.data.project, tab, jump })} save={save} busy={busy}
         onMission={onMission && ((text, folder) => onMission(text, snapshot.data.project ?? folder))} visit={select} linkedTurn={linkedTurn} back={() => select("")} draft={drafts[task.id] || ""}

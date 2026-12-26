@@ -1,7 +1,11 @@
 import { useState } from "react";
-import { BookPlus, Copy, Flag, Plus, RefreshCcw } from "lucide-react";
+import { BookPlus, Copy, Ellipsis, Flag, GitBranch, GitFork, Hand, Plus, RefreshCcw } from "lucide-react";
 import { toast } from "sonner";
 import type { Fact, Save, Snapshot, Task, Turn } from "@/lib/residents";
+import { canSend } from "./resident-sessions";
+import { WorktreeDetails } from "./resident-permissions";
+import { DelegateForm } from "./resident-delegation";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "./ui/dropdown-menu";
 import { Button } from "./ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "./ui/dialog";
 import { Input } from "./ui/input";
@@ -20,60 +24,100 @@ const fields = [
   ["nextActions", "Next actions"],
 ] as const;
 
-export function NativeSession({ task, data, pending, busy, save }: Controls & {
-  task: Task; data: Snapshot; pending: boolean;
-}) {
-  // A poll or another tab can advance the thread during confirmation.
+type NativeProps = Controls & { task: Task; data: Snapshot; pending: boolean };
+
+export function NativeSession(props: NativeProps) {
   const [review, setReview] = useState<Task>();
-  const native = task.native;
-  if (!native) return null;
-  const blocked = native.state === "blocked";
-  const changed = review && (review.native?.revision !== native.revision ||
-    review.revision !== task.revision || review.latestTurnId !== task.latestTurnId);
-  const latest = review && data.turns.find(t => t.id === review.latestTurnId)?.answer.slice(0, 1500);
+  if (props.task.native?.state !== "blocked") return null;
   return <div className="mb-2 flex min-w-0 items-center justify-between gap-2 rounded-lg bg-muted px-2 py-1 text-xs">
-    <p role="status" className="wrap-anywhere">{pending ? "Native task pending" : blocked
-      ? "Thread unavailable. Review the checkpoint to continue." : "Continuing this task’s Codex thread"}</p>
-    <Button size="xs" variant={blocked ? "default" : "ghost"} disabled={pending || busy}
-      onClick={() => setReview(task)}><RefreshCcw />Fresh thread</Button>
-    {review?.native && <Dialog open onOpenChange={open => { if (!open && !busy) setReview(undefined); }}>
+    <p role="status">This thread is unavailable. Review the checkpoint to continue.</p>
+    <Button size="xs" disabled={props.pending || props.busy}
+      onClick={() => setReview(props.task)}><RefreshCcw />Fresh thread</Button>
+    {review && <ThreadReview {...props} review={review} close={() => setReview(undefined)} />}
+  </div>;
+}
+
+function ThreadReview({ task, data, pending, busy, save, review, close }: NativeProps & { review: Task; close: () => void }) {
+  // A poll or another tab can advance the thread during confirmation.
+  if (!task.native || !review.native) return null;
+  const changed = review.native.revision !== task.native.revision ||
+    review.revision !== task.revision || review.latestTurnId !== task.latestTurnId;
+  const latest = data.turns.find(t => t.id === review.latestTurnId)?.answer.slice(0, 1500);
+  return <Dialog open onOpenChange={open => { if (!open) close(); }}>
+    <DialogContent className="max-h-[92dvh] overflow-y-auto sm:max-w-lg">
+      <DialogHeader>
+        <DialogTitle>Start a fresh Codex thread?</DialogTitle>
+        <DialogDescription>
+          Your next run starts from the saved checkpoint. Agent Deck keeps this task’s chat and files.
+          No previous request will run automatically.
+        </DialogDescription>
+      </DialogHeader>
+      <div className="min-w-0 space-y-2 wrap-anywhere">
+        <h3 className="font-medium">{review.title}</h3>
+        <dl className="max-h-[42dvh] space-y-3 overflow-auto rounded-lg bg-muted p-3 text-xs">
+          {fields.map(([key, label]) => <div key={key}>
+            <dt className="font-medium">{label}</dt>
+            <dd className="whitespace-pre-wrap text-muted-foreground">{review[key] || "—"}</dd>
+          </div>)}
+          {latest && <div>
+            <dt className="font-medium">Latest reply excerpt</dt>
+            <dd className="whitespace-pre-wrap text-muted-foreground">{latest}</dd>
+          </div>}
+        </dl>
+        {(changed || pending) && <p role="alert" className="text-xs text-destructive">
+          The task changed. Close this dialog and review it again after pending work finishes.
+        </p>}
+      </div>
+      <DialogFooter>
+        <Button variant="ghost" onClick={close}>Cancel</Button>
+        <Button disabled={busy || pending || changed} onClick={async () => {
+          if (review.native && await save({ action: "resetNative", controlRevision: review.control?.revision, thread: review.thread, taskId: review.id,
+            revision: review.native.revision })) {
+            close();
+            toast.success("Your next run will start a fresh thread.");
+          }
+        }}>Use checkpoint</Button>
+      </DialogFooter>
+    </DialogContent>
+  </Dialog>;
+}
+
+function TaskTools({ data, task, busy, save }: Controls & { data: Snapshot; task: Task }) {
+  const [tool, show] = useState<"changes" | "delegate" | Task>();
+  const agent = data.agents.find(a => a.id === task.thread);
+  if (!agent) return null;
+  const pending = data.turns.some(t => t.taskId === task.id && (t.status === "running" || t.status === "queued"));
+  const allowDelegate = data.project === agent.folder && !data.delegations.some(d => d.childTaskId === task.id)
+    && data.agents.some(a => a.id !== agent.id && a.folder === agent.folder);
+  const intervene = data.project && task.control?.state === "agent";
+  const fresh = agent.runner === "native" && !!task.native;
+  if (!allowDelegate && !task.worktree && !fresh && !intervene && !tool) return null;
+  const locked = busy || !canSend(task);
+  const close = () => show(undefined);
+  return <>
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button size="icon-sm" variant="ghost" aria-label="Task tools" title="Task tools"><Ellipsis /></Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="w-52">
+        {task.worktree && <DropdownMenuItem onSelect={() => show("changes")}><GitBranch />Changes</DropdownMenuItem>}
+        {allowDelegate && <DropdownMenuItem disabled={locked} onSelect={() => show("delegate")}><GitFork />Delegate to helpers</DropdownMenuItem>}
+        {intervene && <DropdownMenuItem disabled={busy} onSelect={() => {
+          if (!task.control || !data.project) return;
+          if (data.approvals?.some(r => r.taskId === task.id) && !window.confirm("Taking control denies the pending command. Take control anyway?")) return;
+          void save({ action: "intervene", thread: task.thread, taskId: task.id, project: data.project, controlRevision: task.control.revision });
+        }}><Hand />Take control</DropdownMenuItem>}
+        {fresh && <DropdownMenuItem disabled={pending || locked} onSelect={() => show(task)}><RefreshCcw />Fresh thread</DropdownMenuItem>}
+      </DropdownMenuContent>
+    </DropdownMenu>
+    {tool === "changes" && <WorktreeDetails task={task} project={data.project} busy={locked} save={save} close={close} />}
+    {tool === "delegate" && allowDelegate && <Dialog open onOpenChange={value => { if (!busy && !value) close(); }}>
       <DialogContent className="max-h-[92dvh] overflow-y-auto sm:max-w-lg">
-        <DialogHeader>
-          <DialogTitle>Start a fresh Codex thread?</DialogTitle>
-          <DialogDescription>
-            Your next run starts from the saved checkpoint. Agent Deck keeps this task’s chat and files.
-            No previous request will run automatically.
-          </DialogDescription>
-        </DialogHeader>
-        <div className="min-w-0 space-y-2 wrap-anywhere">
-          <h3 className="font-medium">{review.title}</h3>
-          <dl className="max-h-[42dvh] space-y-3 overflow-auto rounded-lg bg-muted p-3 text-xs">
-            {fields.map(([key, label]) => <div key={key}>
-              <dt className="font-medium">{label}</dt>
-              <dd className="whitespace-pre-wrap text-muted-foreground">{review[key] || "—"}</dd>
-            </div>)}
-            {latest && <div>
-              <dt className="font-medium">Latest reply excerpt</dt>
-              <dd className="whitespace-pre-wrap text-muted-foreground">{latest}</dd>
-            </div>}
-          </dl>
-          {(changed || pending) && <p role="alert" className="text-xs text-destructive">
-            The task changed. Close this dialog and review it again after pending work finishes.
-          </p>}
-        </div>
-        <DialogFooter>
-          <Button variant="ghost" disabled={busy} onClick={() => setReview(undefined)}>Cancel</Button>
-          <Button disabled={busy || pending || changed} onClick={async () => {
-            if (review.native && await save({ action: "resetNative", controlRevision: review.control?.revision, thread: review.thread, taskId: review.id,
-              revision: review.native.revision })) {
-              setReview(undefined);
-              toast.success("Your next run will start a fresh thread.");
-            }
-          }}>Use checkpoint</Button>
-        </DialogFooter>
+        <DelegateForm task={task} data={data} agent={agent} save={save} busy={locked} close={close} />
       </DialogContent>
     </Dialog>}
-  </div>;
+    {typeof tool === "object" && <ThreadReview task={task} data={data} busy={locked} pending={pending} save={save} review={tool} close={close} />}
+  </>;
 }
 
 export function TaskBar({ data, task, choose, jump, busy, save }: Controls & Navigation & {
@@ -86,6 +130,15 @@ export function TaskBar({ data, task, choose, jump, busy, save }: Controls & Nav
   const general = task.id === data.tasks[0].id;
   const group = data.rooms.some(r => r.id === task.thread);
 
+  const states = new Map<string, string>();
+  for (const turn of data.turns) {
+    if (turn.local) continue;
+    const prior = states.get(turn.taskId);
+    if (prior === "running" || (prior === "queued" && turn.status !== "running")) continue;
+    states.set(turn.taskId, turn.status);
+  }
+  for (const approval of data.approvals ?? []) states.set(approval.taskId, "needs approval");
+
   async function copyCheckpoint(value: Task) {
     const text = [
       value.title, "Task ID " + value.id,
@@ -96,14 +149,15 @@ export function TaskBar({ data, task, choose, jump, busy, save }: Controls & Nav
     catch { toast.error("Clipboard unavailable. Select the checkpoint text to copy it."); }
   }
 
-  return <div className="flex min-w-0 shrink-0 items-center gap-1 border-b px-3 py-2 sm:px-5">
+  return <div className="flex min-w-0 shrink-0 items-center gap-1 border-b px-3 py-1.5 sm:px-5">
     <Select value={task.id} onValueChange={choose} disabled={busy}>
       <SelectTrigger size="sm" className="min-w-0 flex-1 *:data-[slot=select-value]:min-w-0 sm:max-w-80" aria-label="Task" title={task.title}>
         <SelectValue><span className="truncate">{task.title}</span></SelectValue>
       </SelectTrigger>
       <SelectContent position="popper" align="start" className="max-w-[min(90vw,24rem)]">
-        {data.tasks.map(t => <SelectItem value={t.id} key={t.id}>
-          <span className="wrap-anywhere">{t.title}</span>
+        {data.tasks.map(t => <SelectItem value={t.id} key={t.id} textValue={t.title}>
+          <span className="min-w-0 wrap-anywhere">{t.title}</span>
+          <span className="ml-auto shrink-0 text-xs text-muted-foreground capitalize">{states.get(t.id) ?? "idle"}</span>
         </SelectItem>)}
       </SelectContent>
     </Select>
@@ -111,7 +165,8 @@ export function TaskBar({ data, task, choose, jump, busy, save }: Controls & Nav
       id: "", thread: task.thread, revision: 0, title: "", objective: "", progress: "",
       evidence: "", decisions: "", nextActions: "", latestTurnId: null, worktree: null, native: null, reasoning: "auto",
     })}><Plus />New task</Button>
-    <Button variant="ghost" size="sm" disabled={busy} onClick={() => edit(task)}><Flag />Checkpoint</Button>
+    <Button variant="ghost" size="sm" aria-label="Checkpoint" title="Checkpoint" disabled={busy} onClick={() => edit(task)}><Flag /><span className="hidden sm:inline">Checkpoint</span></Button>
+    <TaskTools key={task.id} task={task} data={data} busy={busy} save={save} />
     {editing && <Dialog open onOpenChange={open => { if (!busy && !open) edit(undefined); }}>
       <DialogContent className="max-h-[94dvh] overflow-y-auto sm:max-w-lg">
         <form className="grid min-w-0 gap-4" onSubmit={async e => {

@@ -1,7 +1,8 @@
-import { ListChecks, ThumbsDown, ThumbsUp } from "lucide-react";
+import { Info, ListChecks, ThumbsDown, ThumbsUp } from "lucide-react";
 import type { Permissions, Personal, Provider, Reasoning, Resident, Runner, Save, Task, Turn } from "@/lib/residents";
 import { routePrompt, type RoutingContext } from "../../scripts/resident-routing.mjs";
 import { permissionLabel, restricted } from "./resident-permissions";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "./ui/dialog";
 import { Button } from "./ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui/select";
 
@@ -31,26 +32,31 @@ export function previewRoutes(members: Resident[], prompt: string, reasoning: Re
     const member = { ...agent, permissions, runner, resolvedModel: runner === "native" ? sessionModel : undefined };
     return { member, ...routePrompt(member, prompt, reasoning, context) };
   });
-  const local = routes.every(route => route.local);
+  const local = routes.length > 0 && routes.every(route => route.local);
   const blocked = routes.find(route => route.blocked);
   const warning = !local && cliOnly && members.some(member => member.provider === "compatible")
     ? "CLI only is enabled. Switch API agents to a CLI before sending."
     : blocked && (members.length > 1 ? blocked.member.name + " · " : "") + blocked.blocked;
   const labels = local ? ["Local lookup · " + routes[0].reason] : routes.map(({ member, effort, reason, blocked }) =>
     (members.length > 1 ? member.name + " · " : "") + describeRoute(member, effort, blocked ? "" : reason, personal));
-  return { local, labels, warning };
+  const first = routes[0];
+  const fallback = first?.member.permissions.config === "personal" ? personal?.effort : undefined;
+  const summary = local ? "Local lookup" : members.some(member => member.provider === "compatible")
+    ? "Includes API" : routes.length !== 1 ? "Routing" : first.member.provider !== "codex"
+      ? providers[first.member.provider] : (first.effort || fallback || "Default") + " effort";
+  return { local, labels, warning, summary };
 }
 
 export function RouteBar({ task, codex, preview, save, busy, lookup }: Controls & {
   task: Task; codex: boolean; preview: ReturnType<typeof previewRoutes>; lookup: () => void;
 }) {
   return <div className="mb-2 space-y-1 text-xs">
-    <div className="flex flex-wrap items-center justify-between gap-1">
+    <div className="flex flex-wrap items-center gap-1">
       <Select value={task.reasoning} disabled={busy} onValueChange={value => {
         void save({ action: "reasoning", id: task.id, thread: task.thread, revision: task.revision, reasoning: value as Reasoning });
       }}>
-        <SelectTrigger size="sm" className="text-xs" aria-label="Task reasoning">
-          {codex ? "Task reasoning" : "Task routing"} <SelectValue />
+        <SelectTrigger size="sm" className="text-xs" aria-label="Task reasoning" title={codex ? "Task reasoning" : "Task routing"}>
+          <SelectValue />
         </SelectTrigger>
         <SelectContent position="popper" side="top">
           <SelectItem value="auto">Auto</SelectItem>
@@ -62,11 +68,23 @@ export function RouteBar({ task, codex, preview, save, busy, lookup }: Controls 
           </>}
         </SelectContent>
       </Select>
-      <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={lookup}
+      <Dialog>
+        <DialogTrigger asChild>
+          <Button type="button" size="sm" variant="ghost" className="px-1.5 text-xs text-muted-foreground" title="View routing details">
+            <Info />{preview.summary}
+          </Button>
+        </DialogTrigger>
+        <DialogContent className="max-h-[80dvh] overflow-y-auto sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Message routing</DialogTitle>
+            <DialogDescription>{preview.local ? "This lookup uses the saved task checkpoint." :
+              "Auto chooses effort based on your message and task. Use the reasoning menu to override it."}</DialogDescription>
+          </DialogHeader>
+          {preview.labels.map((label, index) => <p key={index} className="text-sm wrap-anywhere">{label}</p>)}
+        </DialogContent>
+      </Dialog>
+      <Button type="button" size="sm" variant="ghost" className="ml-auto px-1.5 text-xs" disabled={busy} onClick={lookup}
         title="Read the checkpoint without a model call"><ListChecks />Task status</Button>
-    </div>
-    <div className="max-h-[10dvh] overflow-y-auto text-muted-foreground wrap-anywhere">
-      {preview.labels.map((label, index) => <p key={index}>{label}</p>)}
     </div>
     {preview.warning && <p className="text-destructive wrap-anywhere" role="alert">{preview.warning}</p>}
   </div>;
@@ -82,7 +100,13 @@ export function RunDetails({ turn, activity, helper }: { turn: Turn; activity: b
     turn.outputTokens != null && turn.outputTokens.toLocaleString() + " output tokens",
     activity && turn.rating && (turn.rating === 1 ? "Helpful" : "Needs work"),
   ];
-  return <p className="text-xs text-muted-foreground wrap-anywhere">{details.filter(Boolean).join(" · ")}</p>;
+  if (turn.local && !activity) return null;
+  return <details className="text-xs text-muted-foreground wrap-anywhere">
+    <summary className="w-fit cursor-pointer hover:text-foreground">
+      {turn.local ? "Local lookup" : "Run details"}{turn.effort && " · " + turn.effort + " effort"}
+    </summary>
+    <p className="mt-1 leading-relaxed">{details.filter(Boolean).join(" · ")}</p>
+  </details>;
 }
 
 export function RateReply({ turn, busy, save }: Controls & { turn: Turn }) {

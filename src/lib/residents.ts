@@ -61,7 +61,12 @@ type WorkspaceReview = { id: string; expires: number; review: {
   step: WorkspaceStep; project: string; branch: string; target: string; base: string;
   request: string; checkout: string; sourceBranch: string; control?: number; diff?: string; edits?: string; repo?: string; deleted?: string[];
 } };
+export type ForgeRoute = Pick<Resident, "id" | "provider" | "model" | "runner" | "permissions"> & {
+  writeGrant: string | null;
+  personal: Pick<Personal, "model" | "effort"> | null;
+};
 export type Task = {
+  forgeBrief?: string;
   control?: SessionControl;
   native: { model: string; state: "ready" | "blocked"; revision: number } | null;
   worktree: { taskBranch?: string; delivery?: Delivery; review?: WorkspaceReview; cleaning?: number; path: string; base: string; diff: string; checks: string; state: string } | null;
@@ -112,6 +117,8 @@ export type Turn = {
   rating: number | null;
 };
 export type Delegation = {
+  sourceTurnId: string | null;
+  result?: string;
   available: boolean;
   parentThread: string;
   parentTaskId: string;
@@ -122,6 +129,7 @@ export type Delegation = {
   activity: string;
 };
 export type Snapshot = {
+  forge: ForgeRoute | null;
   folderOnly: boolean;
   writeGrant: string | null;
   approvals: CommandApproval[];
@@ -160,6 +168,8 @@ export type Action =
   | ({ action: "remember" } & Pick<Fact, "thread" | "sourceTurnId" | "text">)
   | ({ action: "editFact" } & Omit<Fact, "sourceTurnId">)
   | ({ action: "forget" } & Pick<Fact, "thread" | "id" | "revision">)
+  | { action: "assignForge"; controlRevision?: number; thread: string; taskId: string; project: string;
+      sourceTurnId: string; prompt: string; requestId: string; route: ForgeRoute }
   | { action: "delegate"; controlRevision?: number; thread: string; taskId: string; prompt: string; requestId: string;
       expectedRoutes: Pick<Resident, "id" | "provider" | "model">[] }
   | { action: "send"; controlRevision?: number; thread: string; taskId: string; prompt: string; requestId: string;

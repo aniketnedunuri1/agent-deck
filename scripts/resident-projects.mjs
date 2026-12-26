@@ -49,6 +49,11 @@ export function revokeProject(db,id,folder) {
     throw Error("Choose an approved secondary project.");
   }
   invalidateSessions(db,id,folder,Date.now());
+  db.prepare(`UPDATE turns SET cancelled=1,activity='Parent project revoked',
+    status=CASE WHEN status='queued' THEN 'stopped' ELSE status END
+    WHERE status IN ('queued','running') AND taskId IN
+    (SELECT f.childTaskId FROM forge_assignments f JOIN tasks p ON p.id=f.parentTaskId
+      WHERE p.thread=? AND p.project=?)`).run(id,folder);
   db.prepare(`UPDATE turns SET cancelled=1,activity='Project revoked',
     status=CASE WHEN status='queued' THEN 'stopped' ELSE status END
     WHERE status IN ('queued','running') AND taskId IN

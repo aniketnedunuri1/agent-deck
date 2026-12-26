@@ -16,7 +16,7 @@ import { Companion } from "./party";
 import { DelegationBar, HostPicker } from "./resident-delegation";
 import { canSend, SessionBar, tabController } from "./resident-sessions";
 import { ProjectBar } from "./resident-projects";
-import { CommandInbox, PermissionFields, ProjectTrust, restricted, WorktreeDetails, WriteReview, type Review } from "./resident-permissions";
+import { CommandInbox, PermissionFields, ProjectTrust, restricted, WriteReview, type Review } from "./resident-permissions";
 import { isContinuation, routingContext } from "../../scripts/resident-routing.mjs";
 import { describeRoute, previewRoutes, providers, RateReply, RouteBar, RunDetails } from "./resident-routing";
 import { NativeSession, ProjectFacts, Remember, TaskBar } from "./resident-tasks";
@@ -405,24 +405,26 @@ type ConversationProps = {
   data: Snapshot; current: Resident | Room; edit: (tab: Panel, jump: Jump) => void;
   task: Task; choose: (id: string) => void; chooseProject: (folder: string) => void;
   save: Save; busy: boolean; onMission: Props["onMission"]; back: () => void;
-  visit: (thread: string, id: string) => void;
+  visit: (thread: string, id: string, project?: string, turnId?: string) => void;
+  linkedTurn?: string;
   draft: string; changeDraft: (value: string) => void;
 };
 
-function Conversation({ data, current, task, choose, chooseProject, edit, save, busy, onMission, back, visit, draft, changeDraft }: ConversationProps) {
+function Conversation({ data, current, task, choose, chooseProject, edit, save, busy, onMission, back, visit, linkedTurn, draft, changeDraft }: ConversationProps) {
   const [review, setReview] = useState<Review>();
   const [commandId, selectCommand] = useState<string>();
   const [activity, setActivity] = useState(false);
-  const [source, setSource] = useState<{ id: string }>();
+  const [source, setSource] = useState<{ id: string } | undefined>(linkedTurn ? { id: linkedTurn } : undefined);
+  const message = useRef<HTMLTextAreaElement>(null);
   const body = useRef<HTMLDivElement>(null);
-  const follow = useRef(true);
+  const follow = useRef(!linkedTurn);
   const attempt = useRef<{ taskId: string; prompt: string; requestId: string } | null>(null);
   const byId = new Map(data.agents.map(a => [a.id, a]));
   const room = "members" in current ? current : undefined;
   const agent = "provider" in current ? current : undefined;
   const secondary = !!data.project && data.project !== agent?.folder;
   const members = room?.members.map(id => byId.get(id)!) ?? [agent!];
-  const helpers = new Set(data.delegations.map(d => d.childTaskId));
+  const helpers = new Set(data.delegations.filter(d => !d.sourceTurnId).map(d => d.childTaskId));
   const directCodex = agent?.provider === "codex" && data.personal && !helpers.has(task.id) ? agent : undefined;
   const runner = directCodex?.runner ?? "exec";
   const permissions = directCodex?.permissions ?? restricted;
@@ -562,11 +564,14 @@ function Conversation({ data, current, task, choose, chooseProject, edit, save, 
     {!activity && agent && data.project && <SessionBar task={task} project={data.project}
       active={active.filter(t => t.taskId === task.id)} busy={busy} save={save}
       awaitingApproval={data.approvals?.some(r => r.taskId === task.id)} />}
-    {!activity && secondary && task.worktree && <div className="flex shrink-0 border-b px-3 py-1.5 sm:px-5">
-      <WorktreeDetails task={task} project={data.project} save={save} busy={busy} />
-    </div>}
-    {!activity && agent && !secondary && <DelegationBar key={"delegate-" + task.id} data={data} task={task} agent={agent}
-      busy={busy || !canSend(task)} save={save} visit={visit} />}
+    {!activity && agent && <DelegationBar key={"delegate-" + task.id} data={data} task={task} agent={agent}
+      busy={busy || !canSend(task)} save={save} visit={visit} propose={() => {
+        const prefix = "Propose one scoped assignment to Forge for this task in a fenced forge-brief block. Include limits and expected evidence. Omit private details.";
+        const next = draft.startsWith(prefix) ? draft : prefix + "\n\n" + draft;
+        if (next.length > 16000) return toast.error("Shorten the draft before adding a request.");
+        changeDraft(next);
+        message.current?.focus();
+      }} />}
     {!data.online && data.expected && active.length > 0 && <p role="status" className="px-4 pt-3 text-center text-xs text-muted-foreground">
       Waiting for the worker. If this continues, check the worker on your host.
     </p>}
@@ -619,7 +624,7 @@ function Conversation({ data, current, task, choose, chooseProject, edit, save, 
       <RouteBar task={task} codex={members.some(member => member.provider === "codex")} preview={preview}
         save={save} busy={busy || !canSend(task)} lookup={() => void send(true)} />
       <form className="rounded-lg border focus-within:border-ring" onSubmit={e => { e.preventDefault(); void send(); }}>
-        <Textarea aria-label="Message" maxLength={16000} readOnly={busy || !canSend(task)} value={draft}
+        <Textarea ref={message} aria-label="Message" maxLength={16000} readOnly={busy || !canSend(task)} value={draft}
           onChange={e => changeDraft(e.target.value)} placeholder={"Message " + current.name + "…"}
           className="max-h-[24dvh] min-h-14 resize-none border-0 shadow-none focus-visible:ring-0 dark:bg-transparent"
           onKeyDown={e => {
@@ -658,9 +663,11 @@ export function Residents({ cloud, onClose, onMission, initial }: Props) {
   const [project, setProject] = useState<string | undefined>(initial?.project);
   const destination = useRef<{ thread: string; id: string } | undefined>(
     initial && { thread: initial.thread, id: initial.taskId });
-  function select(thread: string, id?: string) {
+  const [linkedTurn, setLinkedTurn] = useState<string>();
+  function select(thread: string, id?: string, folder?: string, turnId?: string) {
+    setLinkedTurn(turnId);
     destination.current = id ? { thread, id } : undefined;
-    setProject(undefined);
+    setProject(folder);
     setThread(thread);
   }
   const [snapshot, update] = useState<{ thread: string; project?: string; data: Snapshot }>();
@@ -824,9 +831,9 @@ export function Residents({ cloud, onClose, onMission, initial }: Props) {
         </footer>
       </aside>
       {thread ? current && snapshot?.thread === thread && snapshot.project === project && general && task ? <Conversation key={general.id}
-        current={current} chooseProject={setProject} data={snapshot.data} task={task} choose={id => choose(general.id, id)}
+        current={current} chooseProject={folder => { setLinkedTurn(undefined); setProject(folder); }} data={snapshot.data} task={task} choose={id => choose(general.id, id)}
         edit={(tab, jump) => edit({ group: false, agent: current as Resident, project: snapshot.data.project, tab, jump })} save={save} busy={busy}
-        onMission={onMission && ((text, folder) => onMission(text, snapshot.data.project ?? folder))} visit={select} back={() => select("")} draft={drafts[task.id] || ""}
+        onMission={onMission && ((text, folder) => onMission(text, snapshot.data.project ?? folder))} visit={select} linkedTurn={linkedTurn} back={() => select("")} draft={drafts[task.id] || ""}
         changeDraft={value => setDrafts(old => ({ ...old, [task.id]: value }))} />
         : <section className="p-4"><Button variant="ghost" onClick={() => select("")}><ArrowLeft />All agents</Button>
           {!error && <Skeleton className="mt-4 h-12 w-52" />}</section>

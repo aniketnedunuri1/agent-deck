@@ -36,7 +36,8 @@ export function HostPicker({ host }: { host: Snapshot["host"] }) {
 
 type Props = {
   data: Snapshot; task: Task; agent: Resident; save: Save; busy: boolean;
-  visit: (thread: string, id: string) => void;
+  propose: () => void;
+  visit: (thread: string, id: string, project?: string, turnId?: string) => void;
 };
 
 export function DelegationBar(props: Props) {
@@ -46,20 +47,44 @@ export function DelegationBar(props: Props) {
   const children = data.delegations.filter(d => d.parentTaskId === task.id);
   const active = children.filter(d => d.status === "queued" || d.status === "running");
   const name = (id: string) => data.agents.find(a => a.id === id)?.name;
-  return <div className="flex min-w-0 shrink-0 items-center gap-1 border-b px-3 py-1 sm:px-5">
-    {parent ? <Button variant="link" className="max-w-full px-0" size="xs" disabled={busy || !parent.available}
-      onClick={() => visit(parent.parentThread, parent.parentTaskId)}>
+  const primary = data.project === props.agent.folder;
+  const assignment = children.find(d => d.sourceTurnId);
+  // A brief is required before the server discloses the reviewed route.
+  // Use only project membership to guide setup before drafting.
+  const sharedProject = data.agents.filter(a => a.name.toLowerCase() === "forge" &&
+    data.project && a.projects.includes(data.project)).length === 1;
+  const canPropose = data.personal && props.agent.name.toLowerCase() === "commando" && !assignment && !task.forgeBrief;
+  if (!canPropose && !primary && !parent && !assignment && !task.forgeBrief && !task.worktree) return null;
+  return <div className="flex min-w-0 shrink-0 items-center gap-1 overflow-x-auto border-b px-3 py-1 sm:px-5">
+    {parent ? <Button variant="link" className="max-w-full px-0" size="sm" disabled={!parent.available}
+      onClick={() => visit(parent.parentThread, parent.parentTaskId, data.project ?? undefined, parent.sourceTurnId ?? undefined)}>
       <ArrowUpLeft /><span className="truncate">{parent.available
         ? "Parent task · " + name(parent.parentThread) : "Parent task in another workspace"}</span>
     </Button> : <>
-      <Button disabled={busy} variant="ghost" size="xs" onClick={() => setOpen(true)}><GitFork />Delegate</Button>
-      <div className="flex min-w-0 items-center gap-1 overflow-x-auto">
-        {children.slice().reverse().map(child => {
+      {canPropose && !sharedProject && <Dialog>
+        <DialogTrigger asChild><Button variant="outline" size="sm">Set up Forge</Button></DialogTrigger>
+        <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle>Choose a shared project</DialogTitle>
+            <DialogDescription>Commando needs the same approved project as Forge before you can assign work.</DialogDescription>
+          </DialogHeader>
+          <p className="break-all text-sm">Current project · {data.project}</p>
+          <p className="text-sm">In Commando, select a shared project or use <strong>Add project</strong> to approve a specific folder. Only choose a folder you want both agents to access.</p>
+          <p className="text-sm">For this project, use one agent named Forge with Native Codex and restricted MCP. Choose Read only or enable Folder only on Forge’s own trusted write grant.</p>
+        </DialogContent>
+      </Dialog>}
+      {canPropose && sharedProject && <Button variant="outline" size="sm" disabled={busy} onClick={props.propose}
+        title="Add a request for a proposal to your draft">Draft Forge request</Button>}
+      {(task.forgeBrief || assignment) && <ForgeReview key={assignment?.turnId ?? task.latestTurnId}
+        {...props} assignment={assignment} />}
+      {primary && <Button disabled={busy} variant="ghost" size="xs" onClick={() => setOpen(true)}><GitFork />Delegate</Button>}
+      <div className="flex min-w-0 shrink-0 items-center gap-1">
+        {children.filter(d => !d.sourceTurnId).reverse().map(child => {
           const running = child.status === "running";
           const detail = running && child.activity.split("\n").at(-1);
           return <Button key={child.childTaskId} variant="outline" size="xs" disabled={busy || !child.available}
             title={child.available ? "Open helper task · " + child.turnId : "Helper in another workspace"}
-            onClick={() => visit(child.childThread, child.childTaskId)}>
+            onClick={() => visit(child.childThread, child.childTaskId, data.project ?? undefined, child.turnId)}>
             {running && <LoaderCircle className="animate-spin" />}
             <span className="max-w-24 truncate">{name(child.childThread)}</span>
             <span className="max-w-48 truncate text-muted-foreground">{detail || child.status}</span>
@@ -144,6 +169,81 @@ function DelegateForm({ agent, task, data, busy, save, active, close }: Props & 
     <DialogFooter>
       <Button type="button" variant="ghost" disabled={busy} onClick={close}>Cancel</Button>
       <Button disabled={disabled}>{helpers.length ? "Approve " + helpers.length + (helpers.length === 1 ? " run" : " runs") : "Select helpers"}</Button>
+    </DialogFooter>
+  </form>;
+}
+
+function ForgeReview({ task, data, save, busy, visit, assignment }: Props & { assignment?: Delegation }) {
+  const [open, setOpen] = useState(false);
+  return <Dialog open={open} onOpenChange={setOpen}>
+    <DialogTrigger asChild>
+      <Button variant="outline" size="sm" aria-live="polite">
+        {assignment ? assignment.status === "completed" ? "Forge result" : "Forge · " + assignment.status : "Review Forge brief"}
+      </Button>
+    </DialogTrigger>
+    <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-lg">
+      {assignment ? <>
+        <DialogHeader>
+          <DialogTitle>Forge assignment · {assignment.status}</DialogTitle>
+          <DialogDescription className="wrap-anywhere">{data.project}</DialogDescription>
+        </DialogHeader>
+        {!assignment.available ? <p>Project access changed. The linked session is unavailable.</p> : <>
+          {assignment.result && <p className="max-h-[40dvh] overflow-y-auto whitespace-pre-wrap wrap-anywhere">
+            {assignment.result}{assignment.result.length === 500 && "…"}
+          </p>}
+          {!assignment.result && <p className="wrap-anywhere">{assignment.activity.split("\n").at(-1)}</p>}
+          <DialogFooter>
+            {["queued", "running"].includes(assignment.status) &&
+              <Button variant="outline" disabled={busy} onClick={() => save({ action: "stop", id: assignment.turnId })}>Stop assignment</Button>}
+            <Button onClick={() => visit(assignment.childThread, assignment.childTaskId, data.project ?? undefined, assignment.turnId)}>
+              {assignment.result ? "Open full result" : "Open Forge session"}
+            </Button>
+          </DialogFooter>
+        </>}
+      </> : <ForgeForm task={task} data={data} save={save} busy={busy} close={() => setOpen(false)} />}
+    </DialogContent>
+  </Dialog>;
+}
+
+function ForgeForm({ task, data, save, busy, close }: Pick<Props, "task" | "data" | "save" | "busy"> & { close: () => void }) {
+  // Freeze what the operator saw while the underlying snapshot polls.
+  const [route] = useState(data.forge);
+  const [controlRevision] = useState(task.control?.revision);
+  const [brief, setBrief] = useState(task.forgeBrief ?? "");
+  const [requestId] = useState(() => crypto.randomUUID());
+  const forge = data.agents.find(a => a.id === route?.id);
+  const prompt = brief.trim();
+  const preview = route && forge && previewRoutes([forge], prompt, "auto", data.settings.cliOnly,
+    route.permissions, route.personal ? { ...route.personal, servers: [] } : undefined, route.runner);
+  const warning = !route || !forge
+    ? "Approve this project for exactly one Forge profile. Use Native Codex with restricted MCP and either read-only access or Forge’s own Folder only grant."
+    : controlRevision !== task.control?.revision ? "Session control changed. Close and review again."
+    : JSON.stringify(route) !== JSON.stringify(data.forge) ? "Forge settings changed. Close and review again."
+    : data.turns.some(t => t.taskId === task.id && ["queued", "running"].includes(t.status)) ? "Wait for Commando to finish."
+    : preview?.local ? "Use Task status directly." : preview?.warning;
+  return <form className="grid min-w-0 gap-4 wrap-anywhere" onSubmit={async event => {
+    event.preventDefault();
+    if (!route || !prompt || warning || busy || !task.latestTurnId || !data.project) return;
+    if (await save({ action: "assignForge", thread: task.thread, taskId: task.id, project: data.project,
+      sourceTurnId: task.latestTurnId, controlRevision, requestId, route, prompt })) close();
+  }}>
+    <DialogHeader>
+      <DialogTitle>Review Commando’s brief for Forge</DialogTitle>
+      <DialogDescription>Only the edited brief goes to a new session. Forge uses its own project memory.
+        Remove private details. One assignment per task consumes provider quota.</DialogDescription>
+    </DialogHeader>
+    <p>{data.project}</p>
+    <Label htmlFor="forge-brief">Brief to send</Label>
+    <Textarea id="forge-brief" value={brief} required maxLength={16000} readOnly={busy}
+      className="max-h-[32dvh] min-h-28" onChange={e => setBrief(e.target.value)} />
+    <div className="space-y-1 text-xs text-muted-foreground">
+      {preview && <p>{preview.labels[0]}</p>}
+      {route?.writeGrant && <p>Folder only · Forge may edit, delete and test in its isolated worktree. Delivery requires separate review.</p>}
+      {warning && <p role="alert" className="text-destructive">{warning}</p>}
+    </div>
+    <DialogFooter>
+      <Button type="button" variant="ghost" disabled={busy} onClick={close}>Cancel</Button>
+      <Button disabled={busy || !prompt || !!warning}>Approve and assign to Forge</Button>
     </DialogFooter>
   </form>;
 }

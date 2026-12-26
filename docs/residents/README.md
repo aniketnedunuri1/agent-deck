@@ -50,7 +50,7 @@ Choose **Remember** under a direct reply to save a project fact. Review or repla
 
 Open a local Codex agent such as Forge. Its existing folder is **Primary**. Choose **Add project**, select or enter a trusted absolute folder, review the permissions and choose **Approve project**. Use the **Project** menu to switch repositories without stopping work. Each project has its own General task. Check the folder and task above the message field before sending. The composer identifies an existing worktree. The first approved write creates one from committed HEAD.
 
-The agent shares its name, instructions, provider preferences, permissions and daily budget across projects. Keep repository details in project facts. Saved notes and routines apply only to the primary folder. Groups and delegation use primary folders. History, checkpoints, native threads and worktrees belong to individual tasks. Unsent drafts stay with the task in the open view. Switching projects does not save drafts to disk.
+The agent shares its name, instructions, provider preferences, permissions and daily budget across projects. Keep repository details in project facts. Saved notes and routines apply only to the primary folder. Groups and generic helpers use primary folders. A [reviewed Forge assignment](#reviewed-forge-assignments) can use a shared secondary project. History, checkpoints, native threads and worktrees belong to individual tasks. Unsent drafts stay with the task in the open view. Switching projects does not save drafts to disk.
 
 **Revoke** removes an additional folder, stops queued work there and requests cancellation of active turns. Inspect any partial edits. Files and history remain on disk. Reapproving the same resolved path restores its tasks. Review and reset blocked native threads before continuing. Folder approval controls dispatch. It does not restrict every file the operating system allows a CLI to read.
 
@@ -70,7 +70,7 @@ Restart any previously running worker when upgrading. Each private cloud workspa
 
 ## Codex sessions
 
-In **Agent settings → Profile → Codex sessions**, choose **Fresh CLI** (default) or **Native session**. Stop previous workers and restart the web service and worker together before upgrading. Existing jobs keep their original runner. Changing runners cancels pending direct work and invalidates previously bound native sessions. The composer and Activity identify the selected runner. Groups, routines, delegated tasks and cloud jobs continue to use the existing adapters.
+In **Agent settings → Profile → Codex sessions**, choose **Fresh CLI** (default) or **Native session**. Stop previous workers and restart the web service and worker together before upgrading. Existing jobs keep their original runner. Changing runners cancels pending direct work and invalidates previously bound native sessions. The composer and Activity identify the selected runner. Groups, routines, generic helpers and cloud jobs continue to use the existing adapters.
 
 **Native session** opts local direct Codex tasks into a separate [App Server](https://developers.openai.com/codex/app-server/) thread per task. Each attempt starts a private background stdio process, with no terminal or listening port. The worker binds the thread to the account, host, agent, project, effective folder, model and permissions. It validates the sandbox before submitting a prompt. Agent Deck supplies identity, notes, project facts and the current checkpoint. Codex manages prior conversation and context compaction. The host queue still enforces quota, cancellation and time limits.
 
@@ -88,7 +88,7 @@ Open **Agent settings → Profile → Tools & Permissions** for a Codex agent. N
 | **Read only** or **Workspace write** | Read only permits inspection. Workspace write asks for one run or, for Native sessions, offers **Trust this project**. Use a trusted Git repository root with a committed HEAD. |
 | **Restricted** or **Inherit personal MCP** | Restricted makes no MCP requests. Inherit only allows the specific approved local reads below, independently of file permissions and configuration mode. |
 
-The composer shows the route before sending. Activity retains the effective settings per attempt. Groups, routines, helper tasks including their follow-ups, and cloud or outbound runs always stay isolated, read-only and MCP-restricted. Changing permissions stops affected pending direct turns and requests cancellation of active ones. A stop cannot undo a call or an edit. Retry preserves the previous model, effort and scope. If the current profile no longer permits that exact scope, review it and send a fresh request. **Task status** still reads saved state without a model or MCP call.
+The composer shows the route before sending. Activity retains the effective settings per attempt. Groups, routines, generic helper tasks including their follow-ups, and cloud or outbound runs always stay isolated, read-only and MCP-restricted. Changing permissions stops affected pending direct turns and requests cancellation of active ones. A stop cannot undo a call or an edit. Retry preserves the previous model, effort and scope. If the current profile no longer permits that exact scope, review it and send a fresh request. **Task status** still reads saved state without a model or MCP call.
 
 ### CLI account and supported preferences
 
@@ -256,6 +256,17 @@ The private server trusts the identity header supplied by Tailscale Serve. Keep 
 curl -s -o /dev/null -w '%{http_code}\n' -H 'x-agent-deck: 1' http://127.0.0.1:4329/api/residents
 ```
 
+## Reviewed Forge assignments
+
+On the local host, use a direct task owned by **Commando**. Select the same approved project for Commando and exactly one profile named **Forge**. Names are case-insensitive. Either agent can use a secondary project. Configure Forge for **Native session**, restricted MCP and read-only access, or give Forge its own **Folder only** write grant for that repository. A broader write grant, a grant on another project or Commando’s grant cannot authorize this run. There is no provider or runner fallback.
+
+If **Set up Forge** appears, choose an existing shared project or use **Add project** to approve the exact folder for the other agent. No access is granted by the setup dialog.
+
+1. Choose **Draft Forge request** in Chat. This adds text to the composer. Describe the scope and send when ready. Commando proposes one fenced `forge-brief` block. If the reply lacks a single complete block, ask for a revised proposal.
+2. Choose **Review Forge brief** on the latest completed reply. Remove sensitive details and check the project, exact text, runtime, model, effort and access. Cancel to leave the proposal unsent. **Approve and assign to Forge** creates one new session and consumes provider quota when it runs. Only the edited brief crosses from Commando. Forge uses its own instructions and project context. Writes, including deletions, stay in Forge’s isolated worktree. Applying a patch and delivery still require separate review.
+3. On desktop or mobile, choose the **Forge** status in Commando’s chat to open or stop the assignment. **Task status** reads its state locally. **Forge result → Open full result** jumps to the linked reply, even after later Forge messages. **Parent task** returns to the proposal. The preview is for the operator. No answer enters Commando’s model context or checkpoint automatically.
+4. A stopped or interrupted assignment keeps its slot for that task. Inspect Forge’s session and retained changes before retrying the latest attempt there. Repeated submissions and restarts cannot create another assignment. Revoking either project stops pending work. A replacement write grant cannot revive the old assignment. Use a new Commando task for a different brief.
+
 ## Delegating a task
 
 In a direct conversation choose **Delegate**, write the brief and select up to three other agents with the same resolved workspace. Review each provider, model and effort before approving the runs. On desktop, separate default folders are different projects. Select the same trusted repository in the helpers’ profiles first.
@@ -307,7 +318,7 @@ Check that the sidebar reports **Outbound worker** and **Worker online**, that a
 
 ![Direct messages, ordered group replies and interval routines flow through the worker queue to completed, failed or stopped attempts](lifecycle.png)
 
-Up to ten independent read-only turns can run together, even in a shared cloud checkout. Independent Native session tasks can run in parallel for one agent, even in the same project. Each task runs in order. Fresh CLI, groups, delegated work and routines still occupy the whole agent for each turn. A paused, capped or quota-limited member can hold later room replies until its turn runs or you stop it. Approved local Codex edits run in task-specific worktrees within the same host limits.
+Up to ten independent read-only turns can run together, even in a shared cloud checkout. Independent Native session tasks can run in parallel for one agent, even in the same project. Each task runs in order. Fresh CLI, groups, generic helpers and routines still occupy the whole agent for each turn. A paused, capped or quota-limited member can hold later room replies until its turn runs or you stop it. Approved local Codex edits run in task-specific worktrees within the same host limits.
 
 Opening more tabs does not increase capacity. The web service coordinates worker startup in SQLite and a single worker holds the lease for this database. Separate installations do not share a counter. On macOS the worker starts up to two runs per second at normal pressure and one per second at elevated pressure. Multiple runs can overlap up to the configured limit. Critical pressure pauses new starts until pressure drops. Leave queued requests in place to resume automatically. On other hosts, or if pressure information is unavailable, it reserves 512 MiB and budgets another 256 MiB of available memory per new launch in the batch. These estimates cannot guarantee peak usage. Active turns continue during a hold, and the worker checks again automatically.
 

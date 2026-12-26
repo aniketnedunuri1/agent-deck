@@ -7,7 +7,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as sleep } from "node:timers/promises";
 import { executeTurn, hostMemory, memorySample } from "./resident-execution.mjs";
-import { delegate, delegationsFor, hasPendingDelegation, installDelegation, linkRetry } from "./resident-delegation.mjs";
+import { assignForge, assignmentFor, forgeBrief, installAssignments, delegate, delegationsFor, hasPendingDelegation, installDelegation, linkRetry } from "./resident-delegation.mjs";
 import { installProjects, grantProject, revokeProject, projectsFor, selectedProject } from "./resident-projects.mjs";
 import { installThreads, accountKey, checkNative, nativeSession, nativeState, resetNative, blockNative } from "./resident-threads.mjs";
 import { restricted, permissions, verifyPermissions } from "./resident-permissions.mjs";
@@ -122,6 +122,7 @@ function open() {
   });
   db.exec("CREATE TABLE IF NOT EXISTS folder_limits(grantId TEXT PRIMARY KEY REFERENCES write_grants(id) ON DELETE CASCADE)");
   installProjects(db);
+  installAssignments(db);
   initWorktrees(db);
   return db;
 }
@@ -209,7 +210,18 @@ export function snapshot(thread,requestedProject,controller) {
       const writeGrant=direct && !cloud ? activeGrant(db,thread,project,accountKey) : null;
       const approvals=direct && online && !cloud ? pendingCommands(db,thread,project,now) : [];
       const folderOnly=!!writeGrant && !!db.prepare("SELECT 1 FROM folder_limits WHERE grantId=?").get(writeGrant);
-      return {folderOnly,writeGrant,approvals,project:direct ? project : null,personal:cloud ? null : personalDefaults(), host:hostInfo(), delegations, settings:settings(db), agents, rooms, turns, tasks, facts, online, capacity:{...counts,memoryLimited},
+      let forge=null;
+      if (!cloud && direct?.name.toLowerCase()==="commando") {
+        const byTurn=new Map(turns.map(t=>[t.id,t]));
+        for (const task of tasks) {
+          const brief=forgeBrief(byTurn.get(task.latestTurnId));
+          if (brief && !delegations.some(d=>d.childTaskId===task.id || (d.parentTaskId===task.id && d.sourceTurnId))) {
+            task.forgeBrief=brief;
+          }
+        }
+        if (tasks.some(task=>task.forgeBrief)) forge=forgeRoute(db,thread,project);
+      }
+      return {forge,folderOnly,writeGrant,approvals,project:direct ? project : null,personal:cloud ? null : personalDefaults(), host:hostInfo(), delegations, settings:settings(db), agents, rooms, turns, tasks, facts, online, capacity:{...counts,memoryLimited},
         expected: pending(db) || process.env.DECK_MANAGED_WORKER === "1"};
     }, true);
   } finally {
@@ -271,8 +283,42 @@ function savedScope(turn) {
   return turn.permissions == null ? restricted : permissions(JSON.parse(turn.permissions));
 }
 
-// A delegated child stays restricted even for an interactive follow-up.
+// Resolve names only at review. Ambiguous identities cannot silently pick a target.
+function forgeRoute(db,thread,project) {
+  if (cloud || !db.prepare("SELECT 1 FROM agents WHERE id=? AND lower(json_extract(profile,'$.name'))='commando'").get(thread)) return null;
+  const matches=db.prepare(`SELECT id,profile FROM agents WHERE lower(json_extract(profile,'$.name'))='forge'
+    AND (json_extract(profile,'$.folder')=? OR EXISTS
+      (SELECT 1 FROM resident_projects WHERE agent=agents.id AND folder=?))`).all(project,project);
+  if (matches.length!==1) return null;
+  const {id,profile}=matches[0];
+  const {provider,runner,model,permissions:scope}=JSON.parse(profile);
+  if (provider!=="codex" || runner!=="native" || scope.mcp!=="restricted") return null;
+  let writeGrant=null;
+  if (scope.files==="write") {
+    writeGrant=activeGrant(db,id,project,accountKey);
+    if (!writeGrant || !db.prepare("SELECT 1 FROM folder_limits WHERE grantId=?").get(writeGrant)) return null;
+  }
+  const {model:defaultModel,effort}=personalDefaults();
+  const personal=scope.config==="personal" ? {model:defaultModel,effort} : null;
+  return {id,provider,runner,model,permissions:scope,writeGrant,personal};
+}
+
+// Generic helpers remain restricted. Forge can only use its own reviewed
+// native route, even on a later follow-up, retry or worker restart.
 function effective(db, profile, thread, agent, source, taskId) {
+  const assignment=assignmentFor(db,taskId);
+  if (assignment) {
+    check(!cloud && thread===agent && assignment.id===agent && source==="user" &&
+      profile.name.toLowerCase()==="forge" && profile.runner==="native" && profile.provider==="codex",
+      "Forge assignment requires the reviewed local Native session.");
+    checkRoute(profile,assignment);
+    verifyPermissions(profile.permissions,assignment.permissions);
+    if (assignment.permissions.files==="write") {
+      check(assignment.writeGrant && db.prepare("SELECT 1 FROM folder_limits WHERE grantId=?").get(assignment.writeGrant),
+        "Forge requires its original Folder only approval.");
+    }
+    return {scope:assignment.permissions,runner:assignment.runner,assignment};
+  }
   if (cloud || profile.provider!=="codex" || thread!==agent || source!=="user" ||
       db.prepare("SELECT 1 FROM delegations WHERE childTaskId=?").get(taskId)) return {scope:restricted,runner:"exec"};
   return {scope:permissions(profile.permissions),runner:profile.runner ?? "exec"};
@@ -287,7 +333,11 @@ function statusText(db, thread, taskId, project) {
   const {task} = taskContext(db,{thread,taskId,project});
   const counts = db.prepare(`SELECT status,count(*) AS n FROM turns WHERE taskId=?
     AND status IN ('queued','running') GROUP BY status`).all(taskId);
+  const assignment = db.prepare(`SELECT t.status,t.id FROM forge_assignments f
+    JOIN delegations d ON d.childTaskId=f.childTaskId JOIN turns t ON t.id=d.turnId
+    WHERE f.parentTaskId=? ORDER BY d.rowid DESC LIMIT 1`).get(taskId);
   return [task.title, counts.map(c=>c.n+" "+c.status).join(" · ") || "No pending turns",
+    assignment && "Forge assignment · " + assignment.status + " · " + assignment.id,
     ...[["Objective",task.objective],["Progress",task.progress],["Evidence",task.evidence],
       ["Pending decisions",task.decisions],["Next actions",task.nextActions],
       ["Latest reply · "+task.latestTurnId,task.latestAnswer]]
@@ -327,7 +377,7 @@ function enqueue(db, thread, members, prompt, source, now, request=randomUUID(),
     }
     if (retry) checkRoute(profile,{...retry,model:retry.profileModel ?? retry.model});
     // The initial delegation link is installed immediately after enqueue.
-    const {scope,runner} = effective(db,profile,thread,agent,request.startsWith("delegate:") ? "helper" : source,taskId);
+    const {scope,runner,assignment} = effective(db,profile,thread,agent,request.startsWith("delegate:") ? "helper" : source,taskId);
     const decision = routePrompt({...profile,permissions:scope},prompt,reasoning,context);
     if (retry && decision.blocked) throw Error(decision.blocked);
     const route = retry || decision;
@@ -348,6 +398,8 @@ function enqueue(db, thread, members, prompt, source, now, request=randomUUID(),
     checkServers(scope);
     let grantId=null;
     const project=options.project ?? profile.folder;
+    if (assignment) check((options.writeGrant ?? null)===assignment.writeGrant && !options.writeApproval,
+      "Use the reviewed Forge project approval.");
     if (options.writeGrant!==undefined) {
       check(runner==="native" && scope.files==="write" && !options.writeApproval,"Review workspace permissions.");
       checkWrite(db,agent,project,options.writeGrant,key,scope);
@@ -461,6 +513,11 @@ function apply(db, body, now) {
     resetNative(db,taskId,body.revision);
     return taskId;
   }
+  if (action==="assignForge") {
+    authorizeSend(db,field(body.taskId,"task",64,true),now,body);
+    const route=forgeRoute(db,field(body.thread,"agent",64,true),field(body.project,"project",4096,true));
+    return assignForge(db,body,now,route,{enqueue,field,check});
+  }
   if (action === "delegate") {
     authorizeSend(db,field(body.taskId,"task",64,true),now,body);
     return delegate(db,body,now,{enqueue,field,check});
@@ -510,7 +567,7 @@ function apply(db, body, now) {
           status=CASE WHEN status='queued' THEN 'stopped' ELSE status END,
           activity='Permissions changed'
           WHERE agent=? AND thread=agent AND source='user' AND status IN ('queued','running')
-          AND taskId NOT IN (SELECT childTaskId FROM delegations)`).run(id);
+          AND (runner='native' OR taskId NOT IN (SELECT childTaskId FROM delegations))`).run(id);
       }
     }
     check(next.provider !== "compatible" || !settings(db).cliOnly,
@@ -685,7 +742,7 @@ function schedule(db, now) {
 
 // Approved edits use independent task trees. The shared checkout is never a
 // lock. Parallelism is opt-in via Native direct tasks. A room, routine,
-// delegated job or classic CLI turn still uses the original agent-wide lock.
+// generic helper or classic CLI turn still uses the original agent-wide lock.
 function candidate(db, now) {
   return db.prepare(`${dispatchable} SELECT t.id AS job,t.taskId,t.thread,t.agent,t.provider,t.model,t.prompt,t.source,t.permissions,t.profileModel,t.runner,t.accountKey,t.writeGrant,t.routeContext,a.* FROM eligible t JOIN agents a ON t.agent=a.id
     WHERE a.paused=0
@@ -722,6 +779,7 @@ function verifyLaunch(db,agent,row) {
   }
   const scope = savedScope(row);
   const expected = effective(db,agent,row.thread,row.agent,row.source,row.taskId);
+  if (expected.assignment) check((row.writeGrant ?? null)===expected.assignment.writeGrant,"Forge approval changed.");
   verifyPermissions(scope,expected.scope);
   check(row.runner===expected.runner,"Session runner changed.");
   if (row.runner==="native") checkNative(db,row.taskId,row.accountKey);
@@ -779,7 +837,10 @@ function claim(db, now) {
     agent.memory = "";
     agent.routine = "";
   }
-  return {agent,turn,history,agentNames,...context};
+  const canProposeForge = !cloud && agent.name.toLowerCase()==="commando" && turn.source==="user" &&
+    turn.thread===agent.id && !db.prepare(`SELECT 1 FROM delegations WHERE childTaskId=?
+      UNION ALL SELECT 1 FROM forge_assignments WHERE parentTaskId=? LIMIT 1`).get(turn.taskId,turn.taskId);
+  return {agent,turn,history,agentNames,...context,...(canProposeForge && {canProposeForge:true})};
 }
 
 async function perform(db, work, controller, runTurn, now) {

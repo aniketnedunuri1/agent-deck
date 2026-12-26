@@ -30,7 +30,7 @@ function checkpoint(turn, task) {
 
 // Portable context is reconstructed on every invocation. Never resume a CLI
 // session across model changes or reuse a private session in a room.
-function context({ agent, turn, history, agentNames = {}, task, facts = [] }) {
+function context({ agent, turn, history, agentNames = {}, task, facts = [], canProposeForge }) {
   const group = turn.thread !== agent.id;
   const saved = checkpoint(turn, task);
   const references = group ? [] : facts.filter(fact => fact.thread === turn.thread)
@@ -39,6 +39,8 @@ function context({ agent, turn, history, agentNames = {}, task, facts = [] }) {
   const instructions = [
     `You are ${agent.name}, a persistent Agent Deck agent. Current UTC time: ${new Date().toISOString()}.`,
     agent.instructions,
+    canProposeForge &&
+      "When asked to propose an assignment to Forge, include one fenced code block labelled forge-brief. Inside, write only the self-contained scope, limits and expected evidence. Omit private context and secrets. This is a proposal only. The operator reviews it and decides whether to send.",
     group ? "This is a group discussion. Build on the previous speakers' contributions and give your own answer once."
       : agent.memory && "Notes saved by the user:\n" + agent.memory,
     turn.provider === "compatible" ? "You have no tools or live filesystem access."

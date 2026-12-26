@@ -22,7 +22,7 @@ export function installThreads(db) {
 }
 
 export function nativeState(db,taskId) {
-  return db.prepare("SELECT state,revision FROM native_sessions WHERE taskId=? AND state!='reset'").get(taskId) ?? null;
+  return db.prepare("SELECT state,revision,model FROM native_sessions WHERE taskId=? AND state!='reset'").get(taskId) ?? null;
 }
 
 export function resetNative(db,taskId,revision) {
@@ -43,8 +43,10 @@ export function accountKey() {
 }
 
 export function checkNative(db,taskId,key) {
-  if (nativeState(db,taskId)?.state==="blocked") throw Error(restart);
+  const session=nativeState(db,taskId);
+  if (session?.state==="blocked") throw Error(restart);
   if (!key || accountKey()!==key) throw Error("Codex account changed. Review the account before sending again.");
+  return session;
 }
 
 export function blockNative(db,taskId) {
@@ -81,7 +83,7 @@ function isolateTrustMarker(home,cwd) {
 
 export function nativeSession(db,root,project,{turn,agent,verifyLaunch}) {
   const {taskId} = turn;
-  const {accountKey:key} = db.prepare("SELECT accountKey FROM turns WHERE id=?").get(turn.id);
+  const {accountKey:key,resolvedModel} = db.prepare("SELECT accountKey,resolvedModel FROM turns WHERE id=?").get(turn.id);
   checkNative(db,taskId,key);
   const base = realpathSync(/* turbopackIgnore: true */ root);
   const home = path.join(base,"native",digest([taskId,key]));
@@ -100,6 +102,14 @@ export function nativeSession(db,root,project,{turn,agent,verifyLaunch}) {
   let binding;
   return {
     home,
+    // An unpinned profile still has to resume or retry the original model.
+    model: resolvedModel || (saved?.threadId ? saved.model : null),
+    selectModel(model) {
+      verifyLaunch();
+      if ((turn.model && turn.model!==model) || (resolvedModel && resolvedModel!==model) ||
+          (saved?.threadId && saved.model!==model)) throw Error(restart);
+      db.prepare("UPDATE turns SET resolvedModel=? WHERE id=? AND status='running'").run(model,turn.id);
+    },
     credentials() {
       verifyLaunch();
       const credentials = nativeCredentials();

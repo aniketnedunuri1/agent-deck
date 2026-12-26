@@ -1,6 +1,6 @@
 # Persistent agents • implementation plan and handoff
 
-Updated 2026-12-25. Aniket is the primary operator. Optimize for his existing Codex CLI workflow. Preserve other providers and keep the desktop session manager, Team tasks and Missions working independently.
+Updated 2026-12-26. Aniket is the primary operator. Optimize for his existing Codex CLI workflow. Preserve other providers and keep the desktop session manager, Team tasks and Missions working independently.
 
 ## Decisions
 
@@ -21,7 +21,7 @@ Steps 1–5 are the scope of [PR #11](https://github.com/aniketnedunuri1/agent-d
 
 ## Next steps
 
-**Steps 5.5 through 5.6.4 are implemented in source.** Keep automated tests isolated with simulated providers. Live CLI runs consume quota and require separate approval, as do deployment and any spending.
+**Steps 5.5 through 5.6.5 are implemented in source.** Keep automated tests isolated with simulated providers. Live CLI runs consume quota and require separate approval, as do deployment and any spending.
 
 ### Step 5.5 — Personal Codex integration and agent permissions
 
@@ -75,7 +75,7 @@ Implemented on `feature/resident-permissions` from `a200706` after PR #11. See t
 
 #### 5.6.5 — Context-aware routing
 
-- [ ] Keep status lookups local. Test minimal or low effort for standalone greetings and higher effort for complex work. Use task context so a short follow-up like “do it” retains the relevant scope and approval requirements. Compare supported models within the approved account, honor overrides, show the choice and avoid an extra model call per message. Measure actual cost and quality in Step 6.
+- [x] Keep status lookups local. Test minimal or low effort for standalone greetings and higher effort for complex work. Use task context so a short follow-up like “do it” retains the relevant scope and approval requirements. Compare supported models within the approved account, honor overrides, show the choice and avoid an extra model call per message. Measure actual cost and quality in Step 6.
 
 #### 5.6.6 — Delegation from Commando to Forge
 
@@ -119,6 +119,10 @@ Implemented on `feature/resident-permissions` from `a200706` after PR #11. See t
 
 ## Resume here
 
+**5.6.5 handoff** — [Context-aware routing](README.md#automatic-routing) shares deterministic rules between the composer and queue. Local status stays out of provider context. Standalone greetings use low effort. Direct follow-ups use the selected checkpoint and latest completed exchange. The server checks for stale context and preserves workspace and delivery reviews. Native Codex compares visible models on the verified account by effort support, pins the selected model for resume and retry, and fails closed on an incompatible selection. Upgrade the UI, server and worker together for the new follow-up expectation and nullable turn columns.
+
+Node 24.13.1 passed 132 agent tests, 71 other tests, TypeScript, targeted ESLint, production build and desktop packaging. Desktop and mobile browser checks verified greeting, debugging, follow-up and local status routing with simulated providers. Explicit negative instructions such as “do not push” remain distinct from requests to deliver. Real account availability, cost and quality remain for Step 6.
+
 **5.6.4 workspace handoff** — [Workspace actions](README.md#review-workspace-actions) pin the approved checkout’s branch on creation, including linked feature checkouts. Review direct patches, remote sync and each delivery step independently. Cleanup preserves ignored dependency directories and verifies the merge parents. Upgrade the UI, server and worker together. Existing detached tasks stay detached.
 
 Folder only blocks host exceptions. Inside the disposable worktree the write grant includes deletion. No per-file prompt protects uncommitted task files. Personal skill and plugin imports remain disabled. Outside folder-only mode, approving a host command also trusts its dependencies.
@@ -137,7 +141,7 @@ Node 24.13.1 passed all 103 agent tests, full npm test, typecheck, targeted lint
 
 Review fixed a stale lease check at dispatch and removed generated delegation briefs from the roster. Node 24.13.1 passed seven session tests, all 98 agent tests, full npm test, typecheck, targeted lint, the default Turbopack production build and packaging. Six existing upload and ship warnings remain. Chrome verified a packaged session in two tabs at 1280 and 375 px, including opening, exclusive control, disconnect, lease expiry, reclaim and return. Simulated state only. Forge’s original detached worktree retains its uncommitted draft. Start new development in a new task from the reviewed branch.
 
-**Next action** — implement 5.6.5 on PR #12. Keep Step 6 separate.
+**Next action** — continue with 5.6.6 after reviewing 5.6.5. Keep live Step 6 comparisons separate.
 
 **Native login follow-up** — Codex 0.180.0 requires the experimental API capability for external ChatGPT tokens. Reproduced the initialization rejection offline with synthetic credentials. The updated worker passed sign-in and reached workspace discovery, which requires network access. Added distinct, sanitized compatibility and account errors and checked the routed workspace ID when present. A simulated retry from the previous desktop build completed on the new bundle and was verified on desktop and mobile. Node 24 passed 76 agent tests, full npm test, TypeScript, targeted lint and production build. No automatic prompt replay.
 

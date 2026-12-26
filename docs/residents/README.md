@@ -157,7 +157,7 @@ The adapter supports MCP 2025-06-18 with JSON responses, an explicit `readOnlyHi
 
 ## Automatic routing
 
-The composer previews each member’s provider, model and reason before sending. **Profile** is the manual provider and model override. An empty profile model uses an eligible personal default if available, otherwise the CLI default. Pin a model ID for reproducible comparisons. Changing providers can send saved context to a different service. Check the group membership, existing notes, history and any enabled routines before saving. A compatible endpoint may charge separately. The router never tries a different provider or model on failure.
+The composer previews each member’s provider, model and reason before sending. **Profile** is the manual provider and model override. An empty profile model uses an eligible personal default when available. Otherwise Fresh CLI uses its CLI default and Native session checks the account’s models at launch. Pin a model ID for reproducible comparisons. Changing providers can send saved context to a different service. Check the group membership, existing notes, history and any enabled routines before saving. A compatible endpoint may charge separately. The router never tries a different provider or model on failure.
 
 Select **Task status** or send `/status` to read the selected checkpoint, latest reply excerpt and pending counts immediately. With **Auto**, exact questions such as “status?” and “where did we leave off?” do the same. “git status” and requests with extra instructions go through normal routing. Lookups produce one local record even for a room. They work while paused, cost no attempts, and stay out of future model context, saved facts and the latest provider reply.
 
@@ -165,24 +165,34 @@ Select **Task status** or send `/status` to read the selected checkpoint, latest
 
 | Example | Codex choice |
 | --- | --- |
-| Investigate a race condition | High |
+| Hi, Forge! | Low for a standalone greeting to Forge |
+| Investigate a race condition or implement a migration | High |
+| Do it | High for complex work in the selected direct task, otherwise medium when context is available |
 | Review the README for setup risks, or a long prompt over 2,000 characters | Medium |
 | Summarize the test log | Low |
-| Other requests | CLI default |
+| Other requests | Personal or provider default effort |
 
-Choose **Provider default** to skip these rules and ordinary status matching. Choose low, medium or high to pin Codex effort. Other providers keep their defaults. The worker checks local `codex exec --help` before the first Codex launch. A missing flag or unsupported model setting can fail a run. Review the error, select a supported setting and submit a new message. Retry preserves the original choice. Older pending turns keep their original default effort.
+Choose **Provider default** to skip these rules and ordinary status matching. Choose low, medium or high to pin Codex effort. Other providers keep their defaults. Fresh CLI checks local `codex exec --help` before the first Codex launch. A missing flag or unsupported model setting can fail a run. Review the error, select a supported setting and submit a new message. Retry preserves the original choice. Older pending turns keep their original default effort.
+
+In a direct task, brief continuations such as “do it”, “go ahead” and “keep going” can use the objective, progress, decisions, next actions and bounded excerpts from the last completed provider exchange. The server uses the selected project and task to reconstruct the preview. A changed checkpoint or newer reply can invalidate the follow-up before it runs. Review the task and send a fresh message. If “do it” has no clear scope, specify the request.
+
+A follow-up never supplies consent. Existing project grants, **Folder only**, one-time workspace reviews, command decisions and separate patch and delivery reviews still apply. A mention of a sensitive action can block an ambiguous continuation. Spell out the permitted work to proceed.
+
+For **Native session**, the worker checks the verified ChatGPT account’s visible models through App Server `model/list`. This metadata request contains no prompt. A profile model, personal model, existing thread or resolved retry stays pinned. For a new unpinned thread the worker prefers the account default if it supports the requested effort. Otherwise it looks for a compatible model whose default effort matches, then uses account listing order among compatible models. With no effort requested it requires the account default. An unavailable pin or unverifiable list stops the attempt before submission. No other provider or runner is tried.
+
+The composer shows **Account model at launch** until the worker resolves an unpinned selection. Chat and Activity show the selected model, effort and reason. Model capability comparisons do not establish relative quality or cost. Live comparisons are reserved for Step 6.
 
 The composer catches some obvious requests for writes or unavailable filesystem tools. Text matching is only a convenience. The worker enforces permission and approval checks independently of these hints. CLI children receive a limited environment for login and connectivity, excluding API keys and Deck service secrets. Use current CLIs with the resident flags in [the runner](../../scripts/agent-runner.mjs). Local help was checked with Codex 0.180.0 and Claude Code 2.1.355. Verify the CLI account and its billing configuration separately.
 
 Use **Helpful** or **Needs work** on a reply to record a local rating. Click again to clear it. Compare similar tasks in **Activity** by effort, duration excluding queue time and reported input/output tokens. Missing counts mean the adapter had no corresponding usage data. Tokens do not directly measure cost, remaining quota or quality. For an aggregate comparison on your own installation, run this read-only query against a backup of state.sqlite. No prompts or answers are selected.
 
 ```sql
-SELECT provider, model, effort, reason, count(*) AS completed,
+SELECT provider, coalesce(resolvedModel, model) AS effective_model, effort, reason, count(*) AS completed,
        count(rating) AS rated, sum(rating = 1) AS helpful,
        round(avg(durationMs)) AS mean_ms, count(inputTokens) AS with_input,
        round(avg(inputTokens)) AS mean_input, round(avg(outputTokens)) AS mean_output
 FROM turns WHERE local = 0 AND status = 'completed'
-GROUP BY provider, model, effort, reason;
+GROUP BY provider, effective_model, effort, reason;
 ```
 
 ## Host and provider boundaries
@@ -301,7 +311,7 @@ Up to ten independent read-only turns can run together, even in a shared cloud c
 
 Opening more tabs does not increase capacity. The web service coordinates worker startup in SQLite and a single worker holds the lease for this database. Separate installations do not share a counter. On macOS the worker starts up to two runs per second at normal pressure and one per second at elevated pressure. Multiple runs can overlap up to the configured limit. Critical pressure pauses new starts until pressure drops. Leave queued requests in place to resume automatically. On other hosts, or if pressure information is unavailable, it reserves 512 MiB and budgets another 256 MiB of available memory per new launch in the batch. These estimates cannot guarantee peak usage. Active turns continue during a hold, and the worker checks again automatically.
 
-The queue pins the provider, model and reasoning at submission. The worker checks them against provider policy and verifies the profile still matches the queued provider and model. Stop queued turns before changing the provider, model or working folder. A change to instructions or notes can affect pending requests.
+The queue pins the provider, configured model and reasoning at submission. For an unpinned Native session, the worker saves the resolved model before starting the thread. The worker checks them against provider policy and verifies the profile still matches the queued provider and model. Stop queued turns before changing the provider, model or working folder. A change to instructions or notes can affect pending requests.
 
 - **Direct chat** creates one turn. A repeated send carrying the same request ID and payload does not enqueue a second copy.
 - **Groups** accept 2–8 distinct agents. Each user message queues one response per member in the chosen order. Replies do not automatically start another round.

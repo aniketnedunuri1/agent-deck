@@ -1,3 +1,4 @@
+import { routingContext } from "./resident-routing.mjs";
 import { randomUUID } from "node:crypto";
 
 // Direct tasks belong to one agent and canonical folder. The room's scope
@@ -77,6 +78,16 @@ export function taskForSend(db, thread, taskId, requested) {
     : db.prepare("SELECT id FROM tasks WHERE thread=? AND project=? AND id=?").get(thread,project,taskId);
   if (!task) throw new Error("Task not found in this project.");
   return task.id;
+}
+
+// Call only after taskForSend or bindProject has verified the project.
+export function continuationContext(db, taskId) {
+  const task = db.prepare(`SELECT ${taskFields} FROM tasks WHERE id=?`).get(taskId);
+  const latest = task.latestTurnId && db.prepare(`SELECT id,thread,taskId,status,local,
+    substr(prompt,1,4000) AS prompt,
+    CASE WHEN length(answer)>3000 THEN substr(answer,1,1500) || substr(answer,-1500) ELSE answer END AS answer
+    FROM turns WHERE id=?`).get(task.latestTurnId);
+  return routingContext(task, latest);
 }
 
 export function taskContext(db, turn) {

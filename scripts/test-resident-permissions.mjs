@@ -54,7 +54,8 @@ async function fixture(t,cloud=false) {
 test("legacy profiles and jobs stay restricted, stale grants and model overrides are checked",async t=>{
   const {create,send,edit,sql,snapshot,run,mutate}=await fixture(t);
   const id=create();
-  send(id);
+  // Exercise the unchanged default path. A standalone greeting now requests low effort.
+  send(id,undefined,{prompt:"What is in this folder?"});
   sql(`UPDATE agents SET profile=json_remove(profile,'$.permissions');
     ALTER TABLE turns DROP COLUMN permissions; ALTER TABLE turns DROP COLUMN profileModel;`);
   assert.deepEqual(snapshot(id).turns[0].permissions,restricted);
@@ -66,7 +67,7 @@ test("legacy profiles and jobs stay restricted, stale grants and model overrides
   assert.throws(()=>send(id),/Permissions/);
   assert.throws(()=>send(id,personal,{expectedPersonal:{model:"old"}}),/defaults changed/);
   assert.throws(()=>mutate({action:"edit",id,profile:snapshot().agents[0]}),/Permissions/);
-  send(id,personal);
+  send(id,personal,{prompt:"What is in this folder?"});
   send(id,personal,{prompt:"/status"});
   const pinned=create(personal,{model:"override"});
   send(pinned,personal,{prompt:"debug this issue"});
@@ -333,4 +334,27 @@ test("folder-only worker denies host commands on resume and accepts only exact t
     assert.equal(e.params.approvalPolicy,"never");
     assert.equal(e.params.permissions,"deck");
   }
+});
+
+test("context routing never turns a follow-up into workspace or delivery approval",async t=>{
+  const {folder,create,send,mutate,snapshot}=await fixture(t);
+  const thread=create(writer);
+  const task=()=>snapshot(thread).tasks[0];
+  const taskId=task().id;
+  const prompt="do it";
+  const writeApproval={taskId,cwd:folder,prompt};
+  mutate({...task(),action:"checkpoint",nextActions:"Refactor the worker"});
+  assert.throws(()=>send(thread,writer,{prompt}),/approve/);
+  assert.throws(()=>send(thread,writer,{prompt,writeApproval:{...writeApproval,prompt:"Refactor the worker"}}),/approve/);
+  send(thread,writer,{prompt,writeApproval});
+  const [turn]=snapshot(thread).turns;
+  assert.equal(turn.effort,"high");
+  assert.equal(turn.prompt,prompt);
+  assert.deepEqual(turn.permissions,writer);
+  mutate({action:"stop",id:turn.id});
+  mutate({...task(),action:"reasoning",reasoning:"low"});
+  mutate({...task(),action:"checkpoint",nextActions:"Open a pull request"});
+  assert.throws(()=>send(thread,writer,{prompt,writeApproval}),/separate approval/);
+  assert.throws(()=>send(thread,writer,{prompt,writeApproval,expectedContext:"forged"}),/context changed/);
+  assert.equal(snapshot(thread).capacity.queued,0);
 });

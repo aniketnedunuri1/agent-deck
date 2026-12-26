@@ -16,8 +16,8 @@ import { projectNode } from "./resident-node.mjs";
 import { prepareDependencies } from "./resident-dependencies.mjs";
 import { initWorktrees, prepareWorktree, validateWorktree, getWorktree, finishWorktree } from "./resident-worktree.mjs";
 import { capture, finishCleanup, workspaceAction } from "./resident-delivery.mjs";
-import { routePrompt } from "./resident-routing.mjs";
-import { changeTask, ensureGeneral, factsFor, installTasks, projectFor, taskContext, taskForSend, tasksFor } from "./resident-tasks.mjs";
+import { isContinuation, routePrompt } from "./resident-routing.mjs";
+import { changeTask, continuationContext, ensureGeneral, factsFor, installTasks, projectFor, taskContext, taskForSend, tasksFor } from "./resident-tasks.mjs";
 import { authorizeSend, changeControl, dispatchable, installSessions, invalidateSessions, sessionControl, sessionRows } from "./resident-sessions.mjs";
 import { activeGrant, checkWrite, decideCommand, installApprovals, pendingCommands, rememberWrites, requestCommand, revokeWrites } from "./resident-approvals.mjs";
 export { ControlConflict } from "./resident-sessions.mjs";
@@ -114,6 +114,12 @@ function open() {
   if (missing("turns","runner")) transaction(db,()=>installThreads(db));
   if (missing("turns","controllerRevision")) transaction(db,()=>installSessions(db));
   if (missing("turns","writeGrant")) transaction(db,()=>installApprovals(db));
+  if (missing("turns","routeContext")) transaction(db,()=>{
+    if (missing("turns","routeContext")) db.exec(`
+      ALTER TABLE turns ADD COLUMN routeContext TEXT;
+      ALTER TABLE turns ADD COLUMN resolvedModel TEXT;
+    `);
+  });
   db.exec("CREATE TABLE IF NOT EXISTS folder_limits(grantId TEXT PRIMARY KEY REFERENCES write_grants(id) ON DELETE CASCADE)");
   installProjects(db);
   initWorktrees(db);
@@ -189,7 +195,7 @@ export function snapshot(thread,requestedProject,controller) {
         task.native = nativeState(db,task.id);
       }
       const facts = direct ? factsFor(db,thread,project) : [];
-      const turns = project ? db.prepare(`SELECT ${turnFields},controllerRevision,coalesce(dispatchOrder,rowid) AS sequence FROM turns WHERE thread=?
+      const turns = project ? db.prepare(`SELECT ${turnFields},resolvedModel,controllerRevision,coalesce(dispatchOrder,rowid) AS sequence FROM turns WHERE thread=?
         AND taskId IN (SELECT id FROM tasks WHERE thread=? AND project=?) ORDER BY rowid`).all(thread,thread,project) : [];
       const seen = db.prepare("SELECT seen FROM worker").get()?.seen;
       const online = seen != null && seen > now - leaseMs;
@@ -300,6 +306,11 @@ function enqueue(db, thread, members, prompt, source, now, request=randomUUID(),
     return;
   }
   const {reasoning} = db.prepare("SELECT reasoning FROM tasks WHERE id=?").get(taskId);
+  const context = source==="user" && isContinuation(prompt) ? continuationContext(db,taskId) : undefined;
+  const expectedContext = retry ? retry.routeContext : options.expectedContext;
+  if (expectedContext!=null || (context && options.expectedRoutes && !request.startsWith("delegate:"))) {
+    check(expectedContext===context?.version,"Task context changed. Review the follow-up before sending.");
+  }
   const {expectedRoutes} = options;
   if (expectedRoutes !== undefined) {
     check(Array.isArray(expectedRoutes) && expectedRoutes.length === members.length && options.reasoning === reasoning,
@@ -307,7 +318,7 @@ function enqueue(db, thread, members, prompt, source, now, request=randomUUID(),
   }
   const cliOnly = settings(db).cliOnly;
   const insert = db.prepare(`INSERT INTO turns(id,thread,taskId,agent,request,prompt,source,createdAt,provider,model,
-    effort,reason,local,status,answer,error,permissions,profileModel,runner,accountKey,controllerRevision,writeGrant) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
+    effort,reason,local,status,answer,error,permissions,profileModel,runner,accountKey,controllerRevision,writeGrant,routeContext,resolvedModel) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
   for (const [index,agent] of members.entries()) {
     const profile = JSON.parse(db.prepare("SELECT profile FROM agents WHERE id=?").get(agent).profile);
     if (expectedRoutes) {
@@ -317,11 +328,13 @@ function enqueue(db, thread, members, prompt, source, now, request=randomUUID(),
     if (retry) checkRoute(profile,{...retry,model:retry.profileModel ?? retry.model});
     // The initial delegation link is installed immediately after enqueue.
     const {scope,runner} = effective(db,profile,thread,agent,request.startsWith("delegate:") ? "helper" : source,taskId);
-    const route = retry || routePrompt({...profile,permissions:scope},prompt,reasoning);
+    const decision = routePrompt({...profile,permissions:scope},prompt,reasoning,context);
+    if (retry && decision.blocked) throw Error(decision.blocked);
+    const route = retry || decision;
     if (route.local) {
       // One snapshot per request, even in rooms. Never seed context or consume a run.
       insert.run(randomUUID(),thread,taskId,agent,request,prompt,source,now,profile.provider,"",
-        "",route.reason,1,"completed",statusText(db,thread,taskId,options.project),"",null,profile.model,"exec",null,controlRevision,null);
+        "",route.reason,1,"completed",statusText(db,thread,taskId,options.project),"",null,profile.model,"exec",null,controlRevision,null,null,null);
       return;
     }
     check(!cliOnly || profile.provider !== "compatible","CLI only is enabled. Switch the API agent to a CLI before sending.");
@@ -329,7 +342,7 @@ function enqueue(db, thread, members, prompt, source, now, request=randomUUID(),
     check((options.runner ?? "exec")===runner && (!retry || retry.runner===runner),
       "Session runner changed. Review the task before sending.");
     const key = runner==="native" ? retry ? retry.accountKey : accountKey() : null;
-    if (runner==="native") checkNative(db,taskId,key);
+    const session = runner==="native" ? checkNative(db,taskId,key) : null;
     if (retry) verifyPermissions(scope,savedScope(retry));
     verifyPermissions(scope,options.permissions);
     checkServers(scope);
@@ -357,8 +370,14 @@ function enqueue(db, thread, members, prompt, source, now, request=randomUUID(),
       if (!model && defaults.model) { model=defaults.model; reason+=" · Personal model"; }
       if (!effort && defaults.effort) { effort=defaults.effort; reason+=" · Personal effort"; }
     }
+    // Preserve a known session pin even if the catalog check fails before
+    // submission and the operator resets the thread before retrying.
+    const resolvedModel = retry?.resolvedModel ?? (model ? null : session?.model ?? null);
+    // A bare read-only "continue" may be queued behind the very first turn.
+    const version = context && (context.fields.length || scope.files==="write") ? context.version : null;
     insert.run(randomUUID(),thread,taskId,agent,request,prompt,source,now,profile.provider,model,
-      effort,reason,0,route.blocked ? "failed":"queued","",route.blocked || "",JSON.stringify(scope),profile.model,runner,key,controlRevision,grantId);
+      effort,reason,0,route.blocked ? "failed":"queued","",route.blocked || "",JSON.stringify(scope),profile.model,runner,key,controlRevision,grantId,
+      version,resolvedModel);
   }
 }
 
@@ -668,7 +687,7 @@ function schedule(db, now) {
 // lock. Parallelism is opt-in via Native direct tasks. A room, routine,
 // delegated job or classic CLI turn still uses the original agent-wide lock.
 function candidate(db, now) {
-  return db.prepare(`${dispatchable} SELECT t.id AS job,t.taskId,t.thread,t.agent,t.provider,t.model,t.prompt,t.source,t.permissions,t.profileModel,t.runner,t.accountKey,t.writeGrant,a.* FROM eligible t JOIN agents a ON t.agent=a.id
+  return db.prepare(`${dispatchable} SELECT t.id AS job,t.taskId,t.thread,t.agent,t.provider,t.model,t.prompt,t.source,t.permissions,t.profileModel,t.runner,t.accountKey,t.writeGrant,t.routeContext,a.* FROM eligible t JOIN agents a ON t.agent=a.id
     WHERE a.paused=0
     AND (a.runDay IS NOT ? OR json_extract(a.profile,'$.dailyLimit') IS NULL
       OR a.attempts < json_extract(a.profile,'$.dailyLimit'))
@@ -697,6 +716,10 @@ function bindProject(db,agent,row) {
 
 function verifyLaunch(db,agent,row) {
   bindProject(db,agent,row);
+  if (row.routeContext!=null) {
+    check(continuationContext(db,row.taskId).version===row.routeContext,
+      "Task context changed. Review the follow-up before sending.");
+  }
   const scope = savedScope(row);
   const expected = effective(db,agent,row.thread,row.agent,row.source,row.taskId);
   verifyPermissions(scope,expected.scope);
@@ -723,7 +746,8 @@ function claim(db, now) {
     agent.permissions = verifyLaunch(db,agent,row);
     agent.model = row.model;
     agent.runner = row.runner;
-    const {blocked} = routePrompt(agent,row.prompt,"default");
+    const context = row.source==="user" && isContinuation(row.prompt) ? continuationContext(db,row.taskId) : undefined;
+    const {blocked} = routePrompt(agent,row.prompt,"default",context);
     if (blocked) throw Error(blocked);
   } catch (error) {
     db.prepare("UPDATE turns SET status='failed',error=? WHERE id=?").run(error.message,row.job);

@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import test from "node:test";
+import { runNative } from "./resident-native.mjs";
 import { runTurn } from "./resident-provider.mjs";
 import { restricted } from "./resident-permissions.mjs";
 
@@ -45,9 +46,9 @@ async function fixture(t, profile={}) {
   };
 
   // Each run creates a new worker lease and a new stdio process.
-  async function run(during) {
+  async function run(during, provider=runTurn) {
     const stop=new AbortController();
-    const worker=runWorker(runTurn,{signal:stop.signal,tickMs:5,availableMemory:()=>2**32});
+    const worker=runWorker(provider,{signal:stop.signal,tickMs:5,availableMemory:()=>2**32});
     const until=async condition=>{
       const deadline=Date.now()+10000;
       while (!condition()) {
@@ -66,7 +67,14 @@ async function fixture(t, profile={}) {
       assert.doesNotMatch(text,/PRIVATE_FIXTURE_DATA|FAKE_ACCESS_TOKEN|tester@example\.invalid/);
     }
   }
-  return {mutate,thread,folder,auth,mode,calls,send,edit,run,task,latest,state,root};
+  // Test the stdio adapter independently with the fake executable as the only
+  // available runtime. The provider integration tests above this layer use runTurn.
+  const runAdapter=()=>run(undefined,input=>{
+    const home=input.native.home;
+    return runNative({...input,env:{HOME:home,CODEX_HOME:join(home,".codex"),PATH:root},
+      flags:[],prompt:input.turn.prompt});
+  });
+  return {mutate,thread,folder,auth,mode,calls,send,edit,run,runAdapter,task,latest,state,root};
 }
 
 test("personal defaults leave personal skill and plugin directories out of native sessions",async t=>{
@@ -331,7 +339,6 @@ for (const modeName of ["checkpointFailed","checkpointHold"]) {
 }
 
 test("native delivery reports both test boundaries and refuses compound shell exceptions",async t=>{
-  const {runNative}=await import("./resident-native.mjs");
   const root=realpathSync(mkdtempSync(join(tmpdir(),"deck-boundaries-")));
   t.after(()=>rmSync(root,{recursive:true,force:true}));
   symlinkSync(process.execPath,join(root,"node"));
@@ -347,7 +354,7 @@ test("native delivery reports both test boundaries and refuses compound shell ex
     await runNative({
       agent:{folder:root,id:"a",permissions:{files:"write"}},turn:{thread:"a",source:"user"},
       signal:AbortSignal.timeout(5000),native:{credentials:()=>({accessToken:"fake",chatgptAccountId:"workspace"}),
-        open:()=>null,bind(){}},env:{HOME:root,CODEX_HOME:root,PATH:root},flags:[],prompt:"check",
+        open:()=>null,selectModel:model=>assert.equal(model,"mock-default"),bind(){}},env:{HOME:root,CODEX_HOME:root,PATH:root},flags:[],prompt:"check",
       verifyLaunch(){},onUsage(){},onActivity:line=>activity.push(line),onTest:(...args)=>tests.push(args),
       requestCommand:({command})=>{reviews.push(command);return false;},
     });
@@ -355,4 +362,135 @@ test("native delivery reports both test boundaries and refuses compound shell ex
   }
   assert.deepEqual(tests,allowed.flatMap(cmd=>[["suite",false,false,cmd],["suite",true,true,cmd]]));
   assert.deepEqual(reviews,allowed);
+});
+
+function modelChoice(model, effort, isDefault=false) {
+  return {model,isDefault,defaultReasoningEffort:effort,
+    supportedReasoningEfforts:[{reasoningEffort:effort}]};
+}
+
+test("account model comparison uses metadata only, retains the task model and never switches after failure",async t=>{
+  const {mode,calls,send,runAdapter,task,latest,mutate,thread}=await fixture(t,{model:""});
+  const light=modelChoice("fixture-light","low",true);
+  const deep=modelChoice("fixture-deep","high");
+  mode({models:[light,{...deep,model:"hidden",hidden:true},deep]});
+  send("Status?");
+  assert.equal(latest().local,1);
+  assert.equal(calls("spawn").length,0);
+  send("Hi! Investigate a race condition.");
+  await runAdapter();
+  assert.equal(latest().status,"completed",latest().error);
+  assert.equal(latest().resolvedModel,deep.model);
+  assert.equal(task().native.model,deep.model);
+  assert.equal(calls("thread/start")[0].params.model,deep.model);
+  assert.equal(calls("turn/start")[0].params.effort,"high");
+  send("/status");
+  send("do it");
+  await runAdapter();
+  assert.equal(latest().status,"completed",latest().error);
+  assert.equal(calls("thread/resume")[0].params.model,deep.model);
+  assert.equal(calls("turn/start")[1].params.effort,"high");
+  assert.equal(calls("model/list").length,2);
+  assert.ok(calls("model/list").every(({params})=>!params.includeHidden && !params.input));
+  mode({models:[light]});
+  send("Hello!");
+  assert.equal(latest().resolvedModel,deep.model);
+  await runAdapter();
+  assert.match(latest().error,/unavailable/);
+  assert.equal(calls("turn/start").length,2);
+  const taskId=mutate({action:"newTask",thread,title:"Another session"});
+  send("Hello!",{taskId});
+  await runAdapter();
+  assert.equal(latest().resolvedModel,light.model);
+  assert.equal(calls("turn/start")[2].params.effort,"low");
+  assert.equal(calls("turn/start").length,3);
+});
+
+test("account model pins, personal defaults and overrides fail closed before any prompt",async t=>{
+  const {mode,calls,send,runAdapter,latest,task,mutate}=await fixture(t,{
+    model:"",permissions:{...restricted,config:"personal"},
+  });
+  const pinned=modelChoice("mock-personal","high");
+  mode({models:[modelChoice("other","low",true),pinned]});
+  send("hey");
+  await runAdapter();
+  assert.match(latest().error,/unavailable/);
+  assert.equal(calls("thread/start").length,0);
+  mutate({...task(),action:"reasoning",reasoning:"high"});
+  send("hey");
+  await runAdapter();
+  assert.equal(latest().status,"completed",latest().error);
+  assert.equal(calls("turn/start")[0].params.model,pinned.model);
+  assert.equal(calls("turn/start")[0].params.effort,"high");
+  mode({mode:"noCatalog"});
+  send("review");
+  await runAdapter();
+  assert.match(latest().error,/model list/);
+  assert.equal(calls("turn/start").length,1);
+});
+
+test("account model on retry is frozen across a checkpoint reset and catalog change",async t=>{
+  const {mode,calls,send,runAdapter,latest,task,mutate,thread}=await fixture(t,{model:""});
+  mode({mode:"disconnect",models:[modelChoice("original","low",true)]});
+  send("Hi");
+  await runAdapter();
+  const failed=latest();
+  assert.equal(failed.status,"failed");
+  assert.equal(failed.resolvedModel,"original");
+  mutate({action:"resetNative",thread,taskId:task().id,revision:task().native.revision});
+  mode({models:[modelChoice("new-default","low",true),modelChoice("original","low")]});
+  mutate({action:"retry",id:failed.id,runner:"native",permissions:restricted});
+  await runAdapter();
+  assert.equal(latest().status,"completed",latest().error);
+  assert.deepEqual(calls("turn/start").map(c=>c.params.model),["original","original"]);
+});
+
+test("account model verification precedes one routed turn and preserves Folder only on resume",async t=>{
+  const {root,folder,mode,calls}=await fixture(t);
+  const {routePrompt,routingContext}=await import("./resident-routing.mjs");
+  const agent={folder,id:"a",provider:"codex",permissions:{files:"write"}};
+  const context=routingContext({revision:1,latestTurnId:null,nextActions:"Investigate a race condition"});
+  const native={credentials:()=>({accessToken:"fake",chatgptAccountId:"workspace"}),
+    open:()=> "existing",selectModel:model=>assert.equal(model,"mock-model"),
+    bind:id=>assert.equal(id,"existing"),model:"mock-model"};
+  const input={agent,native,env:{HOME:root,CODEX_HOME:root,PATH:root},flags:[],prompt:"do it",
+    turn:{thread:"a",source:"user",effort:routePrompt(agent,"do it","auto",context).effort},
+    verifyLaunch(){},onActivity(){},folderOnly:true,requestCommand:()=>assert.fail("Unexpected host review")};
+  mode({mode:"wrongWorkspace"});
+  await assert.rejects(runNative({...input,signal:AbortSignal.timeout(5000)}),/approved/);
+  assert.equal(calls("model/list").length,0);
+  mode({mode:"command"});
+  await runNative({...input,signal:AbortSignal.timeout(5000)});
+  assert.equal(calls("model/list").length,1);
+  assert.equal(calls("turn/start").length,1);
+  assert.equal(calls("turn/start")[0].params.effort,"high");
+  for (const method of ["thread/resume","turn/start"]) {
+    const {params}=calls(method)[0];
+    assert.equal(params.model,"mock-model");
+    assert.equal(params.permissions,"deck");
+    assert.equal(params.approvalPolicy,"never");
+    assert.equal(params.cwd,folder);
+  }
+  assert.equal(calls(undefined).find(call=>call.id==="cmd").result.decision,"decline");
+});
+
+test("account model comparison checks all pages, honors profile pins and rejects malformed listings",async t=>{
+  const {mode,send,runAdapter,calls,latest}=await fixture(t);
+  const fallback=modelChoice("other","low",true);
+  const selected=modelChoice("mock-model","low");
+  for (const models of [[fallback],[selected,selected],[{...selected,model:"FAKE_ACCESS_TOKEN"}]]) {
+    mode({models});
+    send("Hi");
+    await runAdapter();
+    assert.equal(latest().status,"failed");
+    assert.equal(calls("turn/start").length,0);
+  }
+  mode({mode:"paged",models:[fallback,selected]});
+  send("Hi");
+  await runAdapter();
+  assert.equal(latest().status,"completed",latest().error);
+  assert.equal(calls("model/list").at(-1).params.cursor,"page-two");
+  assert.equal(calls("turn/start").length,1);
+  assert.equal(calls("turn/start")[0].params.model,selected.model);
+  assert.match(latest().activity,/Pinned model.*2 eligible/);
 });

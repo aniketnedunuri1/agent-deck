@@ -17,6 +17,7 @@ import { DelegationBar, HostPicker } from "./resident-delegation";
 import { canSend, SessionBar, tabController } from "./resident-sessions";
 import { ProjectBar } from "./resident-projects";
 import { CommandInbox, PermissionFields, ProjectTrust, restricted, WorktreeDetails, WriteReview, type Review } from "./resident-permissions";
+import { isContinuation, routingContext } from "../../scripts/resident-routing.mjs";
 import { describeRoute, previewRoutes, providers, RateReply, RouteBar, RunDetails } from "./resident-routing";
 import { NativeSession, ProjectFacts, Remember, TaskBar } from "./resident-tasks";
 import { Tag } from "./tag";
@@ -196,7 +197,7 @@ function AgentForm({ personal, agent, initial, cloud, save, busy, settings, fact
           </Field>
           <Field name="agent-model" title="Model ID">
             <Input id="agent-model" className="font-mono md:text-xs" spellCheck={false} maxLength={100}
-              value={profile.model} placeholder={compatible ? "Required" : "CLI default"}
+              value={profile.model} placeholder={compatible ? "Required" : profile.runner === "native" ? "Account model" : "CLI default"}
               required={compatible} aria-invalid={!validModel && !!profile.model}
               onChange={e => change({ model: e.target.value.trim() })} />
           </Field>
@@ -428,7 +429,10 @@ function Conversation({ data, current, task, choose, chooseProject, edit, save, 
   const writeGrant = runner === "native" && permissions.files === "write" ? data.writeGrant : null;
   const blocked = runner === "native" && task.native?.state === "blocked";
   const personal = permissions.config === "personal" ? data.personal : null;
-  const preview = previewRoutes(members, draft, task.reasoning, data.settings.cliOnly, permissions, personal ?? undefined, runner);
+  const context = agent && isContinuation(draft)
+    ? routingContext(task, data.turns.find(turn => turn.id === task.latestTurnId)) : undefined;
+  const preview = previewRoutes(members, draft, task.reasoning, data.settings.cliOnly, permissions,
+    personal ?? undefined, runner, context, task.native?.model);
   const held = new Map<string, string[]>();
   for (const member of members) {
     const reason = holdReason(member);
@@ -506,6 +510,7 @@ function Conversation({ data, current, task, choose, chooseProject, edit, save, 
     const local = lookup || preview.local;
     const operation = { action: "send" as const, controlRevision: task.control?.revision, thread: current.id, taskId, prompt, requestId, expectedRoutes,
       runner, reasoning: task.reasoning, permissions: local ? restricted : permissions,
+      expectedContext: local ? undefined : context?.version,
       expectedPersonal: !local && personal ? { model: personal.model, effort: personal.effort } : undefined };
     if (!local && agent && permissions.files === "write") {
       if (writeGrant) return submit({ ...operation, writeGrant });

@@ -544,3 +544,11 @@ test("macOS warning admits one per heartbeat, critical pauses starts, recovery k
     } finally { gate.resolve(); }
   },{availableMemory:()=>{tick++;return macMemory(level);}});
 });
+
+test("follow-ups keep negative delivery instructions separate from requests to deliver",async()=>{
+  const {routePrompt}=await import("./resident-routing.mjs");
+  const follow=(...fields)=>routePrompt({provider:"codex",permissions:{files:"write"}},"do it","auto",{fields});
+  assert.equal(follow("Implement the fix. Do not push, merge or deploy.","No commit was made.").effort,"high");
+  assert.ok(follow("Do not commit. Push the branch.").blocked);
+  assert.ok(follow("Don't deploy","Merge the PR").blocked);
+});

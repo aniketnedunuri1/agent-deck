@@ -84,6 +84,38 @@ function reviewable({id,params},threadId,turnId,cwd,token) {
     !/\b(?:password|token|secret|api[_-]?key|credential)s?\b|:\/\/[^/\s]+@/i.test(command);
 }
 
+// Compare only visible models on the authenticated App Server. No inference,
+// client-provided catalog, cross-account cache or second attempt.
+async function selectModel(request, pinned, effort, token) {
+  const problem="Cannot verify the Codex model list for this account. No prompt was sent.";
+  const models=new Map();
+  let cursor;
+  for (let page=0; page<10; page++) {
+    const {data,nextCursor}=await request("model/list",{cursor,limit:100,includeHidden:false},problem);
+    if (!Array.isArray(data) || data.length>100) throw Error(problem);
+    for (const item of data) {
+      if (item?.hidden) continue;
+      const model=item?.model;
+      if (typeof model!=="string" || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,99}$/.test(model) ||
+          model.includes(token) || redactSecrets(model)!==model || models.has(model)) throw Error(problem);
+      models.set(model,item);
+    }
+    if (nextCursor==null) break;
+    if (typeof nextCursor!=="string" || !nextCursor || page===9) throw Error(problem);
+    cursor=nextCursor;
+  }
+  const eligible=[...models.values()].filter(item=>!effort ||
+    (Array.isArray(item.supportedReasoningEfforts) &&
+      item.supportedReasoningEfforts.some(option=>option?.reasoningEffort===effort)));
+  // Keep the account default when possible. For a new, unpinned session
+  // prefer an exact effort match, then the account's listing order.
+  const selected=pinned ? eligible.find(item=>item.model===pinned) :
+    eligible.find(item=>item.isDefault===true) ||
+    (effort && (eligible.find(item=>item.defaultReasoningEffort===effort) || eligible[0]));
+  if (!selected) throw Error("Selected model or effort unavailable for this Codex account. Review the profile and task reasoning. No prompt was sent.");
+  return {model:selected.model, count:eligible.length};
+}
+
 function checkThread(result, previous, cwd, model, write, approval) {
   const {thread, sandbox}=result;
   const safe = write
@@ -255,15 +287,19 @@ export async function runNative({agent,turn,signal,onActivity,onUsage,onTest,onC
       throw Error("Codex workspace differs from the approved ChatGPT account. No prompt was sent.");
     }
     const previous=native.open({email:account.email,workspaceName:account.workspaceName,userId});
+    const pinned=turn.model || native.model;
+    const {model,count}=await selectModel(request,pinned,turn.effort,credentials.accessToken);
+    native.selectModel(model);
+    onActivity((pinned ? "Pinned model" : "Account selection")+" · "+model+" · "+count+" eligible");
     checkpoint=taskCheckpoint(onCheckpoint,credentials.accessToken,previous);
     const options={cwd,...approval,...(folderOnly ? {permissions:"deck"} : {sandbox:write?"workspace-write":"read-only"}),
-      modelProvider:"openai",model:turn.model || undefined};
+      modelProvider:"openai",model};
     verifyLaunch();
     const result=previous
       ? await request("thread/resume",{...options,threadId:previous,excludeTurns:true},
         "Codex thread unavailable. Start a fresh thread from the checkpoint.")
       : await request("thread/start",{...options,ephemeral:false,dynamicTools:checkpoint ? [checkpoint.tool] : undefined},"Cannot start a native Codex thread.");
-    checkThread(result,previous,cwd,turn.model,write,approval);
+    checkThread(result,previous,cwd,model,write,approval);
     if (folderOnly && (result.activePermissionProfile?.id!=="deck" || result.activePermissionProfile.extends!=null)) {
       throw Error("Codex did not confirm folder isolation. No prompt was sent.");
     }

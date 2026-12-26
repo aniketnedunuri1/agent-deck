@@ -10,7 +10,7 @@ if (basename(process.argv[1])!=="codex") throw Error("Run only through the fake 
 const bin=dirname(process.argv[1]);
 const log=record=>appendFileSync(join(bin,"native-calls.jsonl"),JSON.stringify({pid:process.pid,...record})+"\n");
 const controls=join(bin,"native-mode.json");
-const {mode,checkpoint,footer,command="npm test",account={type:"chatgpt",email:"tester@example.invalid",planType:"plus",workspaceName:"Fixture"}}=
+const {mode,models,checkpoint,footer,command="npm test",account={type:"chatgpt",email:"tester@example.invalid",planType:"plus",workspaceName:"Fixture"}}=
   existsSync(controls) ? JSON.parse(readFileSync(controls,"utf8")) : {};
 const args=process.argv.slice(2);
 log({method:"spawn",args,personalMarkers:["skills","plugins"].filter(kind=>
@@ -70,6 +70,19 @@ for await (const line of createInterface({input:process.stdin})) {
         chatgptAccountId:mode==="wrongWorkspace" ? "other" : "workspace",
       }});
       break;
+    case "model/list": {
+      if (mode==="noCatalog") { fail(id); break; }
+      const data=models ?? ["mock-default","mock-model","mock-personal","local-default"].map((model,index)=>({
+        model,isDefault:index===0,defaultReasoningEffort:"medium",
+        supportedReasoningEfforts:["low","medium","high"].map(reasoningEffort=>({reasoningEffort})),
+      }));
+      if (mode==="paged") {
+        if (params.cursor==null) result(id,{data:data.slice(0,1),nextCursor:"page-two"});
+        else if (params.cursor==="page-two") result(id,{data:data.slice(1),nextCursor:null});
+        else fail(id);
+      } else result(id,{data,nextCursor:null});
+      break;
+    }
     case "thread/start":
     case "thread/resume":
       if (mode==="missing" && method==="thread/resume") { fail(id); break; }

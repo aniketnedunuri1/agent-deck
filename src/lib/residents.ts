@@ -63,7 +63,7 @@ type WorkspaceReview = { id: string; expires: number; review: {
 } };
 export type Task = {
   control?: SessionControl;
-  native: { state: "ready" | "blocked"; revision: number } | null;
+  native: { model: string; state: "ready" | "blocked"; revision: number } | null;
   worktree: { taskBranch?: string; delivery?: Delivery; review?: WorkspaceReview; cleaning?: number; path: string; base: string; diff: string; checks: string; state: string } | null;
   id: string;
   thread: string;
@@ -102,6 +102,7 @@ export type Turn = {
   createdAt: number;
   provider: Provider;
   model: string;
+  resolvedModel?: string | null;
   effort: string;
   reason: string;
   local: number;
@@ -162,7 +163,7 @@ export type Action =
   | { action: "delegate"; controlRevision?: number; thread: string; taskId: string; prompt: string; requestId: string;
       expectedRoutes: Pick<Resident, "id" | "provider" | "model">[] }
   | { action: "send"; controlRevision?: number; thread: string; taskId: string; prompt: string; requestId: string;
-      runner: Runner; permissions: Permissions; expectedPersonal?: Pick<Personal, "model" | "effort">; writeGrant?: string; writeApproval?: WriteApproval;
+      runner: Runner; permissions: Permissions; expectedContext?: string; expectedPersonal?: Pick<Personal, "model" | "effort">; writeGrant?: string; writeApproval?: WriteApproval;
       expectedRoutes: Pick<Resident, "id" | "provider" | "model">[]; reasoning: Reasoning }
   | { action: "retry"; controlRevision?: number; id: string; runner: Runner; permissions: Permissions; writeGrant?: string; writeApproval?: WriteApproval }
   | { action: "pause" | "resume" | "stop"; id: string };

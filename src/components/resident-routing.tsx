@@ -1,6 +1,6 @@
 import { ListChecks, ThumbsDown, ThumbsUp } from "lucide-react";
 import type { Permissions, Personal, Provider, Reasoning, Resident, Runner, Save, Task, Turn } from "@/lib/residents";
-import { routePrompt } from "../../scripts/resident-routing.mjs";
+import { routePrompt, type RoutingContext } from "../../scripts/resident-routing.mjs";
 import { permissionLabel, restricted } from "./resident-permissions";
 import { Button } from "./ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui/select";
@@ -11,23 +11,25 @@ export const providers: Record<Provider, string> = {
 
 type Controls = { save: Save; busy: boolean };
 
-export function describeRoute({ provider, model, runner, permissions }: Pick<Resident, "provider" | "model" | "runner" | "permissions">,
+export function describeRoute({ provider, model, runner, permissions, resolvedModel }: Pick<Turn, "provider" | "model" | "runner" | "permissions" | "resolvedModel">,
   effort: string, reason: string, defaults?: Personal) {
   const personal = permissions.config === "personal" ? defaults : undefined;
   return [
     provider === "compatible" ? "Compatible API" : providers[provider],
     provider === "codex" && (runner === "native" ? "Native session" : "Fresh CLI"),
-    model ? model + (personal ? " (profile)" : "") : personal?.model ? personal.model + " (personal)" : "CLI default",
+    model ? model + (personal ? " (profile)" : "") : personal?.model ? personal.model + " (personal)" :
+      resolvedModel || (runner === "native" ? "Account model at launch" : "CLI default"),
     effort ? effort + " effort" : personal?.effort ? personal.effort + " effort (personal)" : provider === "codex" && "Default effort",
     reason.replace(" · default effort", ""), provider === "codex" && permissionLabel(permissions),
   ].filter(Boolean).join(" · ");
 }
 
 export function previewRoutes(members: Resident[], prompt: string, reasoning: Reasoning, cliOnly: boolean,
-  permissions: Permissions = restricted, personal?: Personal, runner: Runner = "exec") {
+  permissions: Permissions = restricted, personal?: Personal, runner: Runner = "exec",
+  context?: RoutingContext, sessionModel?: string) {
   const routes = members.map(agent => {
-    const member = { ...agent, permissions, runner };
-    return { member, ...routePrompt(member, prompt, reasoning) };
+    const member = { ...agent, permissions, runner, resolvedModel: runner === "native" ? sessionModel : undefined };
+    return { member, ...routePrompt(member, prompt, reasoning, context) };
   });
   const local = routes.every(route => route.local);
   const blocked = routes.find(route => route.blocked);

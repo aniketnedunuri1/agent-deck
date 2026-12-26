@@ -1,35 +1,76 @@
-// Shared by the composer and the server. Only the server's decision is persisted.
-// These hints avoid wasted calls. The provider adapters enforce permissions.
-export function routePrompt({ provider, permissions }, prompt, reasoning = "auto") {
+// Shared by the composer and server. These hints cannot grant access.
+// Saved text never becomes a command, status lookup or approval.
+export function isContinuation(prompt) {
+  return /^(?:yes[, ]+|ok(?:ay)?[, ]+|please )?(?:do (?:it|that)|go ahead|go for it|proceed|continue|keep going|carry on|implement (?:it|that|the plan)|apply (?:it|that|the patch)|fix it|yes)(?:,? please)?[.!]*$/i.test(prompt.trim());
+}
+
+export function routingContext(task, latest) {
+  const fields = [task.nextActions, task.decisions, task.objective, task.progress];
+  if (latest && latest.id === task.latestTurnId && latest.taskId === task.id &&
+      latest.thread === task.thread && latest.status === "completed" && !latest.local) {
+    // A long answer often ends with the proposed next step.
+    fields.push(latest.prompt.slice(0, 4000), latest.answer.slice(0, 1500));
+    if (latest.answer.length > 1500) fields.push(latest.answer.slice(-1500));
+  }
+  return { fields: fields.filter(Boolean), version: JSON.stringify([task.id, task.revision, task.latestTurnId]) };
+}
+
+// A saved prohibition or negative status report is not a delivery request.
+// Remove only an explicit list of denied actions. Other clauses still count.
+function requestsDelivery(field) {
+  const remaining = field
+    .replace(/\b(?:do not|don['’]t|never|without)\s+(?:git )?(?:commit|push|merge|deploy|publish)\b(?:\s*(?:,\s*(?:(?:and|or)\s+)?|(?:and|or)\s+)(?:git )?(?:commit|push|merge|deploy|publish)\b)*/gi,"")
+    .replace(/\bno (?:commit|push|merge|deploy) (?:was made|was performed|occurred)\b/gi,"");
+  return delivery.test(remaining);
+}
+const delivery = /\b(?:git (?:push|commit|reset|clean)|commit|deploy|publish|push|merge|apply (?:the )?(?:patch|changes) to (?:the )?(?:main |original )?checkout|(?:create|open) (?:an? |the )?(?:pr|pull request)|send (?:an? |the )?(?:email|message))\b/i;
+const fileChange = /\b(?:delete|modify|edit|overwrite|remove) (?:the )?(?:file|folder|directory|repository|repo|branch|database)\b/i;
+const workspace = /\b(?:(?:read|inspect|search|review|open|scan|check) (?:the |this |my )?(?:repo(?:sitory)?|workspace|checkout|files?|folder|codebase|README(?:\.md)?)\b|(?:run )?git (?:status|diff|log)\b)/i;
+const complex = /\b(?:root cause|debug|investigate|race condition|security audit|design|architecture|trade-?offs?|implement(?:ation)?|refactor(?:ing)?|migrate|migrations?|redesign|concurrency|deadlock|multi-step)\b/i;
+const review = /\b(?:review|compare|analyze|analyse|plan|diagnose)\b/i;
+
+function greeting(text, name) {
+  const match = /^(?:hi|hello|hey|good (?:morning|afternoon|evening))(?:,? ([^.!?]+))?[.!?]*$/i.exec(text);
+  const addressee = match?.[1]?.toLowerCase();
+  return !!match && (!addressee || addressee === "there" || addressee === name?.toLowerCase());
+}
+
+export function routePrompt({ name, provider, permissions }, prompt, reasoning = "auto", context) {
   const text = prompt.trim();
   const result = (reason, effort = "") => ({ reason, effort, local: false });
+  const block = blocked => ({ ...result(blocked), blocked });
   if (/^\/status$/i.test(text) || (reasoning === "auto" &&
-      /^(?:status|task status|what(?:'s| is) (?:the )?(?:task )?status|where did we leave off)\??$/i.test(text))) {
+      /^(?:status(?: update)?|task status|what(?:['’]s| is) (?:(?:the|my|our) )?(?:current )?(?:task )?status|where did we leave off)[?.!]*$/i.test(text))) {
     return { reason: "Saved checkpoint · no model call", effort: "", local: true };
   }
   const action = text.replace(/^(?:(?:can|could|would) you |please )+/i, "");
+  const follow = isContinuation(text);
+  const fields = follow ? context?.fields ?? [] : [];
   const write = provider === "codex" && permissions?.files === "write";
-  if (/^(?:git (?:push|commit|reset|clean)|deploy\b|publish\b|push to\b|send (?:an? |the )?(?:email|message))/i.test(action) ||
-      (!write && /^(?:delete|modify|edit|overwrite|remove) (?:the )?(?:file|folder|directory|repository|repo|branch|database)\b/i.test(action))) {
-    const blocked = write ? "Delivery and external actions require separate approval." : "Read-only agent. Ask for a plan and review any changes separately in Missions.";
-    return { ...result(blocked), blocked };
+  // Match an explicit command at the start of a request, or a proposed
+  // action anywhere in the saved context of an ambiguous continuation.
+  const requested = pattern => action.search(pattern) === 0 || fields.some(value => pattern.test(value));
+  if (action.search(delivery) === 0 || fields.some(requestsDelivery) || (!write && requested(fileChange))) {
+    return block(write ? "Delivery and external actions require separate approval." : "Read-only agent. Ask for a plan and review any changes separately in Missions.");
+  }
+  if (follow && !fields.length && !/\b(?:continue|keep going|carry on)\b/i.test(text)) {
+    return block("Specify the work or select a task with a saved request first.");
   }
   if (provider === "compatible") {
-    if (/^(?:(?:read|inspect|search|review|open|scan|check) (?:the |this |my )?(?:repo(?:sitory)?|workspace|checkout|files?|folder|codebase|README(?:\.md)?)\b|(?:run )?git (?:status|diff|log)\b)/i.test(action)) {
-      const blocked = "Chat has no workspace access. Choose a CLI in Profile or paste the relevant text.";
-      return { ...result(blocked), blocked };
+    if (requested(workspace)) {
+      return block("Chat has no workspace access. Choose a CLI in Profile or paste the relevant text.");
     }
     return result("Profile · chat only");
   }
   if (provider !== "codex") return result("Profile · read-only CLI");
   if (reasoning === "default") return result("Task override · default effort");
   if (reasoning !== "auto") return result("Task override", reasoning);
-  if (/\b(?:root cause|debug|investigate|race condition|security audit|architecture|trade-?offs?)\b/i.test(text)) {
-    return result("Investigation or design", "high");
+  if (greeting(text, name)) return result("Standalone greeting", "low");
+  if (fields.length) {
+    return result("Task follow-up · saved context", [text, ...fields].some(value => complex.test(value)) ? "high" : "medium");
   }
-  if (/\b(?:review|compare|analyze|analyse|plan|diagnose)\b/i.test(text) || text.length > 2000) {
-    return result("Review or extended request", "medium");
-  }
+  if (complex.test(text)) return result("Investigation, design or implementation", "high");
+  if (review.test(text) || text.length > 2000) return result("Review or extended request", "medium");
   if (/^(?:summari[sz]e|list|extract|reformat|translate|outline)\b/i.test(action)) {
     return result("Summary or extraction", "low");
   }

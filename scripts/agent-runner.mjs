@@ -23,7 +23,7 @@ function shellParts(command) {
     .map(s => s.trim().replace(/^(?:\w+=\S+\s+)*(?:[\w./-]+\/)?/, ""));
 }
 
-function commandKind(command) {
+export function commandKind(command) {
   const parts = shellParts(command);
   if (!parts.length) return "terminal";
   if (parts.some(s => /^(?:(?:npm|pnpm|yarn|bun|cargo|go|swift|deno)\s+(?:run\s+)?(?:test|check|lint|typecheck)\b|node\s+(?:--test|scripts\/test)|(?:npx\s+|python3? -m )?(?:pytest|unittest|jest|vitest|playwright test|tsc|eslint)\b)/.test(s))) return "testing";
@@ -157,7 +157,7 @@ function quotaFailure(text) {
 
 // Keep the CLI's own login and connectivity, without forwarding API keys,
 // worker credentials, or environment overrides for third-party providers.
-function residentEnvironment(agent) {
+export function residentEnvironment(agent) {
   const keys = [
     "HOME", "USER", "LOGNAME", "PATH", "SHELL", "TMPDIR", "TMP", "TEMP", "LANG", "LC_ALL", "LC_CTYPE", "TZ",
     "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy",

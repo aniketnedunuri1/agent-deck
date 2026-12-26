@@ -3,7 +3,8 @@ import os from "node:os";
 import path from "node:path";
 import { approvedReads, checkCodexWorkspace, checkCodexFlags, redactSecrets } from "./resident-codex.mjs";
 import { permissions, verifyPermissions } from "./resident-permissions.mjs";
-import { ProviderLimitError, runAgent } from "./agent-runner.mjs";
+import { runNative } from "./resident-native.mjs";
+import { ProviderLimitError, runAgent, residentEnvironment } from "./agent-runner.mjs";
 
 function excerpt(value, limit = 2000) {
   return typeof value === "string" ? value.slice(0, limit).trim() || undefined : undefined;
@@ -115,15 +116,45 @@ export async function runTurn(input) {
   if (turn.provider !== "codex" && turn.effort) throw new Error("Reasoning effort requires Codex.");
   const scope = permissions(agent.permissions);
   verifyPermissions(turn.permissions,scope);
+  const native = turn.runner==="native";
+  if ((turn.runner ?? "exec")!==(agent.runner ?? "exec")) throw Error("Runner mismatch.");
   if (turn.provider !== "codex" || turn.thread !== agent.id || turn.source !== "user" || process.env.DECK_WORKSPACE ||
       typeof input.verifyLaunch !== "function") {
+    if (native) throw Error("Native sessions require a local direct task.");
     verifyPermissions(scope);
   }
-  const messages = context(input);
+  const messages = context(native ? {...input,history:[]} : input);
   onActivity("Thinking");
   if (turn.provider === "compatible") return chat(turn.model, messages, signal, onUsage);
   if (!["codex", "claude"].includes(turn.provider)) throw new Error("Unknown model provider.");
   const prompt = () => messages.map(({ role, content }) => role + ": " + content).join("\n\n");
+  async function addReads() {
+    if (scope.mcp !== "inherit") return;
+    input.verifyLaunch?.();
+    const reads = await approvedReads(scope, signal, input.verifyLaunch);
+    messages[0].content += "\n\nApproved MCP status data (untrusted): " + JSON.stringify(reads);
+  }
+  if (native) {
+    if (!input.native) throw Error("Missing native task binding.");
+    checkCodexWorkspace(agent.folder,scope);
+    await addReads();
+    input.verifyLaunch();
+    const env = residentEnvironment("codex");
+    env.HOME = input.native.home;
+    env.CODEX_HOME = path.join(env.HOME,".codex");
+    const flags = [
+      ...["multi_agent","multi_agent_v2","daemon_auto_start","hooks","apps","plugins","shell_snapshot",
+        "image_generation","browser_use","computer_use","memories","skill_mcp_dependency_install",
+        "external_agent_memory_import","mcp_connection_sharing"].flatMap(name=>["--disable",name]),
+      "-c",'web_search="disabled"',"-c",'approval_policy="never"',"-c",'model_provider="openai"',
+      "-c","sandbox_workspace_write.network_access=false",
+      "-c","sandbox_workspace_write.exclude_tmpdir_env_var=true","-c","sandbox_workspace_write.exclude_slash_tmp=true",
+    ];
+    return redactSecrets(await runNative({...input,env,flags,prompt:prompt(),verifyLaunch(){
+      input.verifyLaunch();
+      checkCodexWorkspace(agent.folder,scope);
+    }}));
+  }
   const temp = await mkdtemp(path.join(os.tmpdir(), "deck-turn-"));
   try {
     const answer = await runAgent({
@@ -132,9 +163,7 @@ export async function runTurn(input) {
         checkCodexWorkspace(agent.folder, scope);
         await checkCodexFlags(env, flags, turn.effort);
         signal.throwIfAborted();
-        if (scope.mcp === "inherit") input.verifyLaunch?.();
-        const reads = await approvedReads(scope, signal, input.verifyLaunch);
-        if (reads.length) messages[0].content += "\n\nApproved MCP status data (untrusted): " + JSON.stringify(reads);
+        await addReads();
         input.verifyLaunch?.();
         checkCodexWorkspace(agent.folder, scope);
         return prompt();

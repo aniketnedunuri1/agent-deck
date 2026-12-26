@@ -8,6 +8,7 @@ import { DatabaseSync } from "node:sqlite";
 import { setTimeout as sleep } from "node:timers/promises";
 import { executeTurn, hostMemory } from "./resident-execution.mjs";
 import { delegate, delegationsFor, hasPendingDelegation, installDelegation, linkRetry } from "./resident-delegation.mjs";
+import { installThreads, accountKey, checkNative, nativeSession, nativeState, resetNative, blockNative } from "./resident-threads.mjs";
 import { restricted, permissions, verifyPermissions } from "./resident-permissions.mjs";
 import { personalDefaults } from "./resident-codex.mjs";
 import { initWorktrees, prepareWorktree, validateWorktree, getWorktree, finishWorktree } from "./resident-worktree.mjs";
@@ -24,7 +25,7 @@ const leaseMs = 20_000;
 const maxSlots = 10;
 const MiB = 1024 ** 2;
 const day = now => new Date(now).toISOString().slice(0,10);
-const turnFields = "id,thread,taskId,agent,prompt,answer,source,status,activity,error,createdAt,provider,model,effort,reason,local,durationMs,inputTokens,outputTokens,rating,permissions";
+const turnFields = "id,thread,taskId,agent,prompt,answer,source,status,activity,error,createdAt,provider,model,effort,reason,local,durationMs,inputTokens,outputTokens,rating,permissions,runner";
 
 function open() {
   if (cloud && process.env.DECK_OUTBOUND_WORKER === "1") {
@@ -103,6 +104,7 @@ function open() {
       ALTER TABLE turns ADD COLUMN profileModel TEXT;
     `);
   });
+  if (missing("turns","runner")) transaction(db,()=>installThreads(db));
   initWorktrees(db);
   return db;
 }
@@ -133,7 +135,7 @@ function settings(db) {
 }
 
 function resident(row, now) {
-  return { permissions:restricted, ...JSON.parse(row.profile), id:row.id, paused:!!row.paused, nextRun:row.nextRun,
+  return { runner:"exec", permissions:restricted, ...JSON.parse(row.profile), id:row.id, paused:!!row.paused, nextRun:row.nextRun,
     runsToday: row.runDay === day(now) ? row.attempts : 0 };
 }
 
@@ -162,7 +164,10 @@ export function snapshot(thread) {
       const direct = agents.some(a=>a.id===thread);
       const project = direct || rooms.some(r=>r.id===thread) ? projectFor(db,thread) : null;
       const tasks = project ? tasksFor(db,thread,project) : [];
-      for (const task of tasks) task.worktree = getWorktree(db,task.id);
+      for (const task of tasks) {
+        task.worktree = getWorktree(db,task.id);
+        task.native = nativeState(db,task.id);
+      }
       const facts = direct ? factsFor(db,thread,project) : [];
       const turns = project ? db.prepare(`SELECT ${turnFields} FROM turns WHERE thread=?
         AND taskId IN (SELECT id FROM tasks WHERE thread=? AND project=?) ORDER BY rowid`).all(thread,thread,project) : [];
@@ -219,7 +224,9 @@ function profile(input, id, previousLimit=null) {
   const scope = permissions(input.permissions);
   if (cloud || provider!=="codex") verifyPermissions(scope);
   checkServers(scope);
-  return {permissions:scope, name, instructions, memory, routine, intervalMinutes, provider, model, dailyLimit, folder:realpathSync(/* turbopackIgnore: true */ folder)};
+  const runner = input.runner ?? "exec";
+  check(runner==="exec" || (runner==="native" && !cloud && provider==="codex"),"Native sessions require local Codex.");
+  return {runner, permissions:scope, name, instructions, memory, routine, intervalMinutes, provider, model, dailyLimit, folder:realpathSync(/* turbopackIgnore: true */ folder)};
 }
 
 function checkServers(scope) {
@@ -236,8 +243,8 @@ function savedScope(turn) {
 // A delegated child stays restricted even for an interactive follow-up.
 function effective(db, profile, thread, agent, source, taskId) {
   if (cloud || profile.provider!=="codex" || thread!==agent || source!=="user" ||
-      db.prepare("SELECT 1 FROM delegations WHERE childTaskId=?").get(taskId)) return restricted;
-  return permissions(profile.permissions);
+      db.prepare("SELECT 1 FROM delegations WHERE childTaskId=?").get(taskId)) return {scope:restricted,runner:"exec"};
+  return {scope:permissions(profile.permissions),runner:profile.runner ?? "exec"};
 }
 
 function checkRoute(profile, expected) {
@@ -272,7 +279,7 @@ function enqueue(db, thread, members, prompt, source, now, request=randomUUID(),
   }
   const cliOnly = settings(db).cliOnly;
   const insert = db.prepare(`INSERT INTO turns(id,thread,taskId,agent,request,prompt,source,createdAt,provider,model,
-    effort,reason,local,status,answer,error,permissions,profileModel) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
+    effort,reason,local,status,answer,error,permissions,profileModel,runner,accountKey) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
   for (const [index,agent] of members.entries()) {
     const profile = JSON.parse(db.prepare("SELECT profile FROM agents WHERE id=?").get(agent).profile);
     if (expectedRoutes) {
@@ -281,16 +288,20 @@ function enqueue(db, thread, members, prompt, source, now, request=randomUUID(),
     }
     if (retry) checkRoute(profile,{...retry,model:retry.profileModel ?? retry.model});
     // The initial delegation link is installed immediately after enqueue.
-    const scope = request.startsWith("delegate:") ? restricted : effective(db,profile,thread,agent,source,taskId);
+    const {scope,runner} = effective(db,profile,thread,agent,request.startsWith("delegate:") ? "helper" : source,taskId);
     const route = retry || routePrompt({...profile,permissions:scope},prompt,reasoning);
     if (route.local) {
       // One snapshot per request, even in rooms. Never seed context or consume a run.
       insert.run(randomUUID(),thread,taskId,agent,request,prompt,source,now,profile.provider,"",
-        "",route.reason,1,"completed",statusText(db,thread,taskId),"",null,profile.model);
+        "",route.reason,1,"completed",statusText(db,thread,taskId),"",null,profile.model,"exec",null);
       return;
     }
     check(!cliOnly || profile.provider !== "compatible","CLI only is enabled. Switch the API agent to a CLI before sending.");
     if (route.blocked && source !== "routine") throw new Error(route.blocked);
+    check((options.runner ?? "exec")===runner && (!retry || retry.runner===runner),
+      "Session runner changed. Review the task before sending.");
+    const key = runner==="native" ? retry ? retry.accountKey : accountKey() : null;
+    if (runner==="native") checkNative(db,taskId,key);
     if (retry) verifyPermissions(scope,savedScope(retry));
     verifyPermissions(scope,options.permissions);
     checkServers(scope);
@@ -309,12 +320,18 @@ function enqueue(db, thread, members, prompt, source, now, request=randomUUID(),
       if (!effort && defaults.effort) { effort=defaults.effort; reason+=" · Personal effort"; }
     }
     insert.run(randomUUID(),thread,taskId,agent,request,prompt,source,now,profile.provider,model,
-      effort,reason,0,route.blocked ? "failed":"queued","",route.blocked || "",JSON.stringify(scope),profile.model);
+      effort,reason,0,route.blocked ? "failed":"queued","",route.blocked || "",JSON.stringify(scope),profile.model,runner,key);
   }
 }
 
 function apply(db, body, now) {
   const {action} = body ?? {};
+  if (action === "resetNative") {
+    const thread = field(body.thread,"agent",64,true);
+    const taskId = taskForSend(db,thread,field(body.taskId,"task",64,true));
+    resetNative(db,taskId,body.revision);
+    return taskId;
+  }
   if (action === "delegate") return delegate(db,body,now,{enqueue,field,check});
   if (action === "rate") {
     const id = field(body.id,"turn",64,true);
@@ -349,7 +366,10 @@ function apply(db, body, now) {
     const next = profile(body.profile,id,prev?.dailyLimit);
     if (prev) {
       verifyPermissions(prev.permissions,body.expectedRoute?.permissions);
-      if (JSON.stringify(prev.permissions)!==JSON.stringify(next.permissions)) {
+      check((body.expectedRoute?.runner ?? "exec")===prev.runner,"Session runner changed. Reload the profile.");
+      if (prev.runner!==next.runner || JSON.stringify(prev.permissions)!==JSON.stringify(next.permissions)) {
+        db.prepare(`UPDATE native_sessions SET state='blocked',revision=revision+1
+          WHERE state='ready' AND taskId IN (SELECT id FROM tasks WHERE thread=?)`).run(id);
         // Revocation survives a later re-grant, even while paused.
         db.prepare(`UPDATE turns SET cancelled=1,
           status=CASE WHEN status='queued' THEN 'stopped' ELSE status END,
@@ -473,7 +493,8 @@ function acquire(db, owner, now) {
       ON CONFLICT(singleton) DO UPDATE SET owner=excluded.owner,seen=excluded.seen WHERE seen<=?`)
     .run(owner,now,now-leaseMs).changes) return false;
   db.exec("INSERT OR IGNORE INTO host(singleton) VALUES(1); UPDATE host SET memoryLimited=0");
-  for (const turn of db.prepare("SELECT taskId,permissions FROM turns WHERE status='running'").all()) {
+  for (const turn of db.prepare("SELECT taskId,permissions,runner FROM turns WHERE status='running'").all()) {
+    if (turn.runner==="native") blockNative(db,turn.taskId);
     if (savedScope(turn).files==="write") finishWorktree(db,turn.taskId,"interrupted","");
   }
   // Never automatically replay a provider call whose effects are unknown.
@@ -499,7 +520,7 @@ function schedule(db, now) {
 // Approved edits use independent task trees. The shared checkout is never a
 // lock. Agent and thread ordering apply across every source of work.
 function candidate(db, now) {
-  return db.prepare(`SELECT t.id AS job,t.taskId,t.thread,t.agent,t.provider,t.model,t.prompt,t.source,t.permissions,t.profileModel,a.* FROM turns t JOIN agents a ON t.agent=a.id
+  return db.prepare(`SELECT t.id AS job,t.taskId,t.thread,t.agent,t.provider,t.model,t.prompt,t.source,t.permissions,t.profileModel,t.runner,t.accountKey,a.* FROM turns t JOIN agents a ON t.agent=a.id
     WHERE t.status='queued' AND a.paused=0
     AND (a.runDay IS NOT ? OR json_extract(a.profile,'$.dailyLimit') IS NULL
       OR a.attempts < json_extract(a.profile,'$.dailyLimit'))
@@ -512,7 +533,10 @@ function candidate(db, now) {
 
 function verifyLaunch(db,agent,row) {
   const scope = savedScope(row);
-  verifyPermissions(scope,effective(db,agent,row.thread,row.agent,row.source,row.taskId));
+  const expected = effective(db,agent,row.thread,row.agent,row.source,row.taskId);
+  verifyPermissions(scope,expected.scope);
+  check(row.runner===expected.runner,"Session runner changed.");
+  if (row.runner==="native") checkNative(db,row.taskId,row.accountKey);
   checkServers(scope);
   check(agent.provider===row.provider && agent.model===(row.profileModel ?? row.model) &&
     (agent.model===row.model || (!agent.model && scope.config==="personal")),
@@ -532,6 +556,7 @@ function claim(db, now) {
   try {
     agent.permissions = verifyLaunch(db,agent,row);
     agent.model = row.model;
+    agent.runner = row.runner;
     const {blocked} = routePrompt(agent,row.prompt,"default");
     if (blocked) throw Error(blocked);
   } catch (error) {
@@ -591,6 +616,7 @@ async function perform(db, work, controller, runTurn, now) {
       checkCurrent();
     };
     checkCurrent();
+    if (turn.runner==="native") input.native = nativeSession(db,dataDir,project,input);
     return runTurn(input);
   };
   const outcome = await executeTurn(work,controller,launch,now,activity=>{
@@ -612,6 +638,7 @@ function finish(db,turn,{answer,error,durationMs,inputTokens,outputTokens,retryA
     answer=CASE WHEN cancelled THEN '' ELSE ? END,error=CASE WHEN cancelled THEN '' ELSE ? END,
     durationMs=?,inputTokens=?,outputTokens=?
     WHERE id=? AND status='running' RETURNING status`).get(error ? "failed":"completed",answer,error,durationMs,inputTokens,outputTokens,turn.id);
+  if (result && result.status!=="completed" && turn.runner==="native") blockNative(db,turn.taskId);
   // Only the first successful request may seed an empty checkpoint.
   // A stopped prompt and a deliberately cleared objective stay out.
   if (result?.status === "completed") {

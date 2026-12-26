@@ -179,3 +179,16 @@ export async function checkCodexFlags(env, flags, effort) {
     throw error;
   }
 }
+
+// Local App Server's external ChatGPT login takes only the short-lived
+// access token and account ID. Never copy a refresh token or auth file.
+export function nativeCredentials() {
+  let auth;
+  try { auth = JSON.parse(localFile("auth.json")); } catch { /* sanitized below */ }
+  const {account_id,access_token} = auth?.tokens ?? {};
+  if (auth?.auth_mode!=="chatgpt" || auth.OPENAI_API_KEY ||
+      typeof account_id!=="string" || !account_id || typeof access_token!=="string" || !access_token) {
+    throw Error("Native sessions require a file-backed Codex ChatGPT login. Check your login or choose the CLI runner.");
+  }
+  return {chatgptAccountId:account_id,accessToken:access_token};
+}

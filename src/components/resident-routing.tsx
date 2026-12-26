@@ -1,5 +1,5 @@
 import { ListChecks, ThumbsDown, ThumbsUp } from "lucide-react";
-import type { Permissions, Personal, Provider, Reasoning, Resident, Save, Task, Turn } from "@/lib/residents";
+import type { Permissions, Personal, Provider, Reasoning, Resident, Runner, Save, Task, Turn } from "@/lib/residents";
 import { routePrompt } from "../../scripts/resident-routing.mjs";
 import { permissionLabel, restricted } from "./resident-permissions";
 import { Button } from "./ui/button";
@@ -11,11 +11,12 @@ export const providers: Record<Provider, string> = {
 
 type Controls = { save: Save; busy: boolean };
 
-export function describeRoute({ provider, model, permissions }: Pick<Resident, "provider" | "model" | "permissions">,
+export function describeRoute({ provider, model, runner, permissions }: Pick<Resident, "provider" | "model" | "runner" | "permissions">,
   effort: string, reason: string, defaults?: Personal) {
   const personal = permissions.config === "personal" ? defaults : undefined;
   return [
     provider === "compatible" ? "Compatible API" : providers[provider],
+    provider === "codex" && (runner === "native" ? "Native session" : "Fresh CLI"),
     model ? model + (personal ? " (profile)" : "") : personal?.model ? personal.model + " (personal)" : "CLI default",
     effort ? effort + " effort" : personal?.effort ? personal.effort + " effort (personal)" : provider === "codex" && "Default effort",
     reason.replace(" · default effort", ""), provider === "codex" && permissionLabel(permissions),
@@ -23,9 +24,9 @@ export function describeRoute({ provider, model, permissions }: Pick<Resident, "
 }
 
 export function previewRoutes(members: Resident[], prompt: string, reasoning: Reasoning, cliOnly: boolean,
-  permissions: Permissions = restricted, personal?: Personal) {
+  permissions: Permissions = restricted, personal?: Personal, runner: Runner = "exec") {
   const routes = members.map(agent => {
-    const member = { ...agent, permissions };
+    const member = { ...agent, permissions, runner };
     return { member, ...routePrompt(member, prompt, reasoning) };
   });
   const local = routes.every(route => route.local);

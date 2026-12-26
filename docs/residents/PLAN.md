@@ -35,15 +35,15 @@ Implemented on `feature/resident-permissions` from `a200706` after PR #11. See t
 
 ### Step 5.6 — Native Codex sessions and multi-project agents
 
-**Planned.** An agent is a persistent identity with a job. A session is a conversation about one task in one project. Commando coordinates work. Forge can work in two approved repositories at once, each with its own history, files and context window. The operator can open either session, take over and hand it back. Ghostty remains available for manual development.
+**In progress.** An agent is a persistent identity with a job. A session is a conversation about one task in one project. Commando coordinates work. Forge can work in two approved repositories at once, each with its own history, files and context window. The operator can open either session, take over and hand it back. Ghostty remains available for manual development. Use one conversational interface. Infer questions, requests and follow-ups from context without a Discuss/Execute switch. Ask when the scope is ambiguous and keep explicit approval for sensitive actions.
 
 **First milestone — 5.6.1 and 5.6.2 together.** Design the task and project bindings before creating any native threads. Implement and verify each part in order on the active follow-up PR. Start with opt-in local direct tasks. Keep Step 5.5 available as an explicit choice. Never silently switch runners, send a second request after an uncertain result or fall back to a paid API. Preserve existing sessions, Team tasks, Missions, other providers and outbound workers.
 
 #### 5.6.1 — Native Codex integration
 
-- [ ] Check the installed [Codex App Server](https://developers.openai.com/codex/app-server/) protocol and capabilities. Start a background process over local stdio. Verify the expected CLI account and supported preferences. Stream activity, usage, cancellation and completion into the existing queue. Deny unsupported approval requests until the operator can review them.
-- [ ] Persist a native thread reference per task alongside Agent Deck’s portable checkpoint. Resume only when the host, account, agent, project, workspace, runtime and effective permissions still match. Recheck grants before launch and resume. Never put credentials in task state.
-- [ ] Test context compaction, missing threads, permission changes and restarts. If a thread is unusable, offer a fresh thread from the approved task checkpoint with decisions, evidence and next actions. Preserve previous history and surface uncertain work for manual review.
+- [x] Check the installed [Codex App Server](https://developers.openai.com/codex/app-server/) protocol and capabilities. Start a background process over local stdio. Verify the expected CLI account and supported preferences. Stream activity, usage, cancellation and completion into the existing queue. Deny unsupported approval requests until the operator can review them.
+- [x] Persist a native thread reference per task alongside Agent Deck’s portable checkpoint. Resume only when the host, account, agent, project, workspace, runtime and effective permissions still match. Recheck grants before launch and resume. Never put credentials in task state.
+- [x] Test context compaction, missing threads, permission changes and restarts. If a thread is unusable, offer a fresh thread from the approved task checkpoint with decisions, evidence and next actions. Preserve previous history and surface uncertain work for manual review.
 
 #### 5.6.2 — Multiple projects per agent
 
@@ -107,7 +107,9 @@ Implemented on `feature/resident-permissions` from `a200706` after PR #11. See t
 
 ## Resume here
 
-**Next action** — start 5.6.1 and 5.6.2 as one milestone on `feature/resident-permissions` and [PR #12](https://github.com/aniketnedunuri1/agent-deck/pull/12). First define the task-to-thread mapping and fake App Server tests for two repositories. Step 5.6 is planned only. Leave the PR open. Obtain separate approval before any live provider or integration use.
+**Next action** — implement 5.6.2 on `feature/resident-permissions` and [PR #12](https://github.com/aniketnedunuri1/agent-deck/pull/12). Keep the PR open and reserve real provider validation for Step 6.
+
+**5.6.1 handoff** — the opt-in [Native session runner](README.md#codex-sessions) uses [stdio](../../scripts/resident-native.mjs) and [per-task bindings](../../scripts/resident-threads.mjs). Existing tasks and clients default to Fresh CLI. Codex 0.180.0 schema, initialization and sandbox responses were inspected with temporary homes, denied network and no model turn. File-backed login and turn execution were simulated. Native supports no automatic credential refresh, keychain login or interactive approval yet. The [fixture](../../scripts/fixtures/fake-app-server.mjs) exercises account drift, quota holds, cancellation, compaction and explicit checkpoint recovery. Node 24 checks covered 65 agent tests, npm test, TypeScript, targeted lint and production build. Desktop and mobile Chrome verified native creation, resume and checkpoint reset using a fake CLI and simulated memory availability.
 
 **Step 5.5 handoff** — stop the old server and detached worker, back up state and reload every tab after updating. In **Persistent agents → Agent settings → Profile**, new local Codex profiles default to Personal with read-only files and restricted MCP. Existing profiles and queued jobs retain restricted access. The queue pins permissions, model and effort. Changes cancel affected direct turns. Local writes require per-turn approval and persist under the task’s **Worktree** button. Review retained files before retrying an interrupted job. Delivery remains separate.
 

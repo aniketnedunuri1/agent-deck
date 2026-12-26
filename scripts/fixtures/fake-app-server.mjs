@@ -1,0 +1,110 @@
+#!/usr/bin/env node
+// Symlink this file as "codex" inside a disposable bin directory. Each child
+// reads its own controls once, so a stopped child can't alter the next run.
+import {randomUUID} from "node:crypto";
+import {appendFileSync, existsSync, readFileSync, writeFileSync} from "node:fs";
+import {basename, dirname, join} from "node:path";
+import {createInterface} from "node:readline";
+
+if (basename(process.argv[1])!=="codex") throw Error("Run only through the fake codex launcher.");
+const bin=dirname(process.argv[1]);
+const log=record=>appendFileSync(join(bin,"native-calls.jsonl"),JSON.stringify({pid:process.pid,...record})+"\n");
+const controls=join(bin,"native-mode.json");
+const {mode,account={type:"chatgpt",email:"tester@example.invalid",planType:"plus",workspaceName:"Fixture"}}=
+  existsSync(controls) ? JSON.parse(readFileSync(controls,"utf8")) : {};
+const args=process.argv.slice(2);
+log({method:"spawn",args});
+if (!args.includes("app-server") || process.env.OPENAI_API_KEY || process.env.DECK_MODEL_KEY) process.exit(1);
+
+const send=message=>process.stdout.write(JSON.stringify(message)+"\n");
+const result=(id,value)=>send({id,result:value});
+const event=(method,params)=>send({method,params});
+const fail=id=>send({id,error:{code:-32600,message:"thread not found: PRIVATE_FIXTURE_DATA"}});
+const turnId=randomUUID();
+const tokens={inputTokens:31,outputTokens:8,totalTokens:39,reasoningOutputTokens:1,cachedInputTokens:0,cacheWriteInputTokens:0};
+let threadId,cwd,sandbox;
+const approvals=new Set();
+function complete() {
+  const item={type:"agentMessage",id:"answer",text:"Simulated response",phase:"final_answer"};
+  event("item/completed",{threadId,turnId,item});
+  // Late events from a different turn must not replace the current answer.
+  event("item/completed",{threadId,turnId:"stale",item:{...item,text:"PRIVATE_FIXTURE_DATA"}});
+  event("turn/completed",{threadId,turn:{id:turnId,status:"completed",items:[item],error:null}});
+}
+
+for await (const line of createInterface({input:process.stdin})) {
+  const message=JSON.parse(line);
+  const {method,id,params}=message;
+  log(method==="account/login/start" ? {id,method,params:{type:params.type}} : message);
+  if (approvals.delete(id)) {
+    if (!approvals.size) complete();
+    continue;
+  }
+  switch (method) {
+    case "initialize":
+      result(id,{userAgent:"codex/0.180.0 (fixture)",codexHome:process.env.CODEX_HOME});
+      break;
+    case "initialized": break;
+    case "account/login/start":
+      if (params.type==="chatgptAuthTokens" && params.accessToken && params.chatgptAccountId) {
+        result(id,{type:"chatgptAuthTokens"});
+      } else fail(id);
+      break;
+    case "account/read":
+      result(id,{account,requiresOpenaiAuth:true});
+      break;
+    case "thread/start":
+    case "thread/resume":
+      if (mode==="missing" && method==="thread/resume") { fail(id); break; }
+      threadId=params.threadId ?? randomUUID();
+      cwd=params.cwd;
+      sandbox=params.sandbox==="workspace-write"
+        ? {type:"workspaceWrite",writableRoots:[],networkAccess:false,excludeTmpdirEnvVar:true,excludeSlashTmp:true}
+        : {type:"readOnly",networkAccess:false};
+      if (mode==="insecure") sandbox.networkAccess=true;
+      result(id,{
+        thread:{id:threadId,cwd,status:{type:"idle"},turns:[]},cwd,model:params.model || "mock-default",
+        modelProvider:"openai",approvalPolicy:"never",sandbox,reasoningEffort:"medium",
+      });
+      break;
+    case "turn/start": {
+      if (!threadId || threadId!==params.threadId) { fail(id); break; }
+      const turn={id:turnId,status:"inProgress",items:[]};
+      result(id,{turn});
+      event("turn/started",{threadId,turn});
+      if (mode==="disconnect") process.exit(1);
+      if (mode==="contextWindowExceeded" || mode==="usageLimitExceeded") {
+        const error={codexErrorInfo:mode,message:"PRIVATE_FIXTURE_DATA"};
+        event("turn/completed",{threadId,turn:{...turn,status:"failed",error}});
+        break;
+      }
+      if (mode==="compact") {
+        event("item/completed",{threadId,turnId,item:{type:"contextCompaction",id:"compaction"}});
+      }
+      const input=params.input.map(p=>p.text).join("\n").trim().split("\n").at(-1);
+      const edit=input.match(/\[fixture:write ([\w-]+)\]/);
+      if (edit && sandbox.type==="workspaceWrite" && cwd.includes("/worktrees/")) {
+        writeFileSync(join(cwd,"native-edit.txt"),edit[1]+"\n");
+      }
+      event("thread/tokenUsage/updated",{threadId,turnId,tokenUsage:{total:tokens,last:tokens,modelContextWindow:8192}});
+      if (mode==="hold" || input.endsWith("[fixture:hold]")) {
+        event("item/started",{threadId,turnId,item:{type:"commandExecution",command:"git status",id:"progress"}});
+        break;
+      }
+      if (mode==="approvals") {
+        for (const type of ["commandExecution","fileChange","permissions","mcp"]) {
+          approvals.add(type);
+          const request=type==="mcp" ? "mcpServer/elicitation/request" : "item/"+type+"/requestApproval";
+          send({method:request,id:type,params:{threadId,turnId,itemId:type,reason:"PRIVATE_FIXTURE_DATA"}});
+        }
+      } else complete();
+      break;
+    }
+    case "turn/interrupt":
+      result(id,{});
+      event("turn/completed",{threadId,turn:{id:turnId,status:"interrupted",items:[],error:null}});
+      break;
+    default:
+      if (id!=null) fail(id);
+  }
+}

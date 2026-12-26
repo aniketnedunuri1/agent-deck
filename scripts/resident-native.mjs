@@ -1,0 +1,240 @@
+// One private stdio process per attempt. The durable unit is the Codex
+// thread, never a shared daemon or a terminal. Protocol checked on 0.180.0.
+import { spawn } from "node:child_process";
+import { realpathSync } from "node:fs";
+import { commandKind, ProviderLimitError } from "./agent-runner.mjs";
+import { redactSecrets } from "./resident-codex.mjs";
+
+const disconnected = "Codex App Server disconnected. Review the task before retrying.";
+const login = "Native Codex requires an active ChatGPT CLI login. Renew it on the worker.";
+const malformed = "Unexpected Codex App Server response. Check CLI compatibility.";
+
+// Never propagate stderr, JSON parse diagnostics or RPC error messages.
+// They may contain command output, login information or thread history.
+async function* messages(stream) {
+  let pending="";
+  stream.setEncoding("utf8");
+  for await (const chunk of stream) {
+    pending+=chunk;
+    let end;
+    while ((end=pending.indexOf("\n"))>=0) {
+      const line=pending.slice(0,end);
+      pending=pending.slice(end+1);
+      if (!line.trim()) continue;
+      let message;
+      try { message=JSON.parse(line); } catch { throw Error(malformed); }
+      if (!message || typeof message!=="object" || Array.isArray(message)) throw Error(malformed);
+      yield message;
+    }
+    if (pending.length>8*1024*1024) throw Error(malformed);
+  }
+  throw Error(disconnected);
+}
+
+function deny({id,method}) {
+  switch(method) {
+    case "item/commandExecution/requestApproval":
+    case "item/fileChange/requestApproval": return {id,result:{decision:"decline"}};
+    case "item/permissions/requestApproval": return {id,result:{permissions:{},scope:"turn"}};
+    case "mcpServer/elicitation/request": return {id,result:{action:"decline",content:null,_meta:null}};
+    case "applyPatchApproval":
+    case "execCommandApproval": return {id,result:{decision:"abort"}};
+    default: return {id,error:{code:-32601,message:"Unsupported background request"}};
+  }
+}
+
+function failure(error, fallback) {
+  const info=error?.codexErrorInfo ?? error?.data?.codexErrorInfo;
+  if (["usageLimitExceeded","rateLimitExceeded","sessionBudgetExceeded"].includes(info)) {
+    return new ProviderLimitError();
+  }
+  if (info==="contextWindowExceeded") return Error("Codex context window exhausted. Start a fresh thread from the checkpoint.");
+  if (info==="unauthorized") return Error(login);
+  return Error(fallback);
+}
+
+function checkThread(result, previous, cwd, model, write) {
+  const {thread, sandbox}=result;
+  const safe = write
+    ? sandbox?.type==="workspaceWrite" && sandbox.excludeTmpdirEnvVar===true && sandbox.excludeSlashTmp===true &&
+      Array.isArray(sandbox.writableRoots) && sandbox.writableRoots.every(root=>root===cwd)
+    : sandbox?.type==="readOnly";
+  if (!safe || sandbox.networkAccess!==false || result.approvalPolicy!=="never" ||
+      result.cwd!==cwd || thread?.cwd!==cwd || result.runtimeWorkspaceRoots?.some(root=>root!==cwd)) {
+    throw Error("Codex sandbox or workspace mismatch. No prompt was sent.");
+  }
+  if (result.modelProvider!=="openai" || !result.model || typeof result.model!=="string" ||
+      (model && model!==result.model) || (thread.modelProvider && thread.modelProvider!=="openai")) {
+    throw Error("Codex model or provider mismatch. No prompt was sent.");
+  }
+  if (typeof thread.id!=="string" || !/^[a-zA-Z0-9_-]{1,128}$/.test(thread.id) ||
+      (previous && previous!==thread.id) || thread.ephemeral || thread.status?.type!=="idle") {
+    throw Error("Codex thread unavailable or busy. Check the task before continuing.");
+  }
+}
+
+function itemActivity(item,completed,onActivity) {
+  switch (item?.type) {
+    case "contextCompaction": onActivity(completed ? "Context compacted" : "Compacting context"); break;
+    case "reasoning": if (!completed) onActivity("Thinking"); break;
+    case "fileChange": if (!completed) onActivity("Editing files"); break;
+    case "commandExecution":
+      if (commandKind(item.command)==="testing") {
+        if (completed && Number.isInteger(item.exitCode)) {
+          onActivity(`Tests ${item.exitCode===0 ? "passed" : "failed"} (exit ${item.exitCode})`);
+        } else onActivity("Checking tests");
+      } else if (!completed) onActivity("Inspecting workspace");
+      break;
+  }
+}
+
+export async function runNative({agent,turn,signal,onActivity,onUsage,verifyLaunch,native,env,flags,prompt}) {
+  signal.throwIfAborted();
+  verifyLaunch();
+  const cwd = agent.folder;
+  const write = agent.permissions.files==="write";
+  const home = realpathSync(/* turbopackIgnore: true */ env.CODEX_HOME);
+  const args = ["app-server","--stdio","--forced-login-method","chatgpt","--strict-config",...flags];
+  const child=spawn("codex",args,{cwd:env.HOME,env,detached:true,stdio:["pipe","pipe","ignore"]});
+  const closed=new Promise(resolve=>child.once("close",resolve));
+  child.on("error",()=>child.stdout.destroy());
+  child.stdin.on("error",()=>child.stdout.destroy());
+
+  let serial=0, threadId, turnId, escalation;
+  const send = message=>child.stdin.write(JSON.stringify(message)+"\n");
+  const kill = name=>{
+    if (child.pid && child.exitCode==null && child.signalCode==null) {
+      try { process.kill(-child.pid,name); } catch { /* Already exited. */ }
+    }
+  };
+  const stop=()=>{
+    if (escalation) return;
+    if (turnId && child.stdin.writable) send({id:++serial,method:"turn/interrupt",params:{threadId,turnId}});
+    child.stdin.end();
+    escalation=setTimeout(()=>kill("SIGKILL"),1500);
+  };
+  signal.addEventListener("abort",stop,{once:true});
+  const startup=setTimeout(stop,30000);
+  const stream=messages(child.stdout);
+  async function receive() {
+    for (;;) {
+      const {value:message}=await stream.next();
+      signal.throwIfAborted();
+      if (escalation) throw Error("Codex App Server startup timed out.");
+      if (message.method && message.id!=null) {
+        send(deny(message));
+        if (message.method==="account/chatgptAuthTokens/refresh") throw Error(login);
+        onActivity("Approval request denied");
+        continue;
+      }
+      return message;
+    }
+  }
+
+  // Requests are strictly sequential. A turn may start streaming in the
+  // same stdout chunk as its acknowledgement. Keep events until we know its ID.
+  const early=[];
+  async function request(method,params,problem=malformed) {
+    const id=++serial;
+    send({id,method,params});
+    for (;;) {
+      const response=await receive();
+      if (response.method) {
+        if (method==="turn/start" && response.params?.threadId===threadId) {
+          if (early.length>=64) throw Error(malformed);
+          early.push(response);
+        }
+        continue;
+      }
+      if (response.id!==id) throw Error(malformed);
+      if (response.error) throw failure(response.error,problem);
+      if (!response.result || typeof response.result!=="object") throw Error(malformed);
+      return response.result;
+    }
+  }
+
+  try {
+    const init=await request("initialize",{clientInfo:{name:"agent_deck",title:"Agent Deck",version:"1"}});
+    if (init.codexHome!==home && init.codexHome!==env.CODEX_HOME) throw Error("Unexpected Codex home.");
+    send({method:"initialized",params:{}});
+    verifyLaunch();
+    const credentials=native.credentials();
+    const auth=await request("account/login/start",{type:"chatgptAuthTokens",...credentials},login);
+    if (auth.type!=="chatgptAuthTokens") throw Error(login);
+    const {account,userId}=await request("account/read",{refreshToken:false},login);
+    if (account?.type!=="chatgpt") throw Error(login);
+    const previous=native.open({email:account.email,workspaceName:account.workspaceName,userId});
+    const options={cwd,approvalPolicy:"never",sandbox:write?"workspace-write":"read-only",
+      modelProvider:"openai",model:turn.model || undefined};
+    verifyLaunch();
+    const result=previous
+      ? await request("thread/resume",{...options,threadId:previous,excludeTurns:true},
+        "Codex thread unavailable. Start a fresh thread from the checkpoint.")
+      : await request("thread/start",{...options,ephemeral:false},"Cannot start a native Codex thread.");
+    checkThread(result,previous,cwd,turn.model,write);
+    threadId=result.thread.id;
+    native.bind(threadId,result.model);
+    onActivity(previous ? "Resumed Codex thread" : "Started Codex thread");
+    verifyLaunch();
+    const started=await request("turn/start",{threadId,cwd,approvalPolicy:"never",sandboxPolicy:result.sandbox,
+      model:result.model,effort:turn.effort || undefined,input:[{type:"text",text:prompt,text_elements:[]}]},
+      "Codex turn rejected. Check the model, effort and login before retrying.");
+    turnId=started.turn?.id;
+    if (typeof turnId!=="string" || !turnId) throw Error(malformed);
+    clearTimeout(startup);
+
+    let answer="", writing=false, baseline;
+    for (;;) {
+      const {method,params}=early.shift() ?? await receive();
+      if (params?.threadId!==threadId || (params.turnId ?? params.turn?.id)!==turnId) continue;
+      switch (method) {
+        case "thread/compacted": onActivity("Context compacted"); break;
+        case "item/agentMessage/delta":
+          if (!writing) onActivity("Writing response");
+          writing=true;
+          break;
+        case "item/started":
+        case "item/completed": {
+          const {item}=params;
+          itemActivity(item,method==="item/completed",onActivity);
+          if (method==="item/completed" && item?.type==="agentMessage" &&
+              (!item.phase || item.phase==="final_answer")) answer=item.text;
+          break;
+        }
+        case "thread/tokenUsage/updated": {
+          // Thread totals span earlier turns. Subtract the initial balance.
+          const {total,last}=params.tokenUsage ?? {};
+          if (total && last) {
+            baseline ??= {input:total.inputTokens-last.inputTokens,output:total.outputTokens-last.outputTokens};
+            onUsage?.({inputTokens:total.inputTokens-baseline.input,outputTokens:total.outputTokens-baseline.output});
+          } else if (last) onUsage?.(last);
+          break;
+        }
+        case "error":
+          if (!params.willRetry) throw failure(params.error,"Codex reported a turn error. Check the task before retrying.");
+          break;
+        case "turn/completed":
+          if (params.turn.status!=="completed") throw failure(params.turn.error,"Codex turn interrupted or failed.");
+          if (typeof answer!=="string" || !answer.trim()) throw Error("Codex returned no final answer.");
+          return redactSecrets(answer.replaceAll(credentials.accessToken,"[redacted]"));
+      }
+    }
+  } finally {
+    clearTimeout(startup);
+    signal.removeEventListener("abort",stop);
+    // An interrupted iterator may stop while a final notification is
+    // buffered. Close the read side on exit so the pipe cannot hold the
+    // close event open, but leave it alive until the interrupt is delivered.
+    if (child.exitCode==null && child.signalCode==null) child.once("exit",()=>child.stdout.destroy());
+    else child.stdout.destroy();
+    child.stdin.end();
+    if (!escalation) escalation=setTimeout(()=>kill("SIGKILL"),1500);
+    let deadline;
+    const limit=new Promise(resolve=>{
+      deadline=setTimeout(()=>{child.stdout.destroy();child.stdin.destroy();resolve();},2000);
+    });
+    await Promise.race([closed,limit]);
+    clearTimeout(deadline);
+    clearTimeout(escalation);
+  }
+}

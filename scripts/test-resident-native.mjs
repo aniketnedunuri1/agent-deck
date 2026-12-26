@@ -1,0 +1,219 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import test from "node:test";
+import { runTurn } from "./resident-provider.mjs";
+import { restricted } from "./resident-permissions.mjs";
+
+async function fixture(t, profile={}) {
+  const root=realpathSync(mkdtempSync(join(tmpdir(),"deck-stdio-")));
+  const before=process.env;
+  t.after(()=>{process.env=before;rmSync(root,{recursive:true,force:true});});
+  const folder=join(root,"project");
+  const home=join(root,"codex-home");
+  mkdirSync(folder);
+  mkdirSync(home);
+  // No fallback to another executable, login or API if the fixture fails.
+  symlinkSync(process.execPath,join(root,"node"));
+  symlinkSync(new URL("./fixtures/fake-app-server.mjs",import.meta.url),join(root,"codex"));
+  process.env={HOME:root,CODEX_HOME:home,DECK_RESIDENTS_DIR:join(root,"data"),PATH:root,
+    OPENAI_API_KEY:"PRIVATE_FIXTURE_DATA",DECK_MODEL_KEY:"PRIVATE_FIXTURE_DATA"};
+  const auth=account_id=>writeFileSync(join(home,"auth.json"),JSON.stringify({
+    auth_mode:"chatgpt",tokens:{access_token:"FAKE_ACCESS_TOKEN",account_id},
+  }));
+  auth("workspace");
+  writeFileSync(join(home,"config.toml"),'model="mock-personal"\nmodel_reasoning_effort="low"');
+  const mode=options=>writeFileSync(join(root,"native-mode.json"),JSON.stringify(options));
+  const log=join(root,"native-calls.jsonl");
+  const calls=method=>existsSync(log) ? readFileSync(log,"utf8").trim().split("\n")
+    .map(line=>JSON.parse(line)).filter(item=>item.method===method) : [];
+
+  const {mutate,snapshot,runWorker,dataDir}=await import("./residents.mjs?"+randomUUID());
+  const thread=mutate({action:"create",profile:{name:"Forge",instructions:"",memory:"",folder,provider:"codex",
+    model:"mock-model",runner:"native",permissions:restricted,intervalMinutes:0,routine:"",...profile}});
+  const state=()=>snapshot(thread);
+  const task=()=>state().tasks[0];
+  const latest=()=>state().turns.at(-1);
+  const send=(prompt,extra={})=>mutate({action:"send",thread,taskId:task().id,requestId:randomUUID(),prompt,
+    runner:"native",permissions:state().agents[0].permissions,expectedPersonal:state().personal,...extra});
+  const edit=fields=>{
+    const agent=state().agents[0];
+    mutate({action:"edit",id:thread,profile:{...agent,...fields},expectedRoute:agent});
+  };
+
+  // Each run creates a new worker lease and a new stdio process.
+  async function run(during) {
+    const stop=new AbortController();
+    const worker=runWorker(runTurn,{signal:stop.signal,tickMs:5,availableMemory:()=>2**32});
+    const until=async condition=>{
+      const deadline=Date.now()+10000;
+      while (!condition()) {
+        if (Date.now()>deadline) assert.fail("Timed out waiting for native task. "+latest()?.error);
+        await sleep(10);
+      }
+    };
+    try {
+      await during?.(until);
+      await until(()=>!state().capacity.running && !state().capacity.queued);
+    } finally {
+      stop.abort();
+      await worker;
+    }
+    for (const text of [JSON.stringify(state()),readFileSync(join(dataDir,"state.sqlite"),"utf8")]) {
+      assert.doesNotMatch(text,/PRIVATE_FIXTURE_DATA|FAKE_ACCESS_TOKEN|tester@example\.invalid/);
+    }
+  }
+  return {mutate,thread,folder,auth,mode,calls,send,edit,run,task,latest,state};
+}
+
+test("native direct tasks resume after worker restart, report compaction and usage, and leave status local",async t=>{
+  const {mode,calls,send,run,task,latest,state,mutate,thread,folder}=await fixture(t,{
+    model:"",permissions:{...restricted,config:"personal"},
+  });
+  mode({mode:"compact"});
+  const requestId=randomUUID();
+  send("debug the tests",{requestId});
+  send("debug the tests",{requestId});
+  await run();
+  assert.equal(latest().answer,"Simulated response",latest().error);
+  assert.equal(latest().runner,"native");
+  assert.match(latest().activity,/compact/i);
+  assert.equal(latest().inputTokens,31);
+  assert.equal(latest().outputTokens,8);
+  assert.equal(task().native.state,"ready");
+  assert.equal(calls("thread/start")[0].params.cwd,folder);
+  assert.equal(calls("thread/start")[0].params.model,"mock-personal");
+  assert.equal(calls("turn/start")[0].params.effort,"high");
+  mode({});
+  send("/status");
+  assert.equal(latest().local,1);
+  send("follow up");
+  await run();
+  assert.equal(latest().status,"completed",latest().error);
+  assert.equal(calls("turn/start")[1].params.effort,"low");
+  assert.equal(calls("thread/resume")[0].params.threadId,calls("turn/start")[0].params.threadId);
+  const taskId=mutate({action:"newTask",thread,title:"Independent"});
+  send("other task",{taskId});
+  await run();
+  assert.equal(latest().status,"completed",latest().error);
+  assert.equal(calls("thread/start").length,2);
+  assert.equal(calls("turn/start").length,3);
+  assert.notEqual(calls("turn/start")[2].params.threadId,calls("turn/start")[0].params.threadId);
+  assert.doesNotMatch(JSON.stringify(calls("turn/start")[2]),/debug the tests/);
+  assert.equal(state().agents[0].runsToday,3);
+  assert.ok(calls("spawn").every(call=>call.args.includes("app-server")));
+});
+
+test("native command, file, permission and MCP requests receive no authorization",async t=>{
+  const {mode,send,run,calls}=await fixture(t);
+  mode({mode:"approvals"});
+  send("look around");
+  await run();
+  const replies=Object.fromEntries(calls(undefined).map(response=>[response.id,response.result]));
+  assert.equal(replies.commandExecution.decision,"decline");
+  assert.equal(replies.fileChange.decision,"decline");
+  assert.deepEqual(replies.permissions.permissions,{});
+  assert.equal(replies.mcp.action,"decline");
+});
+
+for (const modeName of ["missing","contextWindowExceeded","disconnect"]) {
+  test("native "+modeName+" blocks replay until an explicit handoff from the saved task",async t=>{
+    const {mode,send,run,calls,thread,task,latest,mutate,state}=await fixture(t);
+    send("initial request");
+    await run();
+    assert.equal(latest().status,"completed",latest().error);
+    mutate({...task(),action:"checkpoint",progress:"Done so far",decisions:"Pending review",
+      nextActions:"Run next test",evidence:"Log excerpt"});
+    mode({mode:modeName});
+    send("uncertain request");
+    await run();
+    assert.equal(latest().status,"failed");
+    assert.equal(task().native.state,"blocked");
+    const count=modeName==="missing"?1:2;
+    await run();
+    assert.equal(calls("turn/start").length,count);
+    assert.equal(calls("thread/start").length,1);
+    const reset={action:"resetNative",thread,taskId:task().id,revision:task().native.revision};
+    assert.throws(()=>mutate({...reset,revision:reset.revision+1}));
+    mutate(reset);
+    assert.equal(task().native,null);
+    mode({});
+    send("continue from the checkpoint");
+    await run();
+    assert.equal(task().native.state,"ready");
+    assert.equal(calls("thread/start").length,2);
+    assert.equal(calls("turn/start").length,count+1);
+    const handoff=JSON.stringify(calls("turn/start").at(-1).params.input);
+    for (const field of ["Done so far","Pending review","Run next test","Log excerpt"]) assert.ok(handoff.includes(field));
+    assert.doesNotMatch(handoff,/uncertain request/);
+    assert.equal(state().turns[0].answer,"Simulated response");
+    assert.throws(()=>mutate(reset));
+  });
+}
+
+test("stopping a native turn interrupts the child and discards late completion",async t=>{
+  const {mode,calls,send,mutate,run,latest}=await fixture(t);
+  mode({mode:"hold"});
+  send("wait");
+  await run(async until=>{
+    await until(()=>latest().activity.includes("Inspecting workspace"));
+    mutate({action:"stop",id:latest().id});
+  });
+  assert.equal(latest().status,"stopped");
+  assert.equal(latest().answer,"");
+  assert.equal(calls("turn/interrupt").length,1);
+});
+
+test("native grants, account binding and sandbox failures never launch a model or silently switch runner",async t=>{
+  const {mode,calls,send,run,auth,edit,latest}=await fixture(t);
+  assert.throws(()=>send("stale",{runner:"exec"}));
+  send("stale grant");
+  edit({permissions:{...restricted,config:"personal"}});
+  assert.equal(latest().status,"stopped");
+  send("stale account");
+  auth("different");
+  await run();
+  assert.equal(latest().status,"failed");
+  auth("workspace");
+  mode({account:{type:"apiKey"}});
+  send("wrong login");
+  await run();
+  assert.equal(latest().status,"failed");
+  mode({mode:"insecure"});
+  send("check sandbox");
+  await run();
+  assert.equal(latest().status,"failed");
+  assert.equal(calls("turn/start").length,0);
+  assert.ok(calls("spawn").every(call=>call.args.includes("app-server")));
+});
+
+test("account changes and toggling the runner cannot resurrect an old native thread",async t=>{
+  const {send,run,calls,mode,task,edit,latest}=await fixture(t);
+  send("create thread");
+  await run();
+  assert.equal(latest().status,"completed",latest().error);
+  mode({account:{type:"chatgpt",email:"another@example.invalid",workspaceName:"Fixture",planType:"plus"}});
+  send("do not disclose this");
+  await run();
+  assert.equal(latest().status,"failed");
+  assert.equal(task().native.state,"blocked");
+  edit({runner:"exec"});
+  edit({runner:"native"});
+  assert.throws(()=>send("still blocked"));
+  assert.equal(calls("thread/resume").length,0);
+  assert.equal(calls("turn/start").length,1);
+});
+
+test("quota rejection holds the provider across worker restarts without a second call",async t=>{
+  const {send,run,calls,mode,state,latest}=await fixture(t);
+  mode({mode:"usageLimitExceeded"});
+  send("quota check");
+  await run();
+  assert.equal(latest().status,"failed");
+  assert.ok(state().agents[0].providerLimitedUntil>Date.now());
+  await run();
+  assert.equal(calls("turn/start").length,1);
+});

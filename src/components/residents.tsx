@@ -16,7 +16,7 @@ import { Companion } from "./party";
 import { DelegationBar, HostPicker } from "./resident-delegation";
 import { PermissionFields, restricted, WriteReview, type Review } from "./resident-permissions";
 import { describeRoute, previewRoutes, providers, RateReply, RouteBar, RunDetails } from "./resident-routing";
-import { ProjectFacts, Remember, TaskBar } from "./resident-tasks";
+import { NativeSession, ProjectFacts, Remember, TaskBar } from "./resident-tasks";
 import { Tag } from "./tag";
 import { Button } from "./ui/button";
 import {
@@ -39,7 +39,7 @@ type Jump = (turn: Turn) => void;
 type Editor = { group: true } | { group: false; agent?: Resident; tab: Panel; jump?: Jump };
 
 const defaults: Profile = {
-  permissions: restricted,
+  permissions: restricted, runner: "exec",
   name: "", instructions: "", provider: "codex", folder: "", model: "",
   memory: "", routine: "", intervalMinutes: 0, dailyLimit: null,
 };
@@ -98,7 +98,7 @@ function RuntimeForm({ settings, save, busy }: { settings: RuntimeSettings; save
       </Select>
     </Field>
     <Field name="default-model" title="Default model ID" hint={value.provider === "codex"
-      ? "Blank uses Codex’s built-in default. Persistent runs skip your personal config.toml."
+      ? "Leave blank to use the personal model when available in Personal mode, or the CLI default."
       : "Leave blank for the CLI default."}>
       <Input id="default-model" value={value.model} placeholder="Optional" maxLength={100}
         onChange={e => setValue({ ...value, model: e.target.value.trim() })} />
@@ -137,7 +137,7 @@ function AgentForm({ personal, agent, initial, cloud, save, busy, settings, fact
     if (!agent) return { ...defaults, provider: settings.provider, model: settings.model,
       permissions: personal && settings.provider === "codex" ? { ...restricted, config: "personal" } : restricted };
     const { name, provider, model, instructions, folder, memory, routine, intervalMinutes, dailyLimit } = agent;
-    return { name, provider, model, instructions, folder, memory, routine, intervalMinutes, dailyLimit, permissions: agent.permissions };
+    return { name, provider, model, instructions, folder, memory, routine, intervalMinutes, dailyLimit, runner: agent.runner, permissions: agent.permissions };
   });
   const change = (patch: Partial<Profile>) => setProfile(old => ({ ...old, ...patch }));
   const compatible = profile.provider === "compatible";
@@ -154,7 +154,7 @@ function AgentForm({ personal, agent, initial, cloud, save, busy, settings, fact
     e.preventDefault();
     if (invalid) return setTab(invalid);
     void save(agent ? { action: "edit", id: agent.id, profile,
-      expectedRoute: { provider: agent.provider, model: agent.model, permissions: agent.permissions } } : { action: "create", profile });
+      expectedRoute: { provider: agent.provider, model: agent.model, runner: agent.runner, permissions: agent.permissions } } : { action: "create", profile });
   }}>
     <DialogHeader>
       <DialogTitle>{agent ? "Agent settings" : "New agent"}</DialogTitle>
@@ -180,7 +180,7 @@ function AgentForm({ personal, agent, initial, cloud, save, busy, settings, fact
         </Field>
         <div className="grid min-w-0 gap-3 sm:grid-cols-2">
           <Field name="agent-provider" title="Provider">
-            <Select value={profile.provider} onValueChange={provider => change({ provider: provider as Provider, model: "",
+            <Select value={profile.provider} onValueChange={provider => change({ provider: provider as Provider, model: "", runner: "exec",
               permissions: provider === "codex" && !agent && personal ? { ...restricted, config: "personal" } : restricted })}>
               <SelectTrigger id="agent-provider" className="w-full"><SelectValue /></SelectTrigger>
               <SelectContent position="popper">
@@ -196,6 +196,19 @@ function AgentForm({ personal, agent, initial, cloud, save, busy, settings, fact
           </Field>
         </div>
         {!validModel && !!profile.model && <p role="alert" className="text-xs text-destructive">Enter a valid model ID without spaces.</p>}
+        {profile.provider === "codex" && <Field name="agent-runner" title="Codex sessions"
+          hint={!personal ? "Native sessions are available for local direct tasks only."
+            : profile.runner === "native"
+              ? "Codex App Server keeps a separate thread for each local direct task. It requires a file-based ChatGPT login and denies requests for extra access. Groups, helpers and routines use Fresh CLI."
+              : "Start a fresh CLI process with the saved checkpoint and recent task history each turn."}>
+          <Select value={profile.runner} disabled={!personal} onValueChange={value => change({ runner: value as Profile["runner"] })}>
+            <SelectTrigger id="agent-runner" className="w-full"><SelectValue /></SelectTrigger>
+            <SelectContent position="popper">
+              <SelectItem value="exec">Fresh CLI</SelectItem>
+              <SelectItem value="native">Native session</SelectItem>
+            </SelectContent>
+          </Select>
+        </Field>}
         {agent && profile.provider !== agent.provider && <p className="text-xs leading-relaxed text-muted-foreground">
           Future runs will send saved notes, project facts and recent task context to the new provider.
         </p>}
@@ -397,9 +410,12 @@ function Conversation({ data, current, task, choose, edit, save, busy, onMission
   const agent = "provider" in current ? current : undefined;
   const members = room?.members.map(id => byId.get(id)!) ?? [agent!];
   const helpers = new Set(data.delegations.map(d => d.childTaskId));
-  const permissions = agent?.provider === "codex" && data.personal && !helpers.has(task.id) ? agent.permissions : restricted;
+  const directCodex = agent?.provider === "codex" && data.personal && !helpers.has(task.id) ? agent : undefined;
+  const runner = directCodex?.runner ?? "exec";
+  const permissions = directCodex?.permissions ?? restricted;
+  const blocked = runner === "native" && task.native?.state === "blocked";
   const personal = permissions.config === "personal" ? data.personal : null;
-  const preview = previewRoutes(members, draft, task.reasoning, data.settings.cliOnly, permissions, personal ?? undefined);
+  const preview = previewRoutes(members, draft, task.reasoning, data.settings.cliOnly, permissions, personal ?? undefined, runner);
   const held = new Map<string, string[]>();
   for (const member of members) {
     const reason = holdReason(member);
@@ -437,9 +453,14 @@ function Conversation({ data, current, task, choose, edit, save, busy, onMission
   }, [activity, task.id]);
 
   function retry(turn: Turn) {
-    const operation = { action: "retry" as const, id: turn.id, permissions: turn.permissions };
-    if (turn.permissions.files !== "write") return void save(operation);
     const target = data.tasks.find(t => t.id === turn.taskId);
+    if (turn.runner === "native" && target?.native?.state === "blocked") {
+      jump(turn);
+      toast.error("Review the task checkpoint and choose Fresh thread before retrying.");
+      return;
+    }
+    const operation = { action: "retry" as const, id: turn.id, runner: turn.runner, permissions: turn.permissions };
+    if (turn.permissions.files !== "write") return void save(operation);
     if (!target || !agent) return;
     const writeApproval = { taskId: target.id, cwd: agent.folder, prompt: turn.prompt };
     setReview({ operation: { ...operation, writeApproval }, task: target, route: describeRoute(turn, turn.effort, turn.reason) });
@@ -456,7 +477,7 @@ function Conversation({ data, current, task, choose, edit, save, busy, onMission
 
   async function send(lookup = false) {
     const prompt = lookup ? "/status" : draft.trim();
-    if (busy || !prompt || (!lookup && preview.warning)) return;
+    if (busy || !prompt || (!lookup && (preview.warning || (blocked && !preview.local)))) return;
     const taskId = task.id;
     const requestId = !lookup && attempt.current?.prompt === prompt && attempt.current.taskId === taskId
       ? attempt.current.requestId : crypto.randomUUID();
@@ -464,7 +485,7 @@ function Conversation({ data, current, task, choose, edit, save, busy, onMission
     const expectedRoutes = members.map(({ id, provider, model }) => ({ id, provider, model }));
     const local = lookup || preview.local;
     const operation = { action: "send" as const, thread: current.id, taskId, prompt, requestId, expectedRoutes,
-      reasoning: task.reasoning, permissions: local ? restricted : permissions,
+      runner, reasoning: task.reasoning, permissions: local ? restricted : permissions,
       expectedPersonal: !local && personal ? { model: personal.model, effort: personal.effort } : undefined };
     if (!local && agent && permissions.files === "write") {
       const writeApproval = { taskId, cwd: agent.folder, prompt };
@@ -551,6 +572,8 @@ function Conversation({ data, current, task, choose, edit, save, busy, onMission
       {!preview.local && !preview.warning && !!held.size && <p role="status" className="mb-2 max-h-[12dvh] overflow-y-auto text-xs text-muted-foreground wrap-anywhere">
         {Array.from(held, ([reason, names]) => names.join(", ") + " (" + reason + ")").join(". ")}. New messages will queue.
       </p>}
+      {runner === "native" && <NativeSession key={task.id} task={task} data={data} busy={busy} save={save}
+        pending={active.some(turn => turn.taskId === task.id)} />}
       <RouteBar task={task} codex={members.some(member => member.provider === "codex")} preview={preview}
         save={save} busy={busy} lookup={() => void send(true)} />
       <form className="rounded-lg border focus-within:border-ring" onSubmit={e => { e.preventDefault(); void send(); }}>
@@ -573,7 +596,7 @@ function Conversation({ data, current, task, choose, edit, save, busy, onMission
               {agent.runsToday}{agent.dailyLimit === null ? (agent.runsToday === 1 ? " run" : " runs") : "/" + agent.dailyLimit} today
             </span>
           </> : <span className="mr-auto flex min-w-0 items-center gap-1 truncate"><ChevronsRight className="size-4" />{members.length} replies per message</span>}
-          <Button type="submit" aria-label="Send message" title={!preview.local && permissions.files === "write" ? "Review workspace write" : "Send message"} size="icon" disabled={busy || !draft.trim() || !!preview.warning}><ArrowUp /></Button>
+          <Button type="submit" aria-label="Send message" title={!preview.local && permissions.files === "write" ? "Review workspace write" : "Send message"} size="icon" disabled={busy || !draft.trim() || !!preview.warning || (blocked && !preview.local)}><ArrowUp /></Button>
         </div>
       </form>
     </div>}

@@ -1,0 +1,96 @@
+// The portable task remains authoritative. Only this worker can supply a
+// native thread ID. No client or outbound assignment can select one.
+import { createHash } from "node:crypto";
+import { hostname } from "node:os";
+import { lstatSync, mkdirSync, realpathSync } from "node:fs";
+import path from "node:path";
+import { nativeCredentials } from "./resident-codex.mjs";
+
+const digest = value=>createHash("sha256").update(JSON.stringify(value)).digest("hex");
+const restart = "Native session changed or interrupted. Review the checkpoint and start a fresh thread.";
+
+export function installThreads(db) {
+  if (db.prepare("SELECT 1 FROM pragma_table_info('turns') WHERE name='runner'").get()) return;
+  db.exec(`ALTER TABLE turns ADD COLUMN runner TEXT NOT NULL DEFAULT 'exec';
+    ALTER TABLE turns ADD COLUMN accountKey TEXT;
+    CREATE TABLE native_sessions(
+      taskId TEXT PRIMARY KEY REFERENCES tasks(id), threadId TEXT UNIQUE,
+      binding TEXT, model TEXT, state TEXT NOT NULL, revision INTEGER NOT NULL
+    )`);
+}
+
+export function nativeState(db,taskId) {
+  return db.prepare("SELECT state,revision FROM native_sessions WHERE taskId=? AND state!='reset'").get(taskId) ?? null;
+}
+
+export function resetNative(db,taskId,revision) {
+  if (db.prepare("SELECT 1 FROM turns WHERE taskId=? AND status IN ('running','queued')").get(taskId)) {
+    throw Error("Stop or finish pending turns before starting a new thread.");
+  }
+  if (!Number.isSafeInteger(revision) || !db.prepare(`UPDATE native_sessions
+    SET state='reset',binding=NULL,threadId=NULL,revision=revision+1
+    WHERE taskId=? AND revision=? AND state!='reset'`).run(taskId,revision).changes) {
+    throw Error("Native thread changed. Refresh the task.");
+  }
+}
+
+// Only a non-secret account identifier enters the queue. Token refresh
+// does not invalidate the task. The server identity is also checked on resume.
+export function accountKey() {
+  return digest(nativeCredentials().chatgptAccountId);
+}
+
+export function checkNative(db,taskId,key) {
+  if (nativeState(db,taskId)?.state==="blocked") throw Error(restart);
+  if (!key || accountKey()!==key) throw Error("Codex account changed. Review the account before sending again.");
+}
+
+export function blockNative(db,taskId) {
+  db.prepare(`UPDATE native_sessions SET state='blocked',revision=revision+1
+    WHERE taskId=? AND state='ready'`).run(taskId);
+}
+
+export function nativeSession(db,root,project,{turn,agent,verifyLaunch}) {
+  const {taskId} = turn;
+  const {accountKey:key} = db.prepare("SELECT accountKey FROM turns WHERE id=?").get(turn.id);
+  checkNative(db,taskId,key);
+  const base = realpathSync(/* turbopackIgnore: true */ root);
+  const home = path.join(base,"native",digest([taskId,key]));
+  if (home.startsWith(agent.folder+path.sep) || agent.folder===home) throw Error("Keep session state outside the workspace.");
+  for (const dir of [path.dirname(home),home,path.join(home,".codex")]) {
+    mkdirSync(/* turbopackIgnore: true */ dir,{recursive:true,mode:0o700});
+    if (realpathSync(/* turbopackIgnore: true */ dir)!==dir) throw Error("Invalid native session directory.");
+  }
+  for (const name of ["config.toml","auth.json","hooks.json","rules"]) {
+    if (lstatSync(/* turbopackIgnore: true */ path.join(home,".codex",name),{throwIfNoEntry:false})) {
+      throw Error("Unexpected configuration in the private native session directory.");
+    }
+  }
+  const saved = db.prepare("SELECT * FROM native_sessions WHERE taskId=?").get(taskId);
+  let binding;
+  return {
+    home,
+    credentials() {
+      verifyLaunch();
+      const credentials = nativeCredentials();
+      if (digest(credentials.chatgptAccountId)!==key) throw Error("Codex account changed.");
+      return credentials;
+    },
+    open({email,workspaceName,userId}) {
+      verifyLaunch();
+      if (!email) throw Error("Cannot verify native ChatGPT account.");
+      binding = digest([hostname(),home,key,email,workspaceName,userId,turn.agent,taskId,project,agent.folder,
+        turn.provider,turn.runner,turn.model,turn.permissions]);
+      if (saved?.threadId && saved.binding!==binding) throw Error(restart);
+      return saved?.threadId ?? null;
+    },
+    bind(id,model) {
+      verifyLaunch();
+      if (!binding || typeof id!=="string" || !/^[\w-]{1,128}$/.test(id) ||
+          (saved?.threadId && (saved.threadId!==id || saved.model!==model))) throw Error(restart);
+      db.prepare(`INSERT INTO native_sessions VALUES(?,?,?,?,'ready',1)
+        ON CONFLICT(taskId) DO UPDATE SET threadId=excluded.threadId,binding=excluded.binding,model=excluded.model,
+        state='ready',revision=revision+1`).run(taskId,id,binding,model);
+    },
+  };
+}

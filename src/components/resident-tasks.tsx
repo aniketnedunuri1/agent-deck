@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { BookPlus, Copy, Flag, Plus } from "lucide-react";
+import { BookPlus, Copy, Flag, Plus, RefreshCcw } from "lucide-react";
 import { toast } from "sonner";
 import type { Fact, Save, Snapshot, Task, Turn } from "@/lib/residents";
 import { Button } from "./ui/button";
@@ -19,6 +19,62 @@ const fields = [
   ["decisions", "Pending decisions"],
   ["nextActions", "Next actions"],
 ] as const;
+
+export function NativeSession({ task, data, pending, busy, save }: Controls & {
+  task: Task; data: Snapshot; pending: boolean;
+}) {
+  // A poll or another tab can advance the thread during confirmation.
+  const [review, setReview] = useState<Task>();
+  const native = task.native;
+  if (!native) return null;
+  const blocked = native.state === "blocked";
+  const changed = review && (review.native?.revision !== native.revision ||
+    review.revision !== task.revision || review.latestTurnId !== task.latestTurnId);
+  const latest = review && data.turns.find(t => t.id === review.latestTurnId)?.answer.slice(0, 1500);
+  return <div className="mb-2 flex min-w-0 items-center justify-between gap-2 rounded-lg bg-muted px-2 py-1 text-xs">
+    <p role="status" className="wrap-anywhere">{pending ? "Native task pending" : blocked
+      ? "Thread unavailable. Review the checkpoint to continue." : "Continuing this task’s Codex thread"}</p>
+    <Button size="xs" variant={blocked ? "default" : "ghost"} disabled={pending || busy}
+      onClick={() => setReview(task)}><RefreshCcw />Fresh thread</Button>
+    {review?.native && <Dialog open onOpenChange={open => { if (!open && !busy) setReview(undefined); }}>
+      <DialogContent className="max-h-[92dvh] overflow-y-auto sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle>Start a fresh Codex thread?</DialogTitle>
+          <DialogDescription>
+            Your next run starts from the saved checkpoint. Agent Deck keeps this task’s chat and files.
+            No previous request will run automatically.
+          </DialogDescription>
+        </DialogHeader>
+        <div className="min-w-0 space-y-2 wrap-anywhere">
+          <h3 className="font-medium">{review.title}</h3>
+          <dl className="max-h-[42dvh] space-y-3 overflow-auto rounded-lg bg-muted p-3 text-xs">
+            {fields.map(([key, label]) => <div key={key}>
+              <dt className="font-medium">{label}</dt>
+              <dd className="whitespace-pre-wrap text-muted-foreground">{review[key] || "—"}</dd>
+            </div>)}
+            {latest && <div>
+              <dt className="font-medium">Latest reply excerpt</dt>
+              <dd className="whitespace-pre-wrap text-muted-foreground">{latest}</dd>
+            </div>}
+          </dl>
+          {(changed || pending) && <p role="alert" className="text-xs text-destructive">
+            The task changed. Close this dialog and review it again after pending work finishes.
+          </p>}
+        </div>
+        <DialogFooter>
+          <Button variant="ghost" disabled={busy} onClick={() => setReview(undefined)}>Cancel</Button>
+          <Button disabled={busy || pending || changed} onClick={async () => {
+            if (review.native && await save({ action: "resetNative", thread: review.thread, taskId: review.id,
+              revision: review.native.revision })) {
+              setReview(undefined);
+              toast.success("Your next run will start a fresh thread.");
+            }
+          }}>Use checkpoint</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>}
+  </div>;
+}
 
 export function TaskBar({ data, task, choose, jump, busy, save }: Controls & Navigation & {
   task: Task; choose: (id: string) => void;
@@ -53,7 +109,7 @@ export function TaskBar({ data, task, choose, jump, busy, save }: Controls & Nav
     </Select>
     <Button variant="ghost" size="sm" disabled={busy} onClick={() => edit({
       id: "", thread: task.thread, revision: 0, title: "", objective: "", progress: "",
-      evidence: "", decisions: "", nextActions: "", latestTurnId: null, worktree: null, reasoning: "auto",
+      evidence: "", decisions: "", nextActions: "", latestTurnId: null, worktree: null, native: null, reasoning: "auto",
     })}><Plus />New task</Button>
     <Button variant="ghost" size="sm" disabled={busy} onClick={() => edit(task)}><Flag />Checkpoint</Button>
     {editing && <Dialog open onOpenChange={open => { if (!busy && !open) edit(undefined); }}>

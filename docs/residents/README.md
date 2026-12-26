@@ -44,6 +44,16 @@ CLI only blocks the direct compatible API adapter across this workspace. To use 
 
 Restart any previously running worker when upgrading. Each private cloud workspace has independent preferences. See the [implementation plan](PLAN.md) for upcoming phases.
 
+## Codex sessions
+
+In **Agent settings → Profile → Codex sessions**, choose **Fresh CLI** (default) or **Native session**. Stop previous workers and restart the web service and worker together before upgrading. Existing jobs keep their original runner. Changing runners cancels pending direct work and invalidates previously bound native sessions. The composer and Activity identify the selected runner. Groups, routines, delegated tasks and cloud jobs continue to use the existing adapters.
+
+**Native session** opts local direct Codex tasks into a separate [App Server](https://developers.openai.com/codex/app-server/) thread per task. Each attempt starts a private background stdio process, with no terminal or listening port. The worker binds the thread to the account, host, agent, project, effective folder, model and permissions. It validates the sandbox before submitting a prompt. Agent Deck supplies identity, notes, project facts and the current checkpoint. Codex manages prior conversation and context compaction. The host queue still enforces quota, cancellation and time limits.
+
+Native requires the worker’s file-backed ChatGPT CLI login. The local child receives a short-lived access token and account identifier over its private pipe. No refresh token or login file is copied. Keychain-only logins and automatic token renewal are unsupported. If authentication expires, renew the CLI login outside Agent Deck. The App Server runs with a private home under `native/` in the state directory. Protect its session files and backups like chat history. The worker applies supported personal model and effort defaults and reviewed status reads separately. Native does not inherit user-home skills or configuration. Requests for additional permissions are denied. No automatic switch to Fresh CLI or another provider occurs.
+
+If a thread is missing, interrupted, incompatible or out of context, review the last attempt and any retained edits. Choose **Fresh thread → Use checkpoint** to detach the old thread reference. This keeps the task, chat, files and checkpoint and makes no provider call. The next approved message starts a new thread with the checkpoint and latest reply excerpt. Check pending decisions and next actions first. No prior request is replayed. The old native session files remain on disk.
+
 ## Tools & Permissions
 
 Open **Agent settings → Profile → Tools & Permissions** for a Codex agent. New local profiles in the editor start with Personal, Read only and Restricted. Upgraded profiles and pending jobs use Isolated, Read only and Restricted. Stop old workers, back up the database, update the web service and worker together and reload open tabs. Keep the same worker account, data root and repository paths across restarts.
@@ -62,7 +72,7 @@ Sign in with your ChatGPT account using the local Codex CLI. Agent Deck launches
 
 Checked offline with Codex 0.180.0. Both modes use ephemeral runs, skip loading the user configuration as a whole and disable hooks, plugins, apps, web search, subagents and automatic skill tool installation. Personal passes only validated defaults as explicit flags. Named profiles, custom endpoints, raw developer instructions and arbitrary tool configuration are unsupported. Project or ancestor `.codex/config.toml` layers block launch. An incompatible CLI or unsupported model setting can fail the turn. Inspect **Activity** and update the worker CLI or adjust the profile before trying again.
 
-Native local Markdown discovery can still include user and project `AGENTS.md` and file-based skills in either mode. Offline prompt inspection confirmed discovery with synthetic files. Actual skill use depends on Codex. Isolated controls configuration loading and does not create a separate OS account. Treat the worker account, its instructions, skills, system configuration and repositories as trusted. Filesystem read access can extend beyond the working directory. Keep sensitive files out of reach and avoid secrets in messages, check results and MCP data.
+In Fresh CLI, local Markdown discovery can still include user and project `AGENTS.md` and file-based skills in either mode. Offline prompt inspection confirmed discovery with synthetic files. Actual skill use depends on Codex. Isolated controls configuration loading and does not create a separate OS account. Treat the worker account, its instructions, skills, system configuration and repositories as trusted. Filesystem read access can extend beyond the working directory. Keep sensitive files out of reach and avoid secrets in messages, check results and MCP data.
 
 ### Review an edit
 
@@ -140,7 +150,7 @@ The compatible endpoint is a host setting shared by all agents that use this ada
 | Conversation history | Recent completed turns from this task | Recent completed turns from this room task, including other members’ replies |
 | Workspace access | Depends on provider and task. Routines remain read-only. | Read-only CLI or chat only |
 
-Each fresh model invocation receives the checkpoint and up to 30 completed turns from the same task. The adapter fits them into 32,000 characters of history, trimming individual past prompts to 4,000 characters and replies to 8,000. The full conversation remains on disk. Checkpoints and facts have separate limits and remain available when the original messages fall outside the history window. Switching models keeps this context. Native CLI session resume remains disabled.
+Each Fresh CLI invocation receives the checkpoint and up to 30 completed turns from the same task. The adapter fits them into 32,000 characters of history, trimming individual past prompts to 4,000 characters and replies to 8,000. The full conversation remains on disk. Checkpoints and facts have separate limits and remain available when the original messages fall outside the history window. Switching models keeps this context. Native session history is handled separately as described above.
 
 Review instructions, workspaces and the providers used by every member before creating a group. Information already in a room can reach the next member’s model. Editing notes does not erase prior answers. The worker reads saved context at launch. Project facts are saved only when you choose **Remember**.
 

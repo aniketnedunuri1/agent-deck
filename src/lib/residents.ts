@@ -1,4 +1,5 @@
 export type Provider = "codex" | "claude" | "compatible";
+export type Runner = "exec" | "native";
 export type Reasoning = "auto" | "default" | "low" | "medium" | "high";
 
 export type RuntimeSettings = {
@@ -18,6 +19,7 @@ export type Personal = { model: string; effort: string; servers: string[] };
 export type WriteApproval = { taskId: string; cwd: string; prompt: string };
 
 export type Profile = {
+  runner: Runner;
   permissions: Permissions;
   name: string;
   instructions: string;
@@ -40,6 +42,7 @@ export type Resident = Profile & {
 
 export type Room = { id: string; name: string; members: string[] };
 export type Task = {
+  native: { state: "ready" | "blocked"; revision: number } | null;
   worktree: { path: string; base: string; diff: string; checks: string; state: string } | null;
   id: string;
   thread: string;
@@ -61,6 +64,7 @@ export type Fact = {
   revision: number;
 };
 export type Turn = {
+  runner: Runner;
   permissions: Permissions;
   id: string;
   thread: string;
@@ -110,10 +114,11 @@ export type Snapshot = {
 export type Action =
   | { action: "settings"; settings: RuntimeSettings }
   | { action: "create"; profile: Profile }
-  | { action: "edit"; id: string; profile: Profile; expectedRoute: Pick<Profile, "provider" | "model" | "permissions"> }
+  | { action: "edit"; id: string; profile: Profile; expectedRoute: Pick<Profile, "provider" | "model" | "runner" | "permissions"> }
   | { action: "group"; name: string; members: string[] }
   | { action: "newTask"; thread: string; generalId: string; title: string; objective: string }
-  | ({ action: "checkpoint" } & Omit<Task, "worktree" | "latestTurnId" | "reasoning">)
+  | ({ action: "checkpoint" } & Omit<Task, "native" | "worktree" | "latestTurnId" | "reasoning">)
+  | { action: "resetNative"; thread: string; taskId: string; revision: number }
   | ({ action: "reasoning" } & Pick<Task, "id" | "thread" | "reasoning" | "revision">)
   | ({ action: "rate" } & Pick<Turn, "id" | "rating">)
   | ({ action: "remember" } & Pick<Fact, "thread" | "sourceTurnId" | "text">)
@@ -122,9 +127,9 @@ export type Action =
   | { action: "delegate"; thread: string; taskId: string; prompt: string; requestId: string;
       expectedRoutes: Pick<Resident, "id" | "provider" | "model">[] }
   | { action: "send"; thread: string; taskId: string; prompt: string; requestId: string;
-      permissions: Permissions; expectedPersonal?: Pick<Personal, "model" | "effort">; writeApproval?: WriteApproval;
+      runner: Runner; permissions: Permissions; expectedPersonal?: Pick<Personal, "model" | "effort">; writeApproval?: WriteApproval;
       expectedRoutes: Pick<Resident, "id" | "provider" | "model">[]; reasoning: Reasoning }
-  | { action: "retry"; id: string; permissions: Permissions; writeApproval?: WriteApproval }
+  | { action: "retry"; id: string; runner: Runner; permissions: Permissions; writeApproval?: WriteApproval }
   | { action: "pause" | "resume" | "stop"; id: string };
 
 export type Save = (operation: Action) => Promise<boolean>;

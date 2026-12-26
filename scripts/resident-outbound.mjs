@@ -25,6 +25,7 @@ function configuration(env) {
 }
 
 function checkWork({ agent, turn, task }, config) {
+  if ([agent,turn].some(item=>(item?.runner ?? "exec")!=="exec")) throw Error("Invalid outbound runner.");
   verifyPermissions(agent?.permissions);
   verifyPermissions(turn?.permissions);
   if (agent?.folder !== config.workspace || realpathSync(config.folder) !== config.workspace ||

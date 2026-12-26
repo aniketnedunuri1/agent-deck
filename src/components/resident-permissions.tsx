@@ -1,4 +1,3 @@
-import { useState } from "react";
 import { GitBranch, ShieldCheck, ShieldQuestion } from "lucide-react";
 import { canSend } from "./resident-sessions";
 import type { Action, CommandApproval, Permissions, Personal, Resident, Save, Task, WriteApproval } from "@/lib/residents";
@@ -165,10 +164,9 @@ export function ProjectTrust({ agent, project, writeGrant, busy, save }: Project
 
 // Keep the selected ID stable across polls. A new request must never take
 // the place of a command the operator was about to approve.
-export function CommandInbox({ agent, project, requests, tasks, busy, save }: ProjectAccess & {
-  requests: CommandApproval[]; tasks: Task[];
+export function CommandInbox({ agent, project, requests, tasks, busy, save, selected, select }: ProjectAccess & {
+  requests: CommandApproval[]; tasks: Task[]; selected?: string; select: (id?: string) => void;
 }) {
-  const [selected, select] = useState<string>();
   const request = requests.find(r => r.id === selected);
   const task = tasks.find(t => t.id === request?.taskId);
   const decide = async (allow: boolean) => {

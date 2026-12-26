@@ -85,7 +85,8 @@ export function canSend(task?: Task) {
   return !control || control.state === "agent" || (control.mine && control.state === "operator");
 }
 
-export function SessionBar({ task, project, active, busy, save }: {
+export function SessionBar({ task, project, active, busy, save, awaitingApproval }: {
+  awaitingApproval?: boolean;
   task: Task; project: string; active: Turn[]; busy: boolean; save: Save;
 }) {
   const control = task.control;
@@ -108,6 +109,9 @@ export function SessionBar({ task, project, active, busy, save }: {
     {mine ? <Button size="xs" variant="outline" disabled={busy || active.length > held}
       onClick={() => save({ action: "returnControl", ...command })}><RotateCcw />Return to agent</Button>
       : (state === "agent" || state === "expired") && <Button size="xs" variant="outline" disabled={busy}
-        onClick={() => save({ action: "intervene", ...command })}><Hand />{state === "expired" ? "Reclaim control" : "Intervene"}</Button>}
+        onClick={() => {
+          if (awaitingApproval && !window.confirm("Taking control will deny the pending command. To approve it, cancel and choose Review command. Take control anyway?")) return;
+          void save({ action: "intervene", ...command });
+        }}><Hand />{state === "expired" ? "Reclaim control" : "Intervene"}</Button>}
   </div>;
 }

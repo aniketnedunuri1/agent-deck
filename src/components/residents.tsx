@@ -349,7 +349,8 @@ const Answer = memo(function Answer({ text }: { text: string }) {
   </div>;
 });
 
-function ResponseRow({ turn, agent, helper, retry, save, busy, onMission, activity }: {
+function ResponseRow({ turn, agent, helper, retry, save, busy, onMission, activity, reviewCommand }: {
+  reviewCommand?: () => void;
   helper: boolean; retry: (turn: Turn) => void; turn: Turn; agent: Resident; save: Save; busy: boolean; activity: boolean;
   onMission: Props["onMission"];
 }) {
@@ -366,7 +367,7 @@ function ResponseRow({ turn, agent, helper, retry, save, busy, onMission, activi
         {running && <LoaderCircle className="size-3.5 animate-spin text-primary"/>}
         {(activity || turn.status !== "completed") &&
           <Tag className="h-auto min-h-5 whitespace-normal" color={running ? "blue" : turn.status === "completed" ? "green" : turn.status === "failed" ? "red" : "gray"}>
-            {turn.status === "queued" ? waiting : turn.status[0].toUpperCase() + turn.status.slice(1)}
+            {reviewCommand ? "Needs approval" : turn.status === "queued" ? waiting : turn.status[0].toUpperCase() + turn.status.slice(1)}
           </Tag>}
         <time className="font-mono text-[11px] text-muted-foreground">{time(turn.createdAt)}</time>
         {turn.status !== "completed" && <Button size="xs" variant="outline" disabled={busy}
@@ -377,6 +378,7 @@ function ResponseRow({ turn, agent, helper, retry, save, busy, onMission, activi
       <RunDetails turn={turn} activity={activity} helper={helper} />
       {activity && <p className="line-clamp-3 wrap-anywhere">{turn.prompt}</p>}
       {(activity || running) && turn.activity && <pre className="max-h-52 overflow-y-auto rounded-md bg-muted p-3 text-xs whitespace-pre-wrap wrap-anywhere">{activity ? turn.activity : turn.activity.split("\n").at(-1)}</pre>}
+      {reviewCommand && <Button size="sm" disabled={busy} onClick={reviewCommand}>Review command</Button>}
       {turn.error && <p className="text-sm whitespace-pre-wrap text-destructive wrap-anywhere">{turn.error}</p>}
       {!activity && turn.answer && <>
         {turn.local ? <p className="whitespace-pre-wrap wrap-anywhere">{turn.answer}</p> : <Answer text={turn.answer} />}
@@ -408,6 +410,7 @@ type ConversationProps = {
 
 function Conversation({ data, current, task, choose, chooseProject, edit, save, busy, onMission, back, visit, draft, changeDraft }: ConversationProps) {
   const [review, setReview] = useState<Review>();
+  const [commandId, selectCommand] = useState<string>();
   const [activity, setActivity] = useState(false);
   const [source, setSource] = useState<{ id: string }>();
   const body = useRef<HTMLDivElement>(null);
@@ -453,7 +456,7 @@ function Conversation({ data, current, task, choose, chooseProject, edit, save, 
   useLayoutEffect(() => {
     const el = body.current;
     if (el && follow.current && !activity) el.scrollTop = el.scrollHeight;
-  }, [activity, task.id, last?.id, last?.status, last?.answer, last?.activity, active.length]);
+  }, [activity, task.id, last?.id, last?.status, last?.answer, last?.activity, active.length, data.approvals?.length]);
   useLayoutEffect(() => {
     const el = body.current;
     if (!el || activity) return;
@@ -546,13 +549,14 @@ function Conversation({ data, current, task, choose, chooseProject, edit, save, 
       <ProjectBar key={JSON.stringify([agent.folder, agent.model, agent.permissions, agent.runner])}
         agent={agent} project={data.project} choose={chooseProject} save={save} busy={busy} />}
     {agent && data.project && !!data.approvals?.length &&
-      <CommandInbox key={data.project} agent={agent} project={data.project} tasks={data.tasks} requests={data.approvals}
+      <CommandInbox key={data.project} agent={agent} project={data.project} tasks={data.tasks} requests={data.approvals} selected={commandId} select={selectCommand}
         busy={busy} save={save} />}
     {!activity && <TaskBar data={data} task={task} busy={busy} save={save} jump={jump}
       choose={id => { follow.current = true; setSource(undefined); choose(id); }} />}
 
     {!activity && agent && data.project && <SessionBar task={task} project={data.project}
-      active={active.filter(t => t.taskId === task.id)} busy={busy} save={save} />}
+      active={active.filter(t => t.taskId === task.id)} busy={busy} save={save}
+      awaitingApproval={data.approvals?.some(r => r.taskId === task.id)} />}
     {!activity && secondary && task.worktree && <div className="flex shrink-0 border-b px-3 py-1.5 sm:px-5">
       <WorktreeDetails task={task} />
     </div>}
@@ -583,6 +587,7 @@ function Conversation({ data, current, task, choose, chooseProject, edit, save, 
         </div>}
         {(activity ? [...turns].reverse() : turns).map((turn, index) => {
           const prev = turns[index - 1];
+          const approval = turn.status === "running" && data.approvals?.find(r => r.taskId === turn.taskId);
           const duplicate = turn.source === "group" && prev?.createdAt === turn.createdAt && prev.prompt === turn.prompt;
           return <article key={turn.id} className="min-w-0 space-y-4">
             {activity && <Button size="xs" variant="link" className="max-w-full px-0" onClick={() => jump(turn)}>
@@ -593,7 +598,7 @@ function Conversation({ data, current, task, choose, chooseProject, edit, save, 
               {turn.source === "routine" && <div className="mb-1 flex items-center gap-1 text-xs text-muted-foreground"><CalendarClock className="size-3.5" />Routine</div>}
               {turn.prompt}
             </div>}
-            <ResponseRow turn={turn} retry={retry} agent={byId.get(turn.agent)!} helper={helpers.has(turn.taskId)}
+            <ResponseRow reviewCommand={approval ? () => selectCommand(approval.id) : undefined} turn={turn} retry={retry} agent={byId.get(turn.agent)!} helper={helpers.has(turn.taskId)}
               save={save} busy={busy} activity={activity} onMission={onMission} />
           </article>;
         })}

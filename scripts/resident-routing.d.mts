@@ -1,5 +1,6 @@
 import type { Profile, Reasoning, Task, Turn } from "../src/lib/residents";
 
+export const teamRequest: string;
 export type RoutingContext = { fields: string[]; version: string };
 export function isContinuation(prompt: string): boolean;
 export function routingContext(task: Task, latest?: Turn): RoutingContext;

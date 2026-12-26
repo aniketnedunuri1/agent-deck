@@ -21,7 +21,7 @@ import { ProjectBar } from "./resident-projects";
 import { CommandInbox, PermissionFields, ProjectTrust, restricted, WriteReview, type Review } from "./resident-permissions";
 import { SkillPicker } from "./resident-skill-picker";
 import { PRReview, PRResult, type PRRequest } from "./resident-pr";
-import { isContinuation, routingContext, suggestPR } from "../../scripts/resident-routing.mjs";
+import { isContinuation, routingContext, suggestPR, teamRequest } from "../../scripts/resident-routing.mjs";
 import { describeRoute, previewRoutes, providers, RateReply, RouteBar, RunDetails } from "./resident-routing";
 import { NativeSession, ProjectFacts, Remember, TaskBar } from "./resident-tasks";
 import { Tag } from "./tag";
@@ -356,9 +356,9 @@ const Answer = memo(function Answer({ text }: { text: string }) {
   </div>;
 });
 
-function ResponseRow({ terminal, inspect, turn, agent, helper, retry, save, busy, onMission, activity, reviewCommand }: {
+function ResponseRow({ planned, terminal, inspect, turn, agent, helper, retry, save, busy, onMission, activity, reviewCommand }: {
   terminal: boolean; inspect: () => void; reviewCommand?: () => void;
-  helper: boolean; retry: (turn: Turn) => void; turn: Turn; agent: Resident; save: Save; busy: boolean; activity: boolean;
+  planned: boolean; helper: boolean; retry: (turn: Turn) => void; turn: Turn; agent: Resident; save: Save; busy: boolean; activity: boolean;
   onMission: Props["onMission"];
 }) {
   const open = pending(turn);
@@ -376,7 +376,7 @@ function ResponseRow({ terminal, inspect, turn, agent, helper, retry, save, busy
             {reviewCommand ? "Needs approval" : turn.status === "queued" ? waiting : turn.status === "completed" ? turn.prUpdate?.issue ? "Review PR" : "Done" : turn.status[0].toUpperCase() + turn.status.slice(1)}
           </Tag>}
         <time className="font-mono text-[11px] text-muted-foreground">{time(turn.createdAt)}</time>
-        {turn.status !== "completed" && <Button size="xs" variant="outline" disabled={busy}
+        {turn.status !== "completed" && (!planned || open) && <Button size="xs" variant="outline" disabled={busy}
           onClick={() => open ? save({ action: "stop", id: turn.id }) : retry(turn)}>
           {open ? <><Square />Stop</> : <><RotateCcw />Retry</>}
         </Button>}
@@ -396,7 +396,9 @@ function ResponseRow({ terminal, inspect, turn, agent, helper, retry, save, busy
       {reviewCommand && <Button size="sm" disabled={busy} onClick={reviewCommand}>Review command</Button>}
       {turn.error && <p className="text-sm whitespace-pre-wrap text-destructive wrap-anywhere">{turn.error}</p>}
       {!activity && turn.answer && <>
-        {turn.local ? <p className="whitespace-pre-wrap wrap-anywhere">{turn.answer}</p> : <Answer text={turn.answer} />}
+        {turn.local ? <p className="whitespace-pre-wrap wrap-anywhere">{turn.answer}</p> : /^```lead-plan\b/m.test(turn.answer) ?
+          <details><summary className="cursor-pointer">Team proposal · show original reply</summary><Answer text={turn.answer} /></details>
+          : <Answer text={turn.answer} />}
         <div className="flex flex-wrap items-center gap-1 text-muted-foreground">
           <Button variant="ghost" size="xs" onClick={async () => {
             try { await navigator.clipboard.writeText(turn.answer); toast.success("Reply copied"); }
@@ -441,6 +443,19 @@ function Conversation({ history, terminal, setTerminal, data, current, task, cho
   const secondary = !!data.project && data.project !== agent?.folder;
   const members = room?.members.map(id => byId.get(id)!) ?? [agent!];
   const helpers = new Set(data.delegations.filter(d => !d.sourceTurnId).map(d => d.childTaskId));
+  const planChild = data.delegations.some(d => d.childTaskId === task.id && d.planSource);
+  const canPlan = !!(agent && data.personal && data.project && !task.plan &&
+    !data.delegations.some(d => d.childTaskId === task.id));
+  const draftPlan = canPlan && agent && data.project ? () => {
+      const candidates = data.agents.filter(a => a.id !== agent.id && a.projects.includes(data.project!) &&
+        !(data.settings.cliOnly && a.provider === "compatible")).map(a => a.name);
+      if (!candidates.length) return toast.error("Add another agent with access to this project first.");
+      const prefix = teamRequest + " Available specialists " + JSON.stringify(candidates);
+      const next = draft.startsWith(prefix) ? draft : prefix + "\n\nGoal · " + draft;
+      if (next.length > 16000) return toast.error("Shorten the draft before adding a request.");
+      changeDraft(next);
+      requestAnimationFrame(() => message.current?.focus());
+    } : undefined;
   const directCodex = agent?.provider === "codex" && data.personal && !helpers.has(task.id) ? agent : undefined;
   const runner = directCodex?.runner ?? "exec";
   const permissions = directCodex?.permissions ?? restricted;
@@ -461,6 +476,7 @@ function Conversation({ history, terminal, setTerminal, data, current, task, cho
   const turns = activity ? data.turns : data.turns.filter(t => t.taskId === task.id)
     .sort((a, b) => Number(a.status === "queued") - Number(b.status === "queued") || a.sequence - b.sequence);
   const active = data.turns.filter(pending);
+  const latestPlanRequest = canPlan && turns.find(t => t.id === task.latestTurnId)?.prompt.startsWith(teamRequest);
   const last = turns.findLast(t => t.status === "running") ?? turns.at(-1);
   const jump = (turn: Turn) => {
     follow.current = false;
@@ -583,12 +599,15 @@ function Conversation({ history, terminal, setTerminal, data, current, task, cho
     {agent && data.project && !!data.approvals?.length &&
       <CommandInbox key={data.project} agent={agent} project={data.project} tasks={data.tasks} requests={data.approvals} selected={commandId} select={selectCommand}
         busy={busy} save={save} />}
-    {!activity && <TaskBar history={history} key={"tasks-" + task.id} data={data} task={task} busy={busy} save={save} jump={jump}
+    {!activity && <TaskBar visit={visit} draftPlan={draftPlan} history={history} key={"tasks-" + task.id} data={data} task={task} busy={busy} save={save} jump={jump}
       choose={id => { follow.current = true; setSource(undefined); choose(id); }} />}
 
     {!activity && agent && data.project && <SessionBar task={task} project={data.project}
       active={active.filter(t => t.taskId === task.id)} busy={busy} save={save}
       awaitingApproval={data.approvals?.some(r => r.taskId === task.id)} />}
+    {!activity && !task.plan && !task.proposal && latestPlanRequest && <p role="status" className="px-4 py-1 text-xs text-muted-foreground">
+      No valid team plan in the latest reply. Ask for a revised proposal using Task tools.
+    </p>}
     {!activity && agent && <DelegationBar key={"delegate-" + task.id} data={data} task={task} agent={agent}
       busy={busy || !canSend(task)} save={save} visit={visit} propose={() => {
         const prefix = "Propose one scoped assignment to Forge for this task in a fenced forge-brief block. Include limits and expected evidence. Omit private details.";
@@ -632,9 +651,12 @@ function Conversation({ history, terminal, setTerminal, data, current, task, cho
             {!activity && !duplicate && <div className="ml-auto w-fit max-w-[92%] rounded-lg bg-muted px-3.5 py-2.5 leading-relaxed whitespace-pre-wrap wrap-anywhere">
               {turn.controllerRevision != null && <div className="mb-1 text-xs text-muted-foreground">Intervention</div>}
               {turn.source === "routine" && <div className="mb-1 flex items-center gap-1 text-xs text-muted-foreground"><CalendarClock className="size-3.5" />Routine</div>}
-              {turn.prompt}
+              {turn.prompt.startsWith(teamRequest) ? <details>
+                <summary className="cursor-pointer">Plan · {turn.prompt.split("\n\nGoal · ").at(-1)?.slice(0, 120)}</summary>
+                {turn.prompt}
+              </details> : turn.prompt}
             </div>}
-            <ResponseRow terminal={terminal} inspect={() => {
+            <ResponseRow planned={data.delegations.some(d => d.planSource && d.turnId === turn.id)} terminal={terminal} inspect={() => {
                 follow.current = true; setSource(undefined); choose(turn.taskId); setActivity(false); setTerminal(true);
               }} reviewCommand={approval ? () => selectCommand(approval.id) : undefined} turn={turn} retry={retry} agent={byId.get(turn.agent)!} helper={helpers.has(turn.taskId)}
               save={save} busy={busy} activity={activity} onMission={onMission} />
@@ -643,7 +665,10 @@ function Conversation({ history, terminal, setTerminal, data, current, task, cho
       </div>
     </div>
 
-    {!activity && <div className="mx-auto max-h-[48dvh] w-full max-w-3xl shrink-0 overflow-y-auto px-3 pb-4 md:px-7">
+    {!activity && planChild && <p className="border-t p-3 text-center text-xs text-muted-foreground">
+      One approved run. Return to the parent task to review the plan or start a new task for follow-up work.
+    </p>}
+    {!activity && !planChild && <div className="mx-auto max-h-[48dvh] w-full max-w-3xl shrink-0 overflow-y-auto px-3 pb-4 md:px-7">
       {!preview.local && !preview.warning && !!held.size && <p role="status" className="mb-2 max-h-[12dvh] overflow-y-auto text-xs text-muted-foreground wrap-anywhere">
         {Array.from(held, ([reason, names]) => names.join(", ") + " (" + reason + ")").join(". ")}. New messages will queue.
       </p>}
@@ -802,7 +827,7 @@ export function Residents({ roster = [], refreshRoster, cloud, onClose, onMissio
       ].includes(operation.action) ? { ...operation, project: data.project } : operation;
       const result = await request<{ id: string }>(thread, scoped);
       if (operation.action === "create" || operation.action === "group") select(result.id);
-      if (["organizeTask", "newTask", "checkpoint", "send", "retry"].includes(operation.action)) refreshRoster?.();
+      if (["organizeTask", "newTask", "checkpoint", "send", "retry", "coordinate"].includes(operation.action)) refreshRoster?.();
       if (operation.action === "newTask") choose(operation.generalId, result.id);
       if (operation.action === "settings") {
         configure(false);

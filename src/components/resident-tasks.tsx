@@ -82,7 +82,7 @@ function ThreadReview({ task, data, pending, busy, save, review, close }: Native
   </Dialog>;
 }
 
-function TaskTools({ data, task, busy, save }: Controls & { data: Snapshot; task: Task }) {
+function TaskTools({ data, task, busy, save, draftPlan }: Controls & { data: Snapshot; task: Task; draftPlan?: () => void }) {
   const [tool, show] = useState<"changes" | "delegate" | Task>();
   const agent = data.agents.find(a => a.id === task.thread);
   if (!agent) return null;
@@ -91,7 +91,7 @@ function TaskTools({ data, task, busy, save }: Controls & { data: Snapshot; task
     && data.agents.some(a => a.id !== agent.id && a.folder === agent.folder);
   const intervene = data.project && task.control?.state === "agent";
   const fresh = agent.runner === "native" && !!task.native;
-  if (!allowDelegate && !task.worktree && !fresh && !intervene && !tool) return null;
+  if (!draftPlan && !allowDelegate && !task.worktree && !fresh && !intervene && !tool) return null;
   const locked = busy || !canSend(task);
   const close = () => show(undefined);
   return <>
@@ -101,6 +101,7 @@ function TaskTools({ data, task, busy, save }: Controls & { data: Snapshot; task
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-52">
         {task.worktree && <DropdownMenuItem onSelect={() => show("changes")}><GitBranch />Changes</DropdownMenuItem>}
+        {draftPlan && <DropdownMenuItem disabled={locked} onSelect={draftPlan}><GitFork />Draft team plan</DropdownMenuItem>}
         {allowDelegate && <DropdownMenuItem disabled={locked} onSelect={() => show("delegate")}><GitFork />Delegate to helpers</DropdownMenuItem>}
         {intervene && <DropdownMenuItem disabled={busy} onSelect={() => {
           if (!task.control || !data.project) return;
@@ -120,7 +121,9 @@ function TaskTools({ data, task, busy, save }: Controls & { data: Snapshot; task
   </>;
 }
 
-export function TaskBar({ data, task, choose, jump, busy, save, history }: Controls & Navigation & {
+export function TaskBar({ data, task, choose, jump, busy, save, history, draftPlan, visit }: Controls & Navigation & {
+  draftPlan?: () => void;
+  visit: (thread: string, id: string, project?: string, turnId?: string) => void;
   task: Task; choose: (id: string) => void; history?: () => void;
 }) {
   // Keep the revision that the operator started editing, even as snapshots refresh.
@@ -171,7 +174,7 @@ export function TaskBar({ data, task, choose, jump, busy, save, history }: Contr
       evidence: "", decisions: "", nextActions: "", latestTurnId: null, worktree: null, native: null, reasoning: "auto",
     })}><Plus />New task</Button>
     <Button variant="ghost" size="sm" aria-label="Checkpoint" title="Checkpoint" disabled={busy} onClick={() => edit(task)}><Flag /><span className="hidden sm:inline">Checkpoint</span></Button>
-    <TaskTools key={task.id} task={task} data={data} busy={busy} save={save} />
+    <TaskTools draftPlan={draftPlan} key={task.id} task={task} data={data} busy={busy} save={save} />
     {editing && <Dialog open onOpenChange={open => { if (!busy && !open) edit(undefined); }}>
       <DialogContent className="max-h-[94dvh] overflow-y-auto sm:max-w-lg">
         <form className="grid min-w-0 gap-4" onSubmit={async e => {
@@ -199,6 +202,13 @@ export function TaskBar({ data, task, choose, jump, busy, save, history }: Contr
               onChange={e => edit({ ...editing, title: e.target.value })} />
             {editing.id && <span className="font-mono text-xs text-muted-foreground wrap-anywhere">{editing.id}</span>}
           </div>
+          {editing.plan?.state === "saved" && <div className="flex min-w-0 flex-wrap gap-1">
+            {editing.plan.steps.filter(step => step.status === "completed").map(step =>
+              <Button key={step.turnId} type="button" size="sm" variant="outline" disabled={!step.available}
+                onClick={() => step.taskId && visit(step.route.id, step.taskId, data.project ?? undefined, step.turnId)}>
+                <span className="truncate">{step.helper} reply</span>
+              </Button>)}
+          </div>}
           {editing.id && latest && <section className="min-w-0 rounded-lg bg-muted p-3 text-xs">
             <div className="mb-1 flex items-center justify-between gap-2">
               <h3 className="font-medium">Latest completed reply</h3>

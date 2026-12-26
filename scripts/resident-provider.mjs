@@ -30,7 +30,7 @@ function checkpoint(turn, task) {
 
 // Portable context is reconstructed on every invocation. Never resume a CLI
 // session across model changes or reuse a private session in a room.
-function context({ agent, turn, history, agentNames = {}, task, facts = [], canProposeForge }) {
+function context({ agent, turn, history, agentNames = {}, task, facts = [], canProposeForge, canProposePlan }) {
   const group = turn.thread !== agent.id;
   const saved = checkpoint(turn, task);
   const references = group ? [] : facts.filter(fact => fact.thread === turn.thread)
@@ -39,6 +39,12 @@ function context({ agent, turn, history, agentNames = {}, task, facts = [], canP
   const instructions = [
     `You are ${agent.name}, a persistent Agent Deck agent. Current UTC time: ${new Date().toISOString()}.`,
     agent.instructions,
+    canProposePlan &&
+      'Only propose work. Return one fenced lead-plan block with valid JSON of this form ' +
+      '{"goal":"short goal","budget":1,"steps":[{"helper":"exact name","brief":"self-contained scope and expected evidence","after":[]}]}. ' +
+      'Choose 1–3 distinct available specialists. Budget equals step count. Use earlier step numbers starting at 1 in after. ' +
+      'Dependencies control timing only. Prefer independent checks. Omit private details. Limit each brief to 4,000 characters. ' +
+      'Do not use tools, assign work or make changes. Only the operator can approve runs.',
     canProposeForge &&
       "When asked to propose an assignment to Forge, include one fenced code block labelled forge-brief. Inside, write only the self-contained scope, limits and expected evidence. Omit private context and secrets. This is a proposal only. The operator reviews it and decides whether to send.",
     group ? "This is a group discussion. Build on the previous speakers' contributions and give your own answer once."

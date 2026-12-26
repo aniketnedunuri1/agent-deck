@@ -103,7 +103,15 @@ export function changeControl(db,body,now) {
 // turns always keep their locks, including during takeover and lease expiry.
 export const dispatchable = `WITH eligible AS (
   SELECT t.rowid AS position,t.* FROM turns t LEFT JOIN session_controls c ON c.taskId=t.taskId
-  WHERE t.status='queued' AND ((c.owner IS NULL AND t.controllerRevision IS NULL)
+  WHERE t.status='queued'
+    AND NOT EXISTS (
+      SELECT 1 FROM plan_steps s JOIN lead_plans p ON p.parent=s.parent
+      JOIN tasks k ON k.id=p.parent JOIN agents lead ON lead.id=k.thread
+      LEFT JOIN session_controls pc ON pc.taskId=p.parent
+      WHERE s.turnId=t.id AND (p.state<>'active' OR lead.paused OR pc.owner IS NOT NULL
+        OR EXISTS (SELECT 1 FROM plan_dependencies d JOIN turns prior ON prior.id=d.prerequisite
+                   WHERE d.step=t.id AND prior.status<>'completed')))
+    AND ((c.owner IS NULL AND t.controllerRevision IS NULL)
     OR (c.owner IS NOT NULL AND c.expires>? AND c.revision=t.controllerRevision))
 )`;
 
@@ -113,6 +121,13 @@ export function sessionRows(db,now) {
     ${sessionTitle} AS title,k.thread,k.project,k.general,k.pinned,k.archived,
     json_extract(a.profile,'$.name') AS owner,json_extract(a.profile,'$.provider') AS provider,
     a.paused, c.owner IS NOT NULL AS held,c.expires, n.state AS native,
+    (SELECT CASE WHEN child.status='running' THEN 'running'
+                 WHEN plan.state='paused' OR a.paused OR c.owner IS NOT NULL THEN 'paused'
+                 ELSE 'queued' END
+       FROM plan_steps step JOIN turns child ON child.id=step.turnId
+       JOIN lead_plans plan ON plan.parent=step.parent
+       WHERE step.parent=k.id AND child.status IN ('queued','running')
+       ORDER BY child.status='running' DESC LIMIT 1) AS teamStatus,
     EXISTS(SELECT 1 FROM command_reviews r JOIN turns t ON t.id=r.turnId
       WHERE t.taskId=k.id AND t.status='running' AND t.cancelled=0 AND r.allowed IS NULL AND r.expires>?) AS reviewing,
     (SELECT max(createdAt) FROM turns WHERE taskId=k.id) AS updatedAt,
@@ -125,10 +140,12 @@ export function sessionRows(db,now) {
     WHERE k.project=json_extract(a.profile,'$.folder') OR EXISTS
       (SELECT 1 FROM resident_projects p WHERE p.agent=a.id AND p.folder=k.project)
     ORDER BY updatedAt DESC,k.rowid DESC`).all(now);
-  return rows.map(({paused,held,expires,native,reviewing,status,updatedAt,...row})=>({
+  return rows.map(({paused,held,expires,native,reviewing,status,teamStatus,updatedAt,...row})=>({
     ...row,updatedAt:updatedAt ?? 0,
     control:!held ? "agent" : expires<=now ? "expired" : "operator",
-    status:reviewing ? "approval" : status==="running" ? status : native==="blocked" ? "blocked" :
-      status==="queued" && paused ? "paused" : status ?? "idle",
+    // A finished proposal is still active while the approved team works.
+    status:reviewing ? "approval" : status==="running" || teamStatus==="running" ? "running" :
+      native==="blocked" ? "blocked" : status==="queued" ? (paused ? "paused" : "queued") :
+      teamStatus ?? status ?? "idle",
   }));
 }

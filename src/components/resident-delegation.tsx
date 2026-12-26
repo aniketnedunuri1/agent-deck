@@ -3,6 +3,7 @@ import { ArrowUpLeft, ExternalLink, LoaderCircle, Server } from "lucide-react";
 import { toast } from "sonner";
 import type { Delegation, Resident, Save, Snapshot, Task } from "@/lib/residents";
 import { previewRoutes, providers } from "./resident-routing";
+import { PlanReview } from "./resident-plan";
 import { Button } from "./ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "./ui/dialog";
 import { Label } from "./ui/label";
@@ -50,13 +51,14 @@ export function DelegationBar(props: Props) {
   const sharedProject = data.agents.filter(a => a.name.toLowerCase() === "forge" &&
     data.project && a.projects.includes(data.project)).length === 1;
   const canPropose = data.personal && props.agent.name.toLowerCase() === "commando" && !assignment && !task.forgeBrief;
-  if (!canPropose && !parent && !children.length && !task.forgeBrief) return null;
+  if (!task.plan && !task.proposal && !canPropose && !parent && !children.length && !task.forgeBrief) return null;
   return <div className="flex min-w-0 shrink-0 items-center gap-1 overflow-x-auto border-b px-3 py-1 sm:px-5">
     {parent ? <Button variant="link" className="max-w-full px-0" size="sm" disabled={!parent.available}
-      onClick={() => visit(parent.parentThread, parent.parentTaskId, data.project ?? undefined, parent.sourceTurnId ?? undefined)}>
+      onClick={() => visit(parent.parentThread, parent.parentTaskId, data.project ?? undefined, parent.sourceTurnId ?? parent.planSource)}>
       <ArrowUpLeft /><span className="truncate">{parent.available
         ? "Parent task · " + name(parent.parentThread) : "Parent task in another workspace"}</span>
     </Button> : <>
+      {(task.plan || task.proposal) && <PlanReview {...props} />}
       {canPropose && !sharedProject && <Dialog>
         <DialogTrigger asChild><Button variant="outline" size="sm">Set up Forge</Button></DialogTrigger>
         <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-lg">
@@ -74,7 +76,7 @@ export function DelegationBar(props: Props) {
       {(task.forgeBrief || assignment) && <ForgeReview key={assignment?.turnId ?? task.latestTurnId}
         {...props} assignment={assignment} />}
       <div className="flex min-w-0 shrink-0 items-center gap-1">
-        {children.filter(d => !d.sourceTurnId).reverse().map(child => {
+        {children.filter(d => !d.sourceTurnId && !d.planSource).reverse().map(child => {
           const running = child.status === "running";
           const detail = running && child.activity.split("\n").at(-1);
           return <Button key={child.childTaskId} variant="outline" size="xs" disabled={busy || !child.available}

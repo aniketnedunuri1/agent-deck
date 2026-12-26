@@ -21,22 +21,26 @@ export function installDelegation(db) {
 
 export function delegationsFor(db, thread, project) {
   return db.prepare(`WITH mine AS (SELECT id FROM tasks WHERE thread=? AND project=?)
-    SELECT p.thread AS parentThread,d.parentTaskId,c.thread AS childThread,d.childTaskId,
+    SELECT lp.source AS planSource,p.thread AS parentThread,d.parentTaskId,c.thread AS childThread,d.childTaskId,
       d.turnId,t.status,t.activity,f.sourceTurnId,
       CASE WHEN f.childTaskId IS NOT NULL AND t.status='completed' THEN substr(t.answer,1,500) END AS excerpt,
-      CASE WHEN f.childTaskId IS NOT NULL THEN
+      CASE WHEN f.childTaskId IS NOT NULL OR s.turnId IS NOT NULL THEN
         (json_extract(a.profile,'$.folder')=p.project OR EXISTS (SELECT 1 FROM resident_projects WHERE agent=a.id AND folder=p.project))
         AND (json_extract(b.profile,'$.folder')=c.project OR EXISTS (SELECT 1 FROM resident_projects WHERE agent=b.id AND folder=c.project))
       ELSE
       json_extract(a.profile,'$.folder')=p.project AND json_extract(b.profile,'$.folder')=c.project END AS available
     FROM delegations d JOIN turns t ON t.id=d.turnId
     JOIN tasks p ON p.id=d.parentTaskId JOIN tasks c ON c.id=d.childTaskId
+    LEFT JOIN plan_steps s ON s.turnId=t.id
+    LEFT JOIN lead_plans lp ON lp.parent=s.parent
     LEFT JOIN forge_assignments f ON f.childTaskId=d.childTaskId
     JOIN agents a ON a.id=p.thread JOIN agents b ON b.id=c.thread
     WHERE (d.parentTaskId IN mine OR d.childTaskId IN mine) AND c.project=p.project
       AND d.rowid=(SELECT max(rowid) FROM delegations WHERE childTaskId=d.childTaskId)
-    ORDER BY d.rowid`).all(thread,project).map(({excerpt,...row})=>({
+    ORDER BY d.rowid`).all(thread,project).map(({excerpt,planSource,...row})=>({
+      ...(planSource && {planSource}),
       ...row,available:!!row.available,
+      ...(planSource && !row.available && {activity:""}),
       ...(excerpt && row.available && thread===row.parentThread ? {result:excerpt} : {}),
     }));
 }
@@ -46,14 +50,14 @@ export function hasPendingDelegation(db, thread) {
     JOIN tasks p ON p.id=d.parentTaskId WHERE p.thread=? AND t.status IN ('queued','running') LIMIT 1`).get(thread);
 }
 
-function checkCapacity(db, parentTaskId, helpers) {
+export function checkCapacity(db, parentTaskId, helpers) {
   const pending = db.prepare(`SELECT t.agent FROM delegations d JOIN turns t ON t.id=d.turnId
     WHERE d.parentTaskId=? AND t.status IN ('queued','running')`).all(parentTaskId);
   if (pending.length + helpers.length > 3) throw new Error("Keep at most three pending delegations per task.");
   if (pending.some(row=>helpers.includes(row.agent))) throw new Error("That helper already has a pending delegation for this task.");
 }
 
-function link(db, parentTaskId, childTaskId, request, requestId = null) {
+export function link(db, parentTaskId, childTaskId, request, requestId = null) {
   // Reopen the parent too, including when retrying a previous assignment.
   db.prepare("UPDATE tasks SET archived=0 WHERE id=? AND archived=1").run(parentTaskId);
   db.prepare(`INSERT INTO delegations(turnId,parentTaskId,childTaskId,requestId)

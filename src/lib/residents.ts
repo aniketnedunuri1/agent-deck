@@ -66,7 +66,22 @@ export type ForgeRoute = Pick<Resident, "id" | "provider" | "model" | "runner" |
   writeGrant: string | null;
   personal: Pick<Personal, "model" | "effort"> | null;
 };
+type Specialist = Pick<Resident, "id" | "name" | "provider" | "model" | "instructions">;
+type Brief = { helper: string; brief: string; after: number[]; route?: Specialist; effort?: string };
+export type Proposal = { goal: string; budget: number; steps: Brief[] };
+export type LeadPlan = Omit<Proposal, "steps"> & {
+  source: string; remaining: number; revision: number;
+  state: "active" | "paused" | "cancelled" | "completed" | "incomplete" | "saved";
+  events: { decision: string; at: number }[];
+  steps: (Omit<Required<Brief>, "route"> & {
+    route: Omit<Specialist, "instructions">;
+    available: boolean; turnId: string; taskId?: string; status: Turn["status"];
+    activity?: string; error?: string; excerpt?: string;
+  })[];
+};
 export type Task = {
+  proposal?: Proposal;
+  plan?: LeadPlan;
   pinned?: 0 | 1;
   archived?: 0 | 1;
   forgeBrief?: string;
@@ -124,6 +139,7 @@ export type Turn = {
   rating: number | null;
 };
 export type Delegation = {
+  planSource?: string;
   sourceTurnId: string | null;
   result?: string;
   available: boolean;
@@ -156,6 +172,9 @@ export type Snapshot = {
 };
 type ExpectedRoute = Pick<Profile, "folder" | "provider" | "model" | "runner" | "permissions">;
 export type Action =
+  | { action: "coordinate"; decision: "approve" | "pause" | "resume" | "cancel" | "save"; thread: string; taskId: string;
+      project: string; source: string; controlRevision?: number; revision?: number; request?: string; plan?: Proposal;
+      checkpointRevision?: number; summary?: string }
   | { action: "revokeWrite" | "limitFolder"; thread: string; project: string; writeGrant: string }
   | { action: "workspace" | "cancelWorkspaceReview"; thread: string; taskId: string; project: string; controlRevision?: number;
       step: WorkspaceStep; request: string; decision?: string }

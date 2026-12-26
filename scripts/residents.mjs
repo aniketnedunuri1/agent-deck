@@ -7,6 +7,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as sleep } from "node:timers/promises";
 import { executeTurn, hostMemory, memorySample } from "./resident-execution.mjs";
+import { attachPlans, coordinate, installPlans, planFor, planStep } from "./resident-plans.mjs";
 import { assignForge, assignmentFor, forgeBrief, installAssignments, delegate, delegationsFor, hasPendingDelegation, installDelegation, linkRetry } from "./resident-delegation.mjs";
 import { installProjects, grantProject, revokeProject, projectsFor, selectedProject } from "./resident-projects.mjs";
 import { installThreads, accountKey, checkNative, nativeSession, nativeState, resetNative, blockNative } from "./resident-threads.mjs";
@@ -18,7 +19,7 @@ import { initWorktrees, prepareWorktree, validateWorktree, getWorktree, finishWo
 import { capture, finishCleanup, prTarget, updateExistingPR, workspaceAction } from "./resident-delivery.mjs";
 import { localLocation, lookupPull } from "./resident-location.mjs";
 import { personalSkillNames } from "./resident-skills.mjs";
-import { isContinuation, routePrompt, suggestPR } from "./resident-routing.mjs";
+import { isContinuation, routePrompt, suggestPR, teamRequest } from "./resident-routing.mjs";
 import { changeTask, continuationContext, ensureGeneral, factsFor, installTasks, projectFor, taskContext, taskForSend, tasksFor } from "./resident-tasks.mjs";
 import { authorizeSend, changeControl, dispatchable, installSessions, invalidateSessions, sessionControl, sessionRows } from "./resident-sessions.mjs";
 import { activeGrant, checkWrite, decideCommand, installApprovals, pendingCommands, rememberWrites, requestCommand, revokeWrites } from "./resident-approvals.mjs";
@@ -138,6 +139,7 @@ function open() {
   db.exec("CREATE TABLE IF NOT EXISTS folder_limits(grantId TEXT PRIMARY KEY REFERENCES write_grants(id) ON DELETE CASCADE)");
   installProjects(db);
   installAssignments(db);
+  installPlans(db);
   initWorktrees(db);
   db.exec(`CREATE TABLE IF NOT EXISTS resident_pull_checks(
     project TEXT, repo TEXT, branch TEXT, number INTEGER, head TEXT, checkedAt INTEGER NOT NULL,
@@ -235,6 +237,7 @@ export function snapshot(thread,requestedProject,controller) {
       const writeGrant=direct && !cloud ? activeGrant(db,thread,project,accountKey) : null;
       const approvals=direct && online && !cloud ? pendingCommands(db,thread,project,now) : [];
       const folderOnly=!!writeGrant && !!db.prepare("SELECT 1 FROM folder_limits WHERE grantId=?").get(writeGrant);
+      if (!cloud && direct) attachPlans(db,tasks,turns,delegations,thread,project);
       let forge=null;
       if (!cloud && direct?.name.toLowerCase()==="commando") {
         const byTurn=new Map(turns.map(t=>[t.id,t]));
@@ -449,7 +452,9 @@ function statusText(db, thread, taskId, project) {
   const assignment = db.prepare(`SELECT t.status,t.id FROM forge_assignments f
     JOIN delegations d ON d.childTaskId=f.childTaskId JOIN turns t ON t.id=d.turnId
     WHERE f.parentTaskId=? ORDER BY d.rowid DESC LIMIT 1`).get(taskId);
-  return [task.title, counts.map(c=>c.n+" "+c.status).join(" · ") || "No pending turns",
+  const plan=planFor(db,taskId);
+  return [task.title, plan && ["Plan · "+plan.state+" · "+plan.remaining+"/"+plan.budget+" runs unspent",
+    ...plan.steps.map(s=>s.helper+" · "+s.status+" · "+s.turnId)].join("\n"), counts.map(c=>c.n+" "+c.status).join(" · ") || "No pending turns",
     assignment && "Forge assignment · " + assignment.status + " · " + assignment.id,
     ...[["Objective",task.objective],["Progress",task.progress],["Evidence",task.evidence],
       ["Pending decisions",task.decisions],["Next actions",task.nextActions],
@@ -502,6 +507,8 @@ function enqueue(db, thread, members, prompt, source, now, request=randomUUID(),
         "",route.reason,1,"completed",statusText(db,thread,taskId,options.project),"",null,profile.model,"exec",null,controlRevision,null,null,null);
       return;
     }
+    check(!db.prepare(`SELECT 1 FROM delegations d JOIN plan_steps s ON d.turnId=s.turnId WHERE d.childTaskId=?`).get(taskId),
+      "Plan tasks are limited to the approved run. Start a separate task for new work.");
     check(!cliOnly || profile.provider !== "compatible","CLI only is enabled. Switch the API agent to a CLI before sending.");
     if (route.blocked && source !== "routine") throw new Error(route.blocked);
     check((options.runner ?? "exec")===runner && (!retry || retry.runner===runner),
@@ -637,6 +644,10 @@ function apply(db, body, now) {
     resetNative(db,taskId,body.revision);
     return taskId;
   }
+  if (action==="coordinate" && !cloud) {
+    authorizeSend(db,field(body.taskId,"task",64,true),now,body);
+    return coordinate(db,body,now,{enqueue,field,check});
+  }
   if (action==="assignForge") {
     authorizeSend(db,field(body.taskId,"task",64,true),now,body);
     const route=forgeRoute(db,field(body.thread,"agent",64,true),field(body.project,"project",4096,true));
@@ -759,6 +770,7 @@ function apply(db, body, now) {
     const t = db.prepare("SELECT * FROM turns WHERE id=?").get(field(body.id,"turn",64,true));
     check(t,"Turn not found.");
     if (action === "retry") {
+      check(!planStep(db,t.id),"Plan attempts cannot be retried. Review a new plan in a new task.");
       authorizeSend(db,t.taskId,now,body);
       check(["failed","stopped"].includes(t.status),"Only stopped or failed turns can be retried.");
       // Suppress duplicate retries in flight. A completed retry must not make
@@ -868,7 +880,7 @@ function schedule(db, now) {
 // lock. Parallelism is opt-in via Native direct tasks. A room, routine,
 // generic helper or classic CLI turn still uses the original agent-wide lock.
 function candidate(db, now) {
-  return db.prepare(`${dispatchable} SELECT t.id AS job,t.taskId,t.thread,t.agent,t.provider,t.model,t.prompt,t.source,t.permissions,t.profileModel,t.runner,t.accountKey,t.writeGrant,t.routeContext,a.* FROM eligible t JOIN agents a ON t.agent=a.id
+  return db.prepare(`${dispatchable} SELECT t.id AS job,t.taskId,t.thread,t.agent,t.provider,t.model,t.prompt,t.effort,t.source,t.permissions,t.profileModel,t.runner,t.accountKey,t.writeGrant,t.routeContext,a.* FROM eligible t JOIN agents a ON t.agent=a.id
     WHERE a.paused=0
     AND (a.runDay IS NOT ? OR json_extract(a.profile,'$.dailyLimit') IS NULL
       OR a.attempts < json_extract(a.profile,'$.dailyLimit'))
@@ -897,6 +909,12 @@ function bindProject(db,agent,row) {
 
 function verifyLaunch(db,agent,row) {
   bindProject(db,agent,row);
+  const step=planStep(db,row.job ?? row.id);
+  if (step) check(!cloud && row.project===step.project && step.route.id===row.agent &&
+    step.route.provider===row.provider && step.route.model===row.model && step.route.name===agent.name &&
+    step.route.instructions===agent.instructions && step.brief===row.prompt &&
+    row.runner==="exec" && !row.writeGrant && step.effort===row.effort,
+    "Reviewed specialist or brief changed. Request a new plan.");
   if (row.routeContext!=null) {
     check(continuationContext(db,row.taskId).version===row.routeContext,
       "Task context changed. Review the follow-up before sending.");
@@ -952,6 +970,12 @@ function claim(db, now) {
     WHERE id=? RETURNING ${turnFields}`).get(row.taskId,row.job);
   turn.permissions = agent.permissions;
   db.prepare("UPDATE agents SET runDay=?, attempts=? WHERE id=?").run(day(now),++agent.runsToday,agent.id);
+  if (planStep(db,turn.id)) {
+    // Never forward checkpoint edits, notes, facts, sibling outputs or task history.
+    agent.memory="";
+    agent.routine="";
+    return {agent,turn,history:[],facts:[],agentNames:{}};
+  }
   const history = db.prepare(`SELECT id,taskId,thread,agent,status,substr(prompt,1,4000) AS prompt,
     substr(answer,1,8000) AS answer FROM turns WHERE taskId=? AND status='completed' AND local=0
     ORDER BY coalesce(dispatchOrder,rowid) DESC LIMIT 30`).all(turn.taskId).reverse();
@@ -961,10 +985,13 @@ function claim(db, now) {
     agent.memory = "";
     agent.routine = "";
   }
-  const canProposeForge = !cloud && agent.name.toLowerCase()==="commando" && turn.source==="user" &&
+  const canProposePlan = !cloud && turn.prompt.startsWith(teamRequest) && turn.source==="user" &&
+    turn.thread===agent.id && !db.prepare(`SELECT 1 FROM delegations WHERE childTaskId=?
+      UNION ALL SELECT 1 FROM lead_plans WHERE parent=? LIMIT 1`).get(turn.taskId,turn.taskId);
+  const canProposeForge = !canProposePlan && !cloud && agent.name.toLowerCase()==="commando" && turn.source==="user" &&
     turn.thread===agent.id && !db.prepare(`SELECT 1 FROM delegations WHERE childTaskId=?
       UNION ALL SELECT 1 FROM forge_assignments WHERE parentTaskId=? LIMIT 1`).get(turn.taskId,turn.taskId);
-  return {agent,turn,history,agentNames,...context,...(canProposeForge && {canProposeForge:true})};
+  return {agent,turn,history,agentNames,...context,...(canProposePlan && {canProposePlan:true}),...(canProposeForge && {canProposeForge:true})};
 }
 
 async function perform(db, work, controller, runTurn, now, remote) {

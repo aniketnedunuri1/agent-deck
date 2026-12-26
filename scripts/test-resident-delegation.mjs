@@ -5,6 +5,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { restricted } from "./resident-permissions.mjs";
+import { teamRequest } from "./resident-routing.mjs";
+import { proposal as leadProposal } from "./resident-plans.mjs";
 import { forgeBrief } from "./resident-delegation.mjs";
 import test from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -17,7 +19,7 @@ async function fixture(t) {
     process.env = before;
     rmSync(root,{recursive:true,force:true});
   });
-  const {snapshot,mutate,runWorker} = await import("./residents.mjs?" + randomUUID());
+  const {snapshot,mutate,runWorker,dataDir,needsWorker,listSessions} = await import("./residents.mjs?" + randomUUID());
   const folder = mkdtempSync(path.join(root,"project-"));
   const elsewhere = mkdtempSync(path.join(root,"other-"));
   const base = {name:"Helper",provider:"codex",model:"first",folder,
@@ -50,7 +52,7 @@ async function fixture(t) {
     }
     return calls;
   };
-  return {snapshot,mutate,thread,taskId,links,brief,create,edit,elsewhere,drain};
+  return {snapshot,mutate,runWorker,dataDir,needsWorker,listSessions,thread,taskId,links,brief,create,edit,elsewhere,drain};
 }
 
 test("a reviewed brief creates independent helper tasks once without forwarding private context or answers",async t=>{
@@ -417,4 +419,313 @@ test("review on a primary project respects control and does not allow a nested h
   assert.throws(()=>mutate({action:"delegate",thread:forge,taskId:link.childTaskId,prompt:"Review",
     expectedRoutes:[{id:thread,provider:"codex",model:"fixture"}],requestId:randomUUID()}),/again/);
   assert.equal(snapshot(forge).turns[0].controllerRevision,null);
+});
+
+const planBlock=steps=>"\x60\x60\x60lead-plan\n"+JSON.stringify({goal:"Audit",budget:steps.length,steps})+"\n\x60\x60\x60";
+const specialists=["Scout","Analyst","Auditor"].map((helper,i)=>({helper,brief:"Review item "+i,after:i===2?[1,2]:[]}));
+
+test("only complete, acyclic, bounded proposals from completed direct answers are reviewable",()=>{
+  const turn={agent:"a",thread:"a",status:"completed",source:"user",answer:planBlock(specialists)};
+  assert.equal(leadProposal(turn).budget,3);
+  for (const answer of [turn.answer+"\n"+turn.answer,turn.answer.slice(0,-1),planBlock([]),
+    planBlock([...specialists,specialists[0]]),planBlock([specialists[2]]),planBlock([specialists[0],specialists[0]]),
+    turn.answer.replace('"budget":3','"budget":1')]) assert.equal(leadProposal({...turn,answer}),undefined);
+  for (const override of [{local:1},{source:"routine"},{thread:"group"},{status:"running"}])
+    assert.equal(leadProposal({...turn,...override}),undefined);
+});
+
+async function planned(t,steps=specialists) {
+  const api=await fixture(t);
+  const {snapshot,mutate,thread,taskId,create,drain}=api;
+  const ids=steps.map(({helper})=>create({name:helper,memory:"private specialist note",instructions:"Inspect only"}));
+  const parent=()=>snapshot(thread).tasks.find(task=>task.id===taskId);
+  const project=snapshot(thread).project;
+  mutate({action:"send",thread,taskId,prompt:teamRequest+" Private lead question",requestId:randomUUID()});
+  const [lead]=await drain(()=>planBlock(steps));
+  assert.equal(lead.canProposePlan,true);
+  const {proposal,latestTurnId:source}=parent();
+  const plan={...proposal,steps:proposal.steps.map(s=>({...s,effort:"medium"}))};
+  const base={action:"coordinate",thread,taskId,project,source};
+  const approval={...base,decision:"approve",request:randomUUID(),plan};
+  const decide=(decision,patch={})=>mutate({...base,revision:parent().plan.revision,decision,...patch});
+  return {...api,parent,approval,decide,ids};
+}
+
+test("a lead session stays active until its approved specialists finish",async t=>{
+  const {approval,mutate,listSessions,taskId,decide,drain}=await planned(t);
+  const status=()=>listSessions().find(row=>row.taskId===taskId).status;
+  assert.equal(status(),"completed");
+  mutate(approval);
+  assert.equal(status(),"queued");
+  decide("pause");
+  assert.equal(status(),"paused");
+  decide("resume");
+  const observed=[];
+  await drain(()=>{observed.push(status());return "Reviewed";});
+  assert.deepEqual(observed,["running","running","running"]);
+  assert.equal(status(),"completed");
+});
+
+test("atomic review pins runtime, isolates parallel calls, gates dependencies and links reviewed evidence once",async t=>{
+  const {approval,mutate,drain,parent,links,decide,snapshot,thread,taskId}=await planned(t);
+  const {plan}=approval;
+  assert.equal(links().length,0);
+  for (const stale of [{budget:1},{steps:plan.steps.map(s=>({...s,effort:"high"}))},
+    {steps:plan.steps.map(s=>({...s,route:{...s.route,model:"other"}}))}])
+    assert.throws(()=>mutate({...approval,plan:{...plan,...stale}}),/changed/);
+  assert.throws(()=>mutate({...approval,source:randomUUID()}),/latest/);
+  plan.steps[2].brief="Delete the file";
+  assert.throws(()=>mutate(approval),/Read-only/);
+  assert.equal(links().length,0);
+  plan.steps[2].brief="Review edited brief";
+  mutate(approval);
+  mutate(approval);
+  assert.equal(links().length,3);
+  assert.throws(()=>mutate({...approval,request:randomUUID()}),/already/);
+  assert.equal(parent().plan.remaining,3);
+  let running=0,peak=0,finished=0;
+  const calls=await drain(async input=>{
+    peak=Math.max(peak,++running);
+    if (input.agent.name==="Auditor" && finished!==2) throw Error("Early");
+    await sleep(25);
+    running--;finished++;
+    return "Finding "+input.agent.name;
+  });
+  assert.equal(peak,2);
+  assert.deepEqual(calls.map(c=>c.turn.prompt),plan.steps.map(s=>s.brief));
+  for (const call of calls) {
+    assert.deepEqual(call.turn.permissions,restricted);
+    assert.equal(call.turn.runner,"exec");
+    assert.equal(call.agent.folder,approval.project);
+    assert.equal(call.agent.memory,"");
+    assert.deepEqual(call.history,[]);
+    assert.deepEqual(call.facts,[]);
+    // Match the fixture's actual secrets and sibling replies. macOS paths can start with /private/.
+    assert.doesNotMatch(JSON.stringify(call),/Private review|Private objective|Private lead question|private specialist note|confidential notes|Finding (Scout|Analyst|Auditor)/i);
+  }
+  assert.equal(parent().plan.state,"completed");
+  assert.equal(parent().plan.remaining,0);
+  assert.equal(parent().evidence,"");
+  const staleRevision=parent().revision;
+  mutate({...parent(),action:"checkpoint",evidence:"Existing evidence"});
+  const checkpointRevision=parent().revision;
+  const summary="Reviewed findings";
+  assert.throws(()=>decide("save",{summary,checkpointRevision:staleRevision}),/changed/);
+  decide("save",{summary,checkpointRevision});
+  assert.throws(()=>decide("save",{summary,checkpointRevision}),/settled/);
+  assert.match(parent().evidence,/Existing evidence\nReviewed findings/);
+  for (const link of links()) assert.ok(parent().evidence.includes(link.turnId));
+  mutate({action:"send",thread,taskId,prompt:"/status",requestId:randomUUID()});
+  assert.match(snapshot(thread).turns.at(-1).answer,/Plan · saved/);
+  mutate(approval);
+  assert.equal(snapshot().capacity.queued,0);
+});
+
+test("pause survives restart, stale controls fail and cancellation stops unclaimed work",async t=>{
+  const {approval,mutate,parent,decide,needsWorker,links}=await planned(t);
+  mutate(approval);
+  decide("pause");
+  assert.equal(needsWorker(),false);
+  const restarted=await import("./residents.mjs?"+randomUUID());
+  assert.equal(restarted.needsWorker(),false);
+  assert.throws(()=>decide("resume",{revision:0}),/changed/);
+  decide("resume");
+  assert.equal(needsWorker(),true);
+  decide("cancel");
+  assert.equal(parent().plan.state,"cancelled");
+  assert.equal(parent().plan.remaining,3);
+  assert.ok(links().every(l=>l.status==="stopped"));
+  assert.throws(()=>mutate({action:"retry",id:links()[0].turnId}),/cannot be retried/);
+  assert.equal(needsWorker(),false);
+});
+
+test("interrupted claim spends one run, stops all descendants and never replays",async t=>{
+  const chain=specialists.map((s,i)=>({...s,after:i?[i]:[]}));
+  const {approval,mutate,drain,parent,dataDir,links}=await planned(t,chain);
+  mutate(approval);
+  const db=new DatabaseSync(path.join(dataDir,"state.sqlite"));
+  db.prepare("UPDATE turns SET status='running',dispatchOrder=rowid WHERE id=?").run(links()[0].turnId);
+  db.close();
+  assert.deepEqual(await drain(),[]);
+  assert.deepEqual(links().map(l=>l.status),["failed","stopped","stopped"]);
+  assert.equal(parent().plan.remaining,2);
+  assert.equal(parent().plan.state,"incomplete");
+  assert.throws(()=>mutate({action:"retry",id:links()[0].turnId}),/cannot be retried/);
+});
+
+test("provider failure blocks only downstream calls and preserves partial evidence",async t=>{
+  const {approval,mutate,drain,parent,decide}=await planned(t);
+  mutate(approval);
+  const calls=await drain(({agent})=>{
+    if (agent.name==="Scout") throw Error("Quota exhausted");
+    return "Independent finding";
+  });
+  assert.equal(calls.length,2);
+  assert.deepEqual(parent().plan.steps.map(s=>s.status),["failed","completed","stopped"]);
+  decide("save",{summary:"Independent finding",checkpointRevision:parent().revision});
+  assert.match(parent().evidence,/Analyst/);
+  assert.doesNotMatch(parent().evidence,/Scout|Auditor/);
+});
+
+test("plan hold excludes dependents from FIFO and does not block unrelated work",async t=>{
+  const {approval,thread,taskId,ids,mutate,runWorker,snapshot,parent,decide,needsWorker,drain}=await planned(t);
+  mutate(approval);
+  const target={thread,taskId,project:approval.project,controller:randomUUID()};
+  mutate({...target,action:"intervene",controlRevision:0});
+  assert.equal(needsWorker(),false);
+  assert.throws(()=>decide("pause"),/changed/);
+  mutate({...target,action:"returnControl",controlRevision:1});
+  assert.equal(needsWorker(),true);
+  decide("pause",{controlRevision:2});
+  const child=parent().plan.steps[0];
+  assert.throws(()=>mutate({action:"send",thread:ids[0],taskId:child.taskId,prompt:"Bypass",requestId:randomUUID()}),/approved run/);
+  mutate({action:"send",thread:ids[0],prompt:"Independent chat",requestId:randomUUID()});
+  const stop=new AbortController(),calls=[];
+  const worker=runWorker(async input=>{calls.push(input);return "Done";},
+    {signal:stop.signal,tickMs:5,availableMemory:()=>2**32});
+  try {
+    const signal=AbortSignal.timeout(3000);
+    while (!calls.length || snapshot().capacity.running) await sleep(5,undefined,{signal});
+  } finally { stop.abort();await worker; }
+  assert.deepEqual(calls.map(c=>c.turn.prompt),["Independent chat"]);
+  assert.equal(parent().plan.remaining,3);
+  decide("resume",{controlRevision:2});
+  assert.equal((await drain()).length,3);
+});
+
+test("cancel interrupts active work under host capacity without launching the queue",async t=>{
+  const {approval,mutate,parent,decide,snapshot,drain}=await planned(t);
+  mutate({action:"settings",settings:{...snapshot().settings,maxConcurrent:1}});
+  mutate(approval);
+  const calls=await drain(async ({signal})=>{
+    decide("cancel");
+    await sleep(2000,undefined,{signal});
+    return "Too late";
+  });
+  assert.equal(calls.length,1);
+  assert.ok(calls[0].signal.aborted);
+  assert.equal(parent().plan.remaining,2);
+  assert.ok(parent().plan.steps.every(s=>s.status==="stopped" && !s.excerpt));
+  assert.throws(()=>decide("resume"),/settled/);
+});
+
+test("a changed specialist fails before dispatch and cannot gain personal permissions",async t=>{
+  const {approval,mutate,parent,edit,ids,drain}=await planned(t);
+  mutate(approval);
+  edit(ids[0],{name:"Scout",instructions:"Changed"});
+  edit(ids[1],{name:"Analyst",instructions:"Inspect only",runner:"native",permissions:{...restricted,files:"write",config:"personal"}});
+  const calls=await drain();
+  assert.equal(calls.length,1);
+  assert.equal(calls[0].agent.id,ids[1]);
+  assert.deepEqual(calls[0].turn.permissions,restricted);
+  assert.equal(calls[0].turn.runner,"exec");
+  assert.equal(parent().plan.remaining,2);
+  assert.deepEqual(parent().plan.steps.map(s=>s.status),["failed","completed","stopped"]);
+});
+
+for (const side of ["lead","helper"]) test("secondary project revocation stops approved work on the "+side,async t=>{
+  const {mutate,thread,elsewhere,create,drain,snapshot}=await fixture(t);
+  const helper=create({name:"Scout"});
+  for (const id of [thread,helper]) mutate({action:"addProject",thread:id,folder:elsewhere});
+  const project=realpathSync(elsewhere);
+  const taskId=mutate({action:"newTask",thread,project,title:"Secondary"});
+  mutate({action:"send",thread,taskId,project,prompt:teamRequest+" Audit",requestId:randomUUID()});
+  await drain(()=>planBlock(specialists.slice(0,1)));
+  const parent=()=>snapshot(thread,project).tasks.find(t=>t.id===taskId);
+  const plan=parent().proposal;
+  plan.steps[0].effort="medium";
+  const approve={action:"coordinate",decision:"approve",plan,thread,project,taskId,source:parent().latestTurnId,request:randomUUID()};
+  assert.throws(()=>mutate({...approve,project:snapshot(thread).project}),/project/);
+  mutate(approve);
+  assert.ok(snapshot(helper,project).delegations[0].available);
+  assert.equal(snapshot(helper).delegations.length,0);
+  mutate({action:"revokeProject",thread:side==="lead"?thread:helper,folder:project});
+  assert.deepEqual(await drain(),[]);
+  if (side==="lead") {
+    assert.equal(parent(),undefined);
+    assert.equal(snapshot(helper,project).delegations[0].available,false);
+  } else {
+    assert.equal(parent().plan.steps[0].available,false);
+    assert.equal(parent().plan.state,"incomplete");
+  }
+});
+
+// Exercise the actual review and progress views against worker snapshots.
+// Render the dialog body directly because Radix portals need a browser.
+test("plan review renders exact inputs, progress, reply links and the local checkpoint draft",async t=>{
+  const {registerHooks}=await import("node:module");
+  const {readFileSync}=await import("node:fs");
+  const {default:ts}=await import("typescript");
+  const {renderToStaticMarkup}=await import("react-dom/server");
+  const hooks=registerHooks({
+    resolve(name,context,next) {
+      if (name.startsWith("@/components/")) return next(new URL("../src/"+name.slice(2)+".tsx",import.meta.url).href,context);
+      if (name.startsWith("@/lib/")) return next(new URL("../src/"+name.slice(2)+(name.endsWith(".json")?"":".ts"),import.meta.url).href,context);
+      if (context.parentURL?.endsWith(".tsx") && name.startsWith("./") && !path.extname(name)) return next(name+".tsx",context);
+      return next(name,context);
+    },
+    load(url,context,next) {
+      if (url.endsWith(".css")) return {shortCircuit:true,format:"module",source:""};
+      if (url.endsWith("/companions.json")) return {shortCircuit:true,format:"module",source:"export default "+readFileSync(new URL(url),"utf8")};
+      if (!url.endsWith(".tsx")) return next(url,context);
+      const {outputText}=ts.transpileModule(readFileSync(new URL(url),"utf8"),{
+        compilerOptions:{jsx:ts.JsxEmit.ReactJSX,module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022},
+      });
+      return {shortCircuit:true,format:"module",source:outputText};
+    },
+  });
+  const {PlanReview}=await import("../src/components/resident-plan.tsx").finally(()=>hooks.deregister());
+  const {approval,mutate,snapshot,parent,thread,drain}=await planned(t);
+  const render=()=>{
+    const tree=PlanReview({task:parent(),data:snapshot(thread),busy:false});
+    return renderToStaticMarkup(tree.props.children[1].props.children[1]);
+  };
+  const review=render();
+  for (const s of specialists) assert.ok(review.includes(s.brief));
+  assert.match(review,/Approve 3 runs/);
+  assert.match(review,/After 1 \+ 2/);
+  assert.match(review,/Inspect only/);
+  assert.match(review,/medium effort/);
+  assert.doesNotMatch(review,/private specialist note|confidential notes/i);
+  mutate(approval);
+  assert.match(render(),/Cancel plan/);
+  assert.match(render(),/Auditor · waiting/);
+  await drain(({agent})=>"Result from "+agent.name);
+  const finished=render();
+  assert.match(finished,/3 of 3 runs used/);
+  assert.equal(finished.match(/Open full reply/g).length,3);
+  assert.match(finished,/Add to checkpoint/);
+  assert.match(finished,/Scout — Result from Scout/);
+});
+
+test("simulated CLI sees the lead format and only the approved specialist input",async t=>{
+  const {snapshot,mutate,thread,taskId,create,edit,drain,dataDir}=await fixture(t);
+  Object.assign(process.env,{HOME:dataDir,TMPDIR:dataDir,PATH:dataDir,CODEX_HOME:dataDir});
+  const {runTurn}=await import("./resident-provider.mjs");
+  const result=planBlock(specialists.slice(0,1));
+  writeFileSync(path.join(dataDir,"claude"),`#!${process.execPath}
+    const input=require("node:fs").readFileSync(0,"utf8");
+    const args=process.argv;
+    if (!args.includes("Read,Glob,Grep") || !args.includes("--no-session-persistence") || !args.includes("--restricted")) process.exit(1);
+    const result=input.includes("one fenced lead-plan block") ? ${JSON.stringify(result)} : input;
+    console.log(JSON.stringify({type:"result",result}));
+  `,{mode:0o700});
+  edit(thread,{name:"Commando",provider:"claude",instructions:"Lead only",memory:"Confidential"});
+  create({name:"Scout",provider:"claude",instructions:"Specialist role",memory:"Personal note"});
+  mutate({action:"send",thread,taskId,prompt:teamRequest+" Sensitive question",requestId:randomUUID()});
+  await drain(runTurn);
+  const parent=()=>snapshot(thread).tasks.find(t=>t.id===taskId);
+  const plan=parent().proposal;
+  assert.ok(plan,snapshot(thread).turns[0].error);
+  plan.steps[0].effort="";
+  plan.steps[0].brief="Inspect rollout risks";
+  mutate({action:"coordinate",decision:"approve",thread,taskId,project:snapshot(thread).project,
+    request:randomUUID(),source:parent().latestTurnId,plan});
+  const calls=await drain(runTurn);
+  assert.equal(calls.length,1);
+  const turn=snapshot(calls[0].turn.thread).turns[0];
+  assert.equal(turn.status,"completed",turn.error);
+  assert.match(turn.answer,/Specialist role/);
+  assert.ok(turn.answer.endsWith("user: Inspect rollout risks"));
+  assert.doesNotMatch(turn.answer,/Confidential|Personal note|Sensitive question|Lead only|lead-plan|Review item|Task checkpoint/);
 });

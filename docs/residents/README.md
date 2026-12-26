@@ -295,6 +295,33 @@ If **Set up Forge** appears, choose an existing shared project or use **Add proj
 3. On desktop or mobile, choose the **Forge** status in Commando’s chat to open or stop the assignment. **Task status** reads its state locally. **Forge result → Open full result** jumps to the linked reply, even after later Forge messages. **Parent task** returns to the proposal. The preview is for the operator. No answer enters Commando’s model context or checkpoint automatically.
 4. A stopped or interrupted assignment keeps its slot for that task. Inspect Forge’s session and retained changes before retrying the latest attempt there. Repeated submissions and restarts cannot create another assignment. Revoking either project stops pending work. A replacement write grant cannot revive the old assignment. Use a new Commando task for a different brief.
 
+## Team plans with a lead agent
+
+For a code change, use [Draft Forge request](#reviewed-forge-assignments) in Commando to send Forge a reviewed engineering brief under Forge’s own Folder only grant. To update an existing PR in the same run, start a [direct Forge task](#update-an-existing-pull-request) and review its delivery target. For research or review, use **Draft team plan**. CLI specialists in a team plan run read-only and may read outside the project, even if their direct chats have Folder only enabled.
+
+Use this on the **local host**. Restart the server and local worker together and reload the UI before using plans. Older workers do not understand the dependency and pause rules. Existing generic delegations and [Forge assignments](#reviewed-forge-assignments) keep their own behavior.
+
+1. Open a direct task with Commando or another lead. Give each specialist a distinct name and approve the same project for each participant. Primary and approved secondary projects work. Enter a goal such as “Review the release risks in the worker and tests.” Choose **Task tools (…) → Draft team plan**. Review the goal and names in the composer and send. This ordinary lead turn uses the lead’s existing permissions and quota. The draft itself starts nothing.
+2. Open **Review team plan** above chat. Verify the project, specialist instructions, provider, model, effort, dependencies and each exact brief. Edit sensitive details out. A named model stays pinned. A CLI default resolves at launch. A compatible API is chat only and may be billed separately. CLI only still applies. Close the dialog to leave everything unsent. Ask the lead for a revision to change specialists or order.
+3. **Approve** reserves exactly one run per specialist, at most three, in a single transaction. One approved plan fits each parent task. The lead’s earlier planning turn is separate. The budget counts worker attempts, including failures and interrupted launches. It cannot cap tokens, tools or fees. A stopped, unclaimed step leaves an unspent slot that cannot be reused.
+4. While specialists work, the lead’s session reflects the team’s running, queued or paused status. Open **Plan** to see the count, state, unspent budget, decision history and links. **Task status** also reads progress locally. Independent steps may overlap within host, provider, daily and session limits. **Pause** holds future starts while running steps finish. Pausing the lead or taking control also holds new starts. Return control and resume as needed. **Cancel plan** stops queued steps and requests interruption of active work. It cannot reverse usage.
+5. Open each supporting reply. Edit **Review checkpoint summary** to combine the useful findings and remove anything private. **Add to checkpoint** appends your reviewed text and source IDs to Evidence. Open **Checkpoint** to jump to the exact replies. This local draft uses short excerpts and costs zero synthesis runs. Checkpoint evidence is limited to 2,000 characters including existing text and links. Concurrent edits win. Reopen and review after a conflict.
+
+**What crosses boundaries** — Each specialist gets a new single-run task with the reviewed brief, its own reviewed instructions, identity and standard read-only runtime instructions. The isolated runner omits chat history, notes, saved facts, checkpoints, personal grants and other specialists’ replies. Workspace files remain readable by CLI specialists. Dependencies only control timing. Write self-contained briefs and use a separately reviewed Mission for changes. No automatic result enters the lead’s model context.
+
+**If work stops** — A failed or stopped step stops all descendants. Other independent steps can finish. Review partial successes on an incomplete plan. After a worker restart, queued work keeps its gates and uncertain running calls fail without replay. Plan tasks have no retry or extra provider turns. Inspect the linked work before requesting a replacement plan in a new parent task. Revoking a project stops affected pending work and disables links across the boundary.
+
+**Proposal format** — The latest completed direct reply must contain one complete fenced `lead-plan` JSON block. For example, with two approved specialists named Scout and Analyst,
+
+```lead-plan
+{"goal":"Assess release readiness","budget":2,"steps":[
+  {"helper":"Scout","brief":"Inspect worker recovery tests and list gaps.","after":[]},
+  {"helper":"Analyst","brief":"Review the release checklist for rollback coverage.","after":[]}
+]}
+```
+
+Use earlier step numbers starting at 1 in `after`, for example `[1]` on the second step. Keep goals within 1,000 characters and briefs within 4,000 each. Invalid proposals cannot dispatch. Ask for a revised proposal if the lead sends prose or an invalid block.
+
 ## Delegating a task
 
 In a direct conversation choose **Task tools (…) → Delegate to helpers**, write the brief and select up to three other agents with the same resolved workspace. Review each provider, model and effort before approving the runs. On desktop, separate default folders are different projects. Select the same trusted repository in the helpers’ profiles first.
@@ -387,6 +414,7 @@ The database contains sensitive text. Protect the directory and its backups. Use
 | Session list, control leases and handoff history | [Session controls](../../src/components/resident-sessions.tsx) and [session runtime](../../scripts/resident-sessions.mjs) |
 | Task selection, checkpoints and project facts | [Task controls](../../src/components/resident-tasks.tsx) and [task storage](../../scripts/resident-tasks.mjs) |
 | Durable queue, worker lease, schedules and state transitions | [Runtime](../../scripts/residents.mjs) |
+| Local team plans | [Review and progress](../../src/components/resident-plan.tsx), [approval and persistence](../../scripts/resident-plans.mjs), [regressions](../../scripts/test-resident-delegation.mjs) |
 | Delegation and host selection | [Controls](../../src/components/resident-delegation.tsx) and [task links](../../scripts/resident-delegation.mjs) |
 | Outbound polling | [Machine route](../../src/app/api/residents/worker/route.ts), [authentication](../../scripts/resident-broker.mjs), [runner](../../scripts/resident-outbound.mjs) and [shared execution](../../scripts/resident-execution.mjs) |
 | Model invocation and context assembly | [Provider adapters](../../scripts/resident-provider.mjs) |

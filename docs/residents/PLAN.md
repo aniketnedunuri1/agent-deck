@@ -97,9 +97,9 @@ Implemented on `feature/resident-permissions` from `a200706` after PR #11. See t
 
 ### Step 8 — Let a lead agent propose and coordinate work
 
-- [ ] Turn a goal into a reviewable plan with proposed specialists, briefs, dependencies, runtimes and a run budget. Show what each helper will receive before approval.
-- [ ] Run approved independent subtasks in parallel within existing limits. Persist progress, decisions and remaining budget. Test pause, cancellation and recovery without duplicate calls.
-- [ ] Consolidate reviewed results into the parent checkpoint with links to supporting replies. Account for any synthesis call in the approved budget. Keep writes in separately approved Missions.
+- [x] Turn a goal into a reviewable plan with proposed specialists, briefs, dependencies, runtimes and a run budget. Show what each helper will receive before approval.
+- [x] Run approved independent subtasks in parallel within existing limits. Persist progress, decisions and remaining budget. Test pause, cancellation and recovery without duplicate calls.
+- [x] Consolidate reviewed results into the parent checkpoint with links to supporting replies. Account for any synthesis call in the approved budget. Keep writes in separately approved Missions.
 
 ### Step 9 — Make daily operation easier
 
@@ -118,6 +118,14 @@ Implemented on `feature/resident-permissions` from `a200706` after PR #11. See t
 - Before editing, read AGENTS.md and relevant node_modules/next/dist/docs guides. The worktree contains previous uncommitted changes, including unrelated edits in shared files. Review git status and diffs. Do not reset, blanket-stage or overwrite them.
 
 ## Resume here
+
+**Step 8 · Local team plans** — Forge implemented [team plans](README.md#team-plans-with-a-lead-agent) in an isolated task. The project header and task links let the operator follow work as it runs. The lead’s session stays active while specialists work. Approval pins the latest proposal, edited briefs and specialist routes. A single SQLite transaction reserves up to three delegation slots. The worker holds dependent steps until prerequisites complete. Failures stop descendants, including after lease recovery. The operator can save reviewed excerpts and links in the parent checkpoint without an extra model call.
+
+**Engineering handoff** — For implementation, Commando can propose [a reviewed Forge assignment](README.md#reviewed-forge-assignments) on a shared approved project. A team plan is for read-only checks. A specialist’s Fresh CLI may read beyond the project and does not inherit Folder only. Use a direct Forge task for an [approved existing PR update](README.md#update-an-existing-pull-request). There is still a manual handoff between a reviewed plan, engineering changes and delivery. Preserve separate operator approval for external actions. Step 6 live benchmarking and Step 7 hosting remain open.
+
+One plan per task with one attempt per specialist. Dependencies control order only. The parent receives no automatic result sharing. Restart the worker and server together when upgrading.
+
+Node 24.13.1 passed 174 agent tests and 71 other tests, typecheck, targeted ESLint, production build and desktop packaging. Chrome at 1280×810 and 375×810 verified drafting, specialist review, approval, checkpoint consolidation and opening the full linked reply against the packaged server with simulated providers. Desktop also verified the sidebar while running, pause and cancellation before a dependent step started. Tests used disposable state. The privacy regression now checks the actual fixture secrets without treating a macOS `/private/` path as leaked context.
 
 **Task location in chat** — The [project header](README.md#multiple-projects) shows the source branch and task commit distance. Open it for the verified task path, task branch, source and commit IDs. [Local comparisons](../../scripts/resident-location.mjs) use the recorded source where available. GitHub checks are explicit and read-only. Scoped results include the check time and can also come from a verified update to an existing PR. Opening chat does not fetch, synchronize, publish or start a model turn.
 

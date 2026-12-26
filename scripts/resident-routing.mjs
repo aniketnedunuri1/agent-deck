@@ -1,5 +1,7 @@
 // Shared by the composer and server. These hints cannot grant access.
 // Saved text never becomes a command, status lookup or approval.
+export const teamRequest = "Propose a read-only team plan. Do not start work or delegate.";
+
 export function isContinuation(prompt) {
   return /^(?:yes[, ]+|ok(?:ay)?[, ]+|please )?(?:do (?:it|that)|go ahead|go for it|proceed|continue|keep going|carry on|implement (?:it|that|the plan)|apply (?:it|that|the patch)|fix it|yes)(?:,? please)?[.!]*$/i.test(prompt.trim());
 }

@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { spawnSync } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
+import { promisify } from "node:util";
 import { lstatSync, mkdtempSync, renameSync, rmSync } from "node:fs";
 import path from "node:path";
 import { git, repository, repositoryIdentity, validateWorktree, cleanForSync, syncWorktree, visibleIndex, idleCheckout } from "./resident-worktree.mjs";
@@ -53,12 +54,100 @@ function origin(dir) {
   return repo;
 }
 
-function remote(dir,program,args) {
-  const {status,stdout}=spawnSync(program,args,{cwd:dir,encoding:"utf8",timeout:12000,killSignal:"SIGKILL",
+function networkOptions(dir) {
+  return {cwd:dir,encoding:"utf8",timeout:12000,killSignal:"SIGKILL",
     env:{PATH:process.env.PATH,HOME:process.env.HOME,GH_PROMPT_DISABLED:"1",GIT_TERMINAL_PROMPT:"0",
-      GIT_ALLOW_PROTOCOL:"https",GIT_CONFIG_NOSYSTEM:"1",GIT_CONFIG_GLOBAL:"/dev/null",GIT_NO_REPLACE_OBJECTS:"1",GIT_NO_LAZY_FETCH:"1"}});
+      GIT_ALLOW_PROTOCOL:"https",GIT_CONFIG_NOSYSTEM:"1",GIT_CONFIG_GLOBAL:"/dev/null",GIT_NO_REPLACE_OBJECTS:"1",GIT_NO_LAZY_FETCH:"1"}};
+}
+
+const networkFlags=["-c","core.hooksPath=/dev/null","-c","credential.helper=","-c","credential.helper=!gh auth git-credential",
+  "-c","core.fsmonitor=false","-c","http.followRedirects=false","-c","maintenance.auto=false"];
+
+function remote(dir,program,args) {
+  const {status,stdout}=spawnSync(program,args,networkOptions(dir));
   requireState(status===0,"Remote operation failed or uncertain. Check GitHub before retrying.");
   return stdout.trim();
+}
+
+// Keep the worker responsive to lease renewals and cancellation during GitHub I/O.
+const execute=promisify(execFile);
+async function workerRemote(dir,program,args) {
+  try {
+    return (await execute(program,args,networkOptions(dir))).stdout.trim();
+  } catch {
+    // Never include CLI diagnostics, credentials or the remote response in task state.
+    throw Error("Remote operation failed or uncertain. Check GitHub before retrying.");
+  }
+}
+
+export function prTarget(project) {
+  const source=repository(project);
+  const branch=source.branch?.match(/^refs\/heads\/([\w.][\w./-]*)$/)?.[1];
+  requireState(branch && !/^(?:main|master|trunk|develop|development|production|prod|staging|release|stable|deck\/task-.*)$/i.test(branch)
+    && /^[a-f0-9]{40}$/.test(source.head) && idleCheckout(source.admin),
+    "Select a checked-out feature branch for this pull request.");
+  return {repo:origin(project),branch,base:source.head};
+}
+
+// This permission is for a single tested child commit on an existing head.
+// Never move a local ref or index. Even an uncertain push leaves the task editable.
+export async function updateExistingPR(db,root,{taskId,project,repo,branch,base,number},recheck,run=workerRemote) {
+  requireState(Number.isSafeInteger(number) && number>0,"Invalid pull request number.");
+  const ref="refs/heads/"+branch;
+  const lookup=db.prepare(`SELECT w.*,b.*,s.branch,s.pending FROM resident_worktrees w
+    JOIN resident_branches b USING(taskId) JOIN resident_worktree_sync s USING(taskId)
+    WHERE w.taskId=? AND w.project=?`);
+  function verified() {
+    const row=lookup.get(taskId,project);
+    requireState(row && row.state==="completed" && !row.pending && !row.delivery && !row.cleaning &&
+      !row.review && row.base===base && row.branch===ref && /^deck\/task-[0-9a-f-]{36}$/.test(row.taskBranch),
+      "This task needs a completed managed worktree on the approved branch.");
+    const current=prTarget(project);
+    requireState(current.repo===repo && current.branch===branch && current.base===base,
+      "The approved repository, branch or commit changed.");
+    const dir=validateWorktree(db,taskId,project,root);
+    requireState(!git(dir,["diff","--cached","--name-only"]),"Unstage local index edits first.");
+    const {tree,diff,deleted}=capture(dir,base);
+    requireState(diff,"No changes to publish.");
+    requireState(!deleted.length,"File deletions require separate review.");
+    requireState(tree===row.tested,"Run passing native tests on these exact changes first.");
+    requireState(!git(dir,["diff","--check",base,tree]),"Fix whitespace problems first.");
+    recheck();
+    return {dir,tree};
+  }
+  async function readPull(sha) {
+    const output=await run(project,"gh",["api","--hostname","github.com","repos/"+repo+"/pulls/"+number]);
+    let pull;
+    try { pull=JSON.parse(output); } catch { throw Error("GitHub did not return pull request details."); }
+    const target=pull?.base,source=pull?.head;
+    requireState(pull?.state==="open" && pull.number===number && pull.draft===false && pull.merged===false &&
+      target?.repo?.full_name===repo && source?.repo?.full_name===repo &&
+      target.repo.default_branch && target.repo.default_branch!==branch && target.ref && target.ref!==branch &&
+      source.ref===branch && source.sha===sha && /^[a-f0-9]{40}$/.test(target.sha),
+      "The open pull request must match the approved repository, feature branch and commit.");
+    return target;
+  }
+  const {dir,tree}=verified();
+  const target=await readPull(base);
+  const current=verified();
+  requireState(dir===current.dir && tree===current.tree);
+  const head=git(dir,["-c","user.name=Agent Deck","-c","user.email=agent-deck@localhost",
+    "commit-tree",tree,"-p",base,"-m","Update PR #"+number+" from Agent Deck task "+taskId]);
+  requireState(git(dir,["rev-list","--parents","-n","1",head])===head+" "+base &&
+    git(dir,["rev-parse",head+"^{tree}"])===tree);
+  recheck();
+  try {
+    // Pin the remote's previous SHA as well as the new commit's only parent.
+    // The lease rejects concurrent changes *and* a missing branch.
+    await run(project,"git",[...networkFlags,"push","--no-follow-tags","--recurse-submodules=no",
+      "--force-with-lease="+ref+":"+base,"https://github.com/"+repo+".git",head+":"+ref]);
+    recheck();
+    const after=await readPull(head);
+    requireState(after.ref===target.ref && after.sha===target.sha);
+  } catch {
+    throw Error("PR update uncertain. Inspect PR #"+number+" for "+head+" before retrying.");
+  }
+  return {head};
 }
 
 function clean(row) {
@@ -192,8 +281,7 @@ export function workspaceAction(db,root,body,now,run=remote,reserved,recheck=()=
     try { return JSON.parse(output); }
     catch { throw Error("Unrecognized GitHub response. Inspect GitHub before retrying."); }
   }
-  const network=(...args)=>checkedRun("git",["-c","core.hooksPath=/dev/null","-c","credential.helper=","-c","credential.helper=!gh auth git-credential",
-    "-c","core.fsmonitor=false","-c","http.followRedirects=false","-c","maintenance.auto=false",...args]);
+  const network=(...args)=>checkedRun("git",[...networkFlags,...args]);
   const remoteHead=branch=>network("ls-remote","--heads",url,branch);
   function checkBase() {
     requireState(remoteHead(row.branch)===delivery.parent+"\t"+row.branch,

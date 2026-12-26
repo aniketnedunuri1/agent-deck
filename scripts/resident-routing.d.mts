@@ -5,3 +5,4 @@ export function isContinuation(prompt: string): boolean;
 export function routingContext(task: Task, latest?: Turn): RoutingContext;
 export function routePrompt(profile: Pick<Profile, "provider" | "model"> & Partial<Pick<Profile, "name" | "permissions">>, prompt: string, reasoning?: Reasoning, context?: RoutingContext):
   { effort: string; reason: string; local: boolean; blocked?: string };
+export function suggestPR(prompt: string): number | null;

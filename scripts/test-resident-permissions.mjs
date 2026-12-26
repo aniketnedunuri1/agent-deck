@@ -37,9 +37,9 @@ async function fixture(t,cloud=false) {
     const db = new DatabaseSync(join(api.dataDir,"state.sqlite"));
     try { db.exec(statement); } finally { db.close(); }
   };
-  async function run(fn) {
+  async function run(fn,remote) {
     const stop=new AbortController();
-    const done=api.runWorker(fn,{tickMs:5,signal:stop.signal,availableMemory:()=>2**32});
+    const done=api.runWorker(fn,{remote,tickMs:5,signal:stop.signal,availableMemory:()=>2**32});
     try {
       const end = Date.now()+15000;
       while (snapshot().capacity.running || snapshot().capacity.queued) {
@@ -357,4 +357,88 @@ test("context routing never turns a follow-up into workspace or delivery approva
   assert.throws(()=>send(thread,writer,{prompt,writeApproval}),/separate approval/);
   assert.throws(()=>send(thread,writer,{prompt,writeApproval,expectedContext:"forged"}),/context changed/);
   assert.equal(snapshot(thread).capacity.queued,0);
+});
+
+test("PR review hints never imply permission, and distinguish updating the head from merging into main",async()=>{
+  const {suggestPR}=await import("./resident-routing.mjs");
+  assert.equal(suggestPR("implenent step 6 and merge w the exisitng PR 12"),12);
+  assert.equal(suggestPR("update pull request #72"),72);
+  assert.equal(suggestPR("$ship pr #26"),26);
+  assert.equal(suggestPR("/ship pr"),0);
+  assert.equal(suggestPR("$ship"),0);
+  assert.equal(suggestPR("Push the changes to PR 6. Do not merge into main."),6);
+  for (const prompt of ["merge PR #12 into main","/ship main","do not push to PR 12",
+    "do it","update PR #7 and PR #8","read PR #5","can I update PR #3?"]) {
+    assert.equal(suggestPR(prompt),null,prompt);
+  }
+});
+
+test("direct operator approval can update one existing PR only on tested, ready changes in that run",async t=>{
+  const {folder,create,send,taskOptions,snapshot,run,mutate}=await fixture(t);
+  const git=(...args)=>execFileSync("git",args,{cwd:folder,encoding:"utf8"}).trim();
+  git("init","-b","feature/ui");
+  git("-c","user.name=Test","-c","user.email=t@example.invalid","commit","--allow-empty","-m","init");
+  git("remote","add","origin","https://github.com/example/task.git");
+  writeFileSync(join(process.env.HOME,"auth.json"),JSON.stringify({auth_mode:"chatgpt",tokens:{access_token:"fake",account_id:"workspace"}}));
+  const thread=create(writer,{runner:"native"});
+  const state=()=>snapshot(thread);
+  const taskId=state().tasks[0].id;
+  const preview=()=>taskOptions("pr-preview",thread,folder,taskId);
+  assert.throws(()=>taskOptions("pr-preview",thread,process.env.HOME,taskId));
+  const prompt="Implement navigation and merge with existing PR 72";
+  const request={taskId,project:folder,runner:"native",prompt,writeApproval:{taskId,cwd:folder,prompt}};
+  const prApproval={...preview(),number:72};
+  const base=git("rev-parse","HEAD");
+  assert.equal(prApproval.base,base);
+  assert.throws(()=>send(thread,writer,{...request,prApproval:{...prApproval,number:7}}),/one existing/);
+  assert.throws(()=>send(thread,writer,{...request,prApproval:{...prApproval,branch:"main"}}),/target/);
+  assert.throws(()=>send(thread,writer,{...request,prApproval,prompt:"hello",writeApproval:{...request.writeApproval,prompt:"hello"}}),/one existing/);
+  const calls=[];
+  let head=base;
+  const repo={full_name:"example/task",default_branch:"main"};
+  const remote=async (cwd,program,args)=>{
+    calls.push(program);
+    if (program==="git") { head=args.at(-1).split(":")[0]; return ""; }
+    return JSON.stringify({number:72,draft:false,merged:false,state:"open",
+      head:{repo,ref:"feature/ui",sha:head},base:{repo,ref:"main",sha:base}});
+  };
+  const latest=()=>state().turns.at(-1);
+  const ready="Ready for delivery\nDECK_PR_READY";
+  send(thread,writer,request);
+  await run(()=>ready,remote);
+  assert.equal(latest().prUpdate,undefined);
+  send(thread,writer,{...request,prApproval:{...preview(),number:72}});
+  await run(()=>"More work needed",remote);
+  assert.match(latest().prUpdate.issue,/not mark/);
+  send(thread,writer,{...request,prApproval:{...preview(),number:72}});
+  await run(({agent})=>{writeFileSync(join(agent.folder,"ui.txt"),"updated\n");return ready;},remote);
+  assert.match(latest().prUpdate.issue,/tests/);
+  assert.deepEqual(calls,[]);
+  const id=randomUUID();
+  const approved={...request,requestId:id,prApproval:{...preview(),number:72}};
+  assert.ok(approved.prApproval.diff.includes("ui.txt"));
+  send(thread,writer,approved);
+  send(thread,writer,approved);
+  assert.throws(()=>send(thread,writer,{...approved,requestId:randomUUID()}),/finish/);
+  await run(({prNumber,onTest,personalSkills})=>{
+    assert.equal(prNumber,72);
+    assert.equal(personalSkills,true);
+    onTest("suite",false,false,"npm test");
+    onTest("suite",true,true,"npm test");
+    return ready;
+  },remote);
+  assert.equal(latest().status,"completed",latest().error);
+  assert.equal(latest().prUpdate.head,head,latest().prUpdate.issue);
+  assert.equal(latest().answer,"Ready for delivery");
+  assert.deepEqual(calls,["gh","git","gh"]);
+  assert.notEqual(head,base);
+  assert.equal(git("rev-parse","HEAD"),base);
+  send(thread,writer,approved);
+  assert.equal(state().capacity.queued,0);
+  send(thread,writer,{...request,prApproval:{...preview(),number:72}});
+  mutate({action:"stop",id:latest().id});
+  mutate({action:"retry",id:latest().id,runner:"native",permissions:writer,writeApproval:request.writeApproval});
+  assert.equal(latest().prUpdate,undefined);
+  await run(()=>ready,remote);
+  assert.deepEqual(calls,["gh","git","gh"]);
 });

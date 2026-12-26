@@ -19,7 +19,9 @@ import { DelegationBar, HostPicker } from "./resident-delegation";
 import { canSend, SessionBar, tabController } from "./resident-sessions";
 import { ProjectBar } from "./resident-projects";
 import { CommandInbox, PermissionFields, ProjectTrust, restricted, WriteReview, type Review } from "./resident-permissions";
-import { isContinuation, routingContext } from "../../scripts/resident-routing.mjs";
+import { SkillPicker } from "./resident-skill-picker";
+import { PRReview, PRResult, type PRRequest } from "./resident-pr";
+import { isContinuation, routingContext, suggestPR } from "../../scripts/resident-routing.mjs";
 import { describeRoute, previewRoutes, providers, RateReply, RouteBar, RunDetails } from "./resident-routing";
 import { NativeSession, ProjectFacts, Remember, TaskBar } from "./resident-tasks";
 import { Tag } from "./tag";
@@ -371,7 +373,7 @@ function ResponseRow({ terminal, inspect, turn, agent, helper, retry, save, busy
         <span className="max-w-full truncate font-medium">{turn.local ? "Task status" : agent.name}</span>
         {(terminal || activity || !turn.local) &&
           <Tag className="h-auto min-h-5 whitespace-normal" color={running ? "blue" : turn.status === "completed" ? "green" : turn.status === "failed" ? "red" : "gray"}>
-            {reviewCommand ? "Needs approval" : turn.status === "queued" ? waiting : turn.status === "completed" ? "Done" : turn.status[0].toUpperCase() + turn.status.slice(1)}
+            {reviewCommand ? "Needs approval" : turn.status === "queued" ? waiting : turn.status === "completed" ? turn.prUpdate?.issue ? "Review PR" : "Done" : turn.status[0].toUpperCase() + turn.status.slice(1)}
           </Tag>}
         <time className="font-mono text-[11px] text-muted-foreground">{time(turn.createdAt)}</time>
         {turn.status !== "completed" && <Button size="xs" variant="outline" disabled={busy}
@@ -379,6 +381,7 @@ function ResponseRow({ terminal, inspect, turn, agent, helper, retry, save, busy
           {open ? <><Square />Stop</> : <><RotateCcw />Retry</>}
         </Button>}
       </div>
+      <PRResult turn={turn} />
       <RunDetails turn={turn} activity={activity} helper={helper} />
       {activity && <p className="line-clamp-3 wrap-anywhere">{turn.prompt}</p>}
       {terminal ? <ConsoleLog turn={turn} live={running} /> : running ? <LiveStep turn={turn} open={inspect} /> :
@@ -423,6 +426,7 @@ type ConversationProps = {
 
 function Conversation({ history, terminal, setTerminal, data, current, task, choose, chooseProject, edit, save, busy, onMission, back, visit, linkedTurn, draft, changeDraft }: ConversationProps) {
   const [review, setReview] = useState<Review>();
+  const [pr, reviewPR] = useState<PRRequest>();
   const [commandId, selectCommand] = useState<string>();
   const [activity, setActivity] = useState(false);
 
@@ -528,8 +532,13 @@ function Conversation({ history, terminal, setTerminal, data, current, task, cho
       expectedContext: local ? undefined : context?.version,
       expectedPersonal: !local && personal ? { model: personal.model, effort: personal.effort } : undefined };
     if (!local && agent && permissions.files === "write") {
-      if (writeGrant) return submit({ ...operation, writeGrant });
       const writeApproval = { taskId, cwd: data.project ?? agent.folder, prompt };
+      const number = suggestPR(prompt);
+      if (number !== null && data.project && runner === "native" && !data.delegations.some(d => d.childTaskId === taskId)) {
+        reviewPR({ project: data.project, number, operation: { ...operation, ...(writeGrant ? { writeGrant } : { writeApproval }) } });
+        return;
+      }
+      if (writeGrant) return submit({ ...operation, writeGrant });
       return setReview({ operation: { ...operation, writeApproval }, task, route: preview.labels[0] });
     }
     await submit(operation, lookup);
@@ -643,6 +652,9 @@ function Conversation({ history, terminal, setTerminal, data, current, task, cho
       <RouteBar task={task} codex={members.some(member => member.provider === "codex")} preview={preview}
         save={save} busy={busy || !canSend(task)} lookup={() => void send(true)} />
       <form className="rounded-lg border focus-within:border-ring" onSubmit={e => { e.preventDefault(); void send(); }}>
+        {personal && runner === "native" && data.project && !busy && canSend(task) && !data.delegations.some(d => d.childTaskId === task.id) &&
+          <SkillPicker thread={current.id} taskId={task.id} project={data.project} draft={draft}
+            changeDraft={changeDraft} focus={() => message.current?.focus()} />}
         <Textarea ref={message} aria-label="Message" maxLength={16000} readOnly={busy || !canSend(task)} value={draft}
           onChange={e => changeDraft(e.target.value)} placeholder={"Message " + current.name + "…"}
           className="max-h-[24dvh] min-h-14 resize-none border-0 shadow-none focus-visible:ring-0 dark:bg-transparent"
@@ -668,6 +680,14 @@ function Conversation({ history, terminal, setTerminal, data, current, task, cho
         </div>
       </form>
     </div>}
+    {pr && <PRReview request={pr} cancel={() => reviewPR(undefined)} submit={operation => {
+      reviewPR(undefined);
+      if (operation.taskId !== task.id || operation.prompt !== draft.trim() || pr.project !== data.project) {
+        toast.error("Task or message changed. Review again.");
+        return;
+      }
+      void submit(operation);
+    }} />}
     {review && <WriteReview review={review} busy={busy} cancel={() => setReview(undefined)}
       trustAgent={agent?.runner === "native" && agent.permissions.files === "write" && data.personal &&
         !helpers.has(review.task.id) && review.operation.runner === "native" ? agent.name : undefined}

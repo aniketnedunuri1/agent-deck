@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import test from "node:test";
+import { personalSkillNames, prepareSkills } from "./resident-skills.mjs";
 import { runNative } from "./resident-native.mjs";
 import { runTurn } from "./resident-provider.mjs";
 import { restricted } from "./resident-permissions.mjs";
@@ -77,7 +78,7 @@ async function fixture(t, profile={}) {
   return {mutate,thread,folder,auth,mode,calls,send,edit,run,runAdapter,task,latest,state,root};
 }
 
-test("personal defaults leave personal skill and plugin directories out of native sessions",async t=>{
+test("personal defaults exclude unrelated skill and plugin files",async t=>{
   const {root,calls,send,run,latest}=await fixture(t,{permissions:{...restricted,config:"personal"}});
   for (const dir of ["codex-home/skills","codex-home/plugins",".agents/skills"]) {
     mkdirSync(join(root,dir,"fixture"),{recursive:true});
@@ -549,4 +550,121 @@ test("the local trace tail keeps whole lines and never becomes provider history"
     return "done";
   });
   assert.equal(latest().status,"completed",latest().error);
+});
+
+function skill(root,relative,name,body="Review the workspace.") {
+  const dir=join(root,relative,name);
+  mkdirSync(join(dir,"scripts"),{recursive:true});
+  writeFileSync(join(dir,"SKILL.md"),"---\nname: "+name+"\ndescription: Inspect a change\n---\n"+body);
+  return dir;
+}
+
+test("personal skill inventory scopes enabled plugin docs, helpers and mirrored paths to a private attempt",async t=>{
+  const {root}=await fixture(t);
+  const personal=".agents/skills";
+  const ship=skill(root,personal,"ship");
+  const helper=join(ship,"scripts","inspect.py");
+  writeFileSync(helper,"print('fixture')");
+  writeFileSync(join(ship,"scripts","credentials.txt"),"PRIVATE_FIXTURE_DATA");
+  writeFileSync(join(ship,"auth.json"),"PRIVATE_FIXTURE_DATA");
+  const privateFile=join(root,"private.txt");
+  writeFileSync(privateFile,"PRIVATE_FIXTURE_DATA");
+  symlinkSync(privateFile,join(ship,"scripts","linked.py"));
+  linkSync(privateFile,join(ship,"scripts","linked-too.py"));
+  symlinkSync(root,join(ship,"references"));
+  skill(root,personal,"unsafe","token=DO_NOT_SHARE_ME_HERE");
+  skill(root,personal+"/synced/id","other");
+  skill(root,".claude/skills","story");
+  skill(root,"codex-home/skills/.system","docs");
+  const disabled=skill(root,"codex-home/skills","disabled");
+  const plugins="codex-home/plugins/cache/market";
+  const enabled=skill(root,plugins+"/engineering/1.0.0/skills","review");
+  writeFileSync(join(enabled,"scripts","execute.py"),"PRIVATE_FIXTURE_DATA");
+  skill(root,plugins+"/off/1.0.0/skills","ignored");
+  skill(root,plugins+"/ambiguous/1.0.0/skills","ignored");
+  skill(root,plugins+"/ambiguous/2.0.0/skills","ignored");
+  writeFileSync(join(root,"codex-home","config.toml"),`
+    [plugins."engineering@market"]
+    enabled=true
+    [plugins."off@market"]
+    enabled=false
+    [plugins."ambiguous@market"]
+    enabled=true
+    [[skills.config]]
+    path=${JSON.stringify(join(disabled,"SKILL.md"))}
+    enabled=false
+  `);
+  assert.deepEqual(personalSkillNames(),["docs","engineering:review","other","ship","story"]);
+  const home=join(root,"private-home");
+  mkdirSync(home);
+  assert.throws(()=>prepareSkills(root,true,"/ship"),/private/);
+  const mirror=prepareSkills(home,true,"/ship pr with $engineering:review and $story");
+  assert.equal(mirror.count,5);
+  assert.equal(mirror.inputs.length,3);
+  assert.ok(mirror.inputs.every(s=>s.type==="skill" && s.path.startsWith(mirror.root+"/") && existsSync(s.path)));
+  assert.match(readFileSync(join(mirror.root,"engineering--review","SKILL.md"),"utf8"),/name: engineering--review/);
+  assert.equal(readFileSync(join(mirror.root,"ship","scripts","inspect.py"),"utf8"),"print('fixture')");
+  for (const name of ["ship/scripts/linked.py","ship/scripts/linked-too.py","ship/scripts/credentials.txt",
+    "ship/auth.json","ship/references","engineering--review/scripts/execute.py","unsafe/SKILL.md"]) {
+    assert.ok(!existsSync(join(mirror.root,name)),name);
+  }
+  // A stale copy after interruption must disappear even on an isolated turn.
+  assert.equal(prepareSkills(home,false,"$ship").count,0);
+  assert.ok(!existsSync(mirror.root));
+  assert.ok(existsSync(helper));
+  symlinkSync(ship,mirror.root);
+  assert.throws(()=>prepareSkills(home,true,"$ship"),/Unexpected/);
+  assert.ok(existsSync(helper));
+});
+
+test("native personal commands use private skill inputs on start and resume without authorizing plugins",async t=>{
+  const {root,send,run,calls,latest,mode}=await fixture(t,{permissions:{...restricted,config:"personal"}});
+  skill(root,".agents/skills","ship");
+  for (const prompt of ["/ship pr","use $ship verify"]) {
+    send(prompt);
+    await run();
+    assert.equal(latest().status,"completed",latest().error);
+    const {input}=calls("turn/start").at(-1).params;
+    assert.equal(input[1]?.type,"skill");
+    assert.equal(input[1].name,"ship");
+    assert.ok(input[1].path.startsWith(join(root,"data","local","native")+"/"));
+    assert.ok(!existsSync(input[1].path));
+    assert.ok(calls("spawn").at(-1).args.includes("plugins"));
+  }
+  assert.equal(calls("thread/resume").length,1);
+  mode({mode:"disconnect"});
+  send("/ship");
+  await run();
+  assert.equal(latest().status,"failed");
+  assert.ok(!existsSync(calls("turn/start").at(-1).params.input[1].path));
+});
+
+test("isolated native sessions never offer personal skills even for explicit mentions",async t=>{
+  const {root,send,run,calls,latest}=await fixture(t);
+  skill(root,".agents/skills","ship");
+  send("use $ship");
+  await run();
+  assert.equal(latest().status,"completed",latest().error);
+  assert.deepEqual(calls("turn/start")[0].params.input.map(i=>i.type),["text"]);
+});
+
+test("Folder only grants read access to disposable skill copies, never the host skill directories",async t=>{
+  const {root,folder,calls}=await fixture(t);
+  skill(root,".agents/skills","ship");
+  const home=join(root,"private-home");
+  mkdirSync(home);
+  const agent={folder,id:"a",provider:"codex",permissions:{config:"personal",files:"write"}};
+  const native={home,credentials:()=>({accessToken:"fake",chatgptAccountId:"workspace"}),
+    open:()=>null,selectModel(){},bind(){}};
+  const input={agent,native,env:{HOME:home,CODEX_HOME:home,PATH:root},flags:[],prompt:"$ship verify",
+    turn:{thread:"a",source:"user",prompt:"$ship verify"},personalSkills:true,
+    verifyLaunch(){},onActivity(){},folderOnly:true,requestCommand:()=>assert.fail("Unexpected host review")};
+  await runNative({...input,signal:AbortSignal.timeout(5000)});
+  const {args}=calls("spawn")[0];
+  const permission=args.find(arg=>arg.startsWith("permissions.deck.filesystem="));
+  assert.ok(permission.includes(JSON.stringify(join(home,".agents","skills"))+'="read"'));
+  assert.ok(!permission.includes(join(root,".agents")));
+  assert.ok(args.includes("permissions.deck.network.enabled=false"));
+  assert.equal(calls("turn/start")[0].params.approvalPolicy,"never");
+  assert.ok(!existsSync(join(home,".agents","skills")));
 });

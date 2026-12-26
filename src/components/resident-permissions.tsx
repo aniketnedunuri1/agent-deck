@@ -53,7 +53,7 @@ export function PermissionFields({ personal, value, change }: {
       </Select>
     </div>
     {personal && <div className="space-y-1 text-xs leading-relaxed text-muted-foreground wrap-anywhere">
-      <p>Both modes keep your CLI login. Personal uses your model and effort when Agent Deck leaves them unset. Hooks and plugins stay off. Native sessions do not import personal skills.</p>
+      <p>Both modes keep your CLI login. Personal uses your model and effort when Agent Deck leaves them unset. Personal native chats can use your skills. Type $ or / to find one. Skill instructions never grant access to new tools or folders. Hooks and plugin runtimes stay off.</p>
       {value.files === "write" && <p>Approve edits and tests in an isolated Git worktree per run. Native sessions can remember your approval for each repository.</p>}
       {!personal.servers.length && <p>No eligible local MCP servers. Only approved loopback read_status actions are supported.</p>}
     </div>}

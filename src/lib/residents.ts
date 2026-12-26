@@ -92,7 +92,10 @@ export type Fact = {
   text: string;
   revision: number;
 };
+export type PRPreview = { repo: string; branch: string; base: string; tree: string | null; diff?: string };
+export type PRUpdate = Omit<PRPreview, "diff"> & { number: number };
 export type Turn = {
+  prUpdate?: Pick<PRUpdate, "repo" | "branch" | "number"> & { head?: string; issue?: string };
   controllerRevision?: number | null;
   sequence: number;
   runner: Runner;
@@ -178,7 +181,7 @@ export type Action =
       sourceTurnId: string; prompt: string; requestId: string; route: ForgeRoute }
   | { action: "delegate"; controlRevision?: number; thread: string; taskId: string; prompt: string; requestId: string;
       expectedRoutes: Pick<Resident, "id" | "provider" | "model">[] }
-  | { action: "send"; controlRevision?: number; thread: string; taskId: string; prompt: string; requestId: string;
+  | { action: "send"; prApproval?: PRUpdate; controlRevision?: number; thread: string; taskId: string; prompt: string; requestId: string;
       runner: Runner; permissions: Permissions; expectedContext?: string; expectedPersonal?: Pick<Personal, "model" | "effort">; writeGrant?: string; writeApproval?: WriteApproval;
       expectedRoutes: Pick<Resident, "id" | "provider" | "model">[]; reasoning: Reasoning }
   | { action: "retry"; controlRevision?: number; id: string; runner: Runner; permissions: Permissions; writeGrant?: string; writeApproval?: WriteApproval }

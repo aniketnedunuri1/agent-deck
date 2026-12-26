@@ -15,8 +15,9 @@ import { personalDefaults } from "./resident-codex.mjs";
 import { projectNode } from "./resident-node.mjs";
 import { prepareDependencies } from "./resident-dependencies.mjs";
 import { initWorktrees, prepareWorktree, validateWorktree, getWorktree, finishWorktree } from "./resident-worktree.mjs";
-import { capture, finishCleanup, workspaceAction } from "./resident-delivery.mjs";
-import { isContinuation, routePrompt } from "./resident-routing.mjs";
+import { capture, finishCleanup, prTarget, updateExistingPR, workspaceAction } from "./resident-delivery.mjs";
+import { personalSkillNames } from "./resident-skills.mjs";
+import { isContinuation, routePrompt, suggestPR } from "./resident-routing.mjs";
 import { changeTask, continuationContext, ensureGeneral, factsFor, installTasks, projectFor, taskContext, taskForSend, tasksFor } from "./resident-tasks.mjs";
 import { authorizeSend, changeControl, dispatchable, installSessions, invalidateSessions, sessionControl, sessionRows } from "./resident-sessions.mjs";
 import { activeGrant, checkWrite, decideCommand, installApprovals, pendingCommands, rememberWrites, requestCommand, revokeWrites } from "./resident-approvals.mjs";
@@ -121,6 +122,9 @@ function open() {
   if (missing("turns","runner")) transaction(db,()=>installThreads(db));
   if (missing("turns","controllerRevision")) transaction(db,()=>installSessions(db));
   if (missing("turns","writeGrant")) transaction(db,()=>installApprovals(db));
+  if (missing("turns","prUpdate")) transaction(db,()=>{
+    if (missing("turns","prUpdate")) db.exec("ALTER TABLE turns ADD COLUMN prUpdate TEXT");
+  });
   if (missing("turns","trace")) transaction(db,()=>{
     if (missing("turns","trace")) db.exec("ALTER TABLE turns ADD COLUMN trace TEXT NOT NULL DEFAULT ''");
   });
@@ -206,7 +210,7 @@ export function snapshot(thread,requestedProject,controller) {
         task.native = nativeState(db,task.id);
       }
       const facts = direct ? factsFor(db,thread,project) : [];
-      const turns = project ? db.prepare(`SELECT ${turnFields},${!cloud && direct ? "trace," : ""}resolvedModel,controllerRevision,coalesce(dispatchOrder,rowid) AS sequence FROM turns WHERE thread=?
+      const turns = project ? db.prepare(`SELECT ${turnFields},${!cloud && direct ? "trace,prUpdate," : ""}resolvedModel,controllerRevision,coalesce(dispatchOrder,rowid) AS sequence FROM turns WHERE thread=?
         AND taskId IN (SELECT id FROM tasks WHERE thread=? AND project=?) ORDER BY rowid`).all(thread,thread,project) : [];
       const seen = db.prepare("SELECT seen FROM worker").get()?.seen;
       const online = seen != null && seen > now - leaseMs;
@@ -216,7 +220,13 @@ export function snapshot(thread,requestedProject,controller) {
       const memoryLimited = counts.queued > 0 && (memory===1 || memory===4);
       if (memory===2 || memory===4) counts.pressure = memory===2 ? "elevated" : "critical";
       const delegations = direct ? delegationsFor(db,thread,project) : [];
-      for (const turn of turns) turn.permissions = savedScope(turn);
+      for (const turn of turns) {
+        turn.permissions = savedScope(turn);
+        if (turn.prUpdate) {
+          const {repo,branch,number,head,issue}=JSON.parse(turn.prUpdate);
+          turn.prUpdate={repo,branch,number,head,issue};
+        } else delete turn.prUpdate;
+      }
       const writeGrant=direct && !cloud ? activeGrant(db,thread,project,accountKey) : null;
       const approvals=direct && online && !cloud ? pendingCommands(db,thread,project,now) : [];
       const folderOnly=!!writeGrant && !!db.prepare("SELECT 1 FROM folder_limits WHERE grantId=?").get(writeGrant);
@@ -334,6 +344,48 @@ function effective(db, profile, thread, agent, source, taskId) {
   return {scope:permissions(profile.permissions),runner:profile.runner ?? "exec"};
 }
 
+// Resolve only an already granted direct task. No caller-provided Git URL,
+// skill directory or model-generated tool request can select a destination.
+export function taskOptions(view,thread,project,taskId) {
+  const db=open();
+  try {
+    check(!cloud && thread && project && taskId,"Choose a local task.");
+    taskForSend(db,thread,taskId,project);
+    const profile=JSON.parse(db.prepare("SELECT profile FROM agents WHERE id=?").get(thread)?.profile ?? "null");
+    check(profile?.provider==="codex" && profile.runner==="native" &&
+      !db.prepare("SELECT 1 FROM delegations WHERE childTaskId=?").get(taskId),"Choose a direct Native Codex task.");
+    if (view==="skills" && profile.permissions.config==="personal") return personalSkillNames();
+    check(view==="pr-preview" && profile.permissions.files==="write","Choose Personal for skills or Workspace write for delivery.");
+    return previewPR(db,taskId,project);
+  } finally { db.close(); }
+}
+
+function previewPR(db,taskId,project) {
+  const target=prTarget(project);
+  const worktree=getWorktree(db,taskId);
+  if (!worktree) return {...target,tree:null};
+  check(worktree.taskBranch && !worktree.delivery && !worktree.cleaning,
+    "Use a new task or an editable managed task branch.");
+  const dir=validateWorktree(db,taskId,project,dataDir);
+  const {tree,diff,deleted}=capture(dir,worktree.base);
+  check(!deleted.length,"Review file deletions separately.");
+  check(!diff || worktree.base===target.base,"Task edits are on an older commit. Review them before updating this PR.");
+  return {...target,tree:diff ? tree : null,diff};
+}
+
+function approvedPR(db,options,prompt,taskId,project,now,id) {
+  const suggestion=suggestPR(prompt);
+  const {number}=options.prApproval;
+  check(suggestion!==null && (!suggestion || suggestion===number) && Number.isSafeInteger(number) && number>0,
+    "Review one existing pull request number.");
+  check(!db.prepare("SELECT 1 FROM turns WHERE taskId=? AND id<>? AND status IN ('queued','running')").get(taskId,id),
+    "Wait for this task to finish before approving a PR update.");
+  const {repo,branch,base,tree}=previewPR(db,taskId,project);
+  const expected={repo,branch,base,tree};
+  check(Object.entries(expected).every(([k,v])=>options.prApproval[k]===v),"PR target or task changes moved. Review again.");
+  return {...expected,number,project,taskId,revision:options.controlRevision ?? 0,expires:now+30*60_000};
+}
+
 function checkRoute(profile, expected) {
   check(expected?.provider === profile.provider && expected.model === profile.model,
     "The provider or model changed. Review the profile before continuing.");
@@ -439,9 +491,18 @@ function enqueue(db, thread, members, prompt, source, now, request=randomUUID(),
     const resolvedModel = retry?.resolvedModel ?? (model ? null : session?.model ?? null);
     // A bare read-only "continue" may be queued behind the very first turn.
     const version = context && (context.fields.length || scope.files==="write") ? context.version : null;
-    insert.run(randomUUID(),thread,taskId,agent,request,prompt,source,now,profile.provider,model,
+    const id=randomUUID();
+    insert.run(id,thread,taskId,agent,request,prompt,source,now,profile.provider,model,
       effort,reason,0,route.blocked ? "failed":"queued","",route.blocked || "",JSON.stringify(scope),profile.model,runner,key,controlRevision,grantId,
       version,resolvedModel);
+    if (options.prApproval) {
+      check(!cloud && !retry && !assignment && runner==="native" && scope.files==="write" &&
+        thread===agent && source==="user" && options.action==="send" && options.project===project &&
+        options.taskId===taskId && !request.startsWith("delegate:"),"Use a direct local native write request.");
+      // The inserted turn must not count against its own idle check.
+      const approval=approvedPR(db,options,prompt,taskId,project,now,id);
+      db.prepare("UPDATE turns SET prUpdate=? WHERE id=?").run(JSON.stringify(approval),id);
+    }
   }
 }
 
@@ -855,7 +916,10 @@ function claim(db, now) {
   return {agent,turn,history,agentNames,...context,...(canProposeForge && {canProposeForge:true})};
 }
 
-async function perform(db, work, controller, runTurn, now) {
+async function perform(db, work, controller, runTurn, now, remote) {
+  const stored=db.prepare("SELECT prUpdate FROM turns WHERE id=?").get(work.turn.id).prUpdate;
+  const approval=stored && JSON.parse(stored);
+  let authorizeDelivery;
   let checkpoint, dispatched=false;
   const preparation=[];
   const launch = async input=>{
@@ -872,6 +936,21 @@ async function perform(db, work, controller, runTurn, now) {
         row.prompt===turn.prompt, "Workspace or request changed.");
     }
     checkCurrent();
+    if (approval) {
+      authorizeDelivery=()=>{
+        controller.signal.throwIfAborted();
+        checkCurrent();
+        const control=sessionControl(db,turn.taskId,now());
+        check(!cloud && approval.taskId===turn.taskId && approval.project===project &&
+          approval.revision===control.revision && control.state!=="expired" && now()<approval.expires,
+          "The approved PR request expired or control changed.");
+      };
+      authorizeDelivery();
+      const target=previewPR(db,turn.taskId,project);
+      check(["base","branch","repo","tree"].every(key=>target[key]===approval[key]),
+        "PR target or task files changed while queued. Review again.");
+      input.prNumber=approval.number;
+    }
     function notice(text) {
       input.onActivity(text);
       preparation.push(text);
@@ -919,6 +998,8 @@ async function perform(db, work, controller, runTurn, now) {
       input.preparation=preparation;
     }
     if (turn.runner==="native") {
+      input.personalSkills=!cloud && turn.thread===agent.id && turn.source==="user" && turn.permissions.config==="personal"
+        && !db.prepare("SELECT 1 FROM delegations WHERE childTaskId=?").get(turn.taskId);
       input.native = nativeSession(db,dataDir,project,input);
       // Keep a bounded tail local to this attempt, separate from provider
       // history, checkpoints, general activity and outbound worker payloads.
@@ -958,6 +1039,43 @@ async function perform(db, work, controller, runTurn, now) {
     const {cancelled,activity} = active;
     finishWorktree(db,work.turn.taskId,cancelled ? "stopped" : outcome.error ? "failed" : "completed",
       [...preparation,...activity.split("\n").filter(line=>/exit|passed|failed/i.test(line))].join("\n"));
+  }
+  // A finished model reply alone cannot trigger delivery. A fresh user decision,
+  // explicit readiness and test evidence for the final Git tree are all required.
+  if (approval && !outcome.error && authorizeDelivery) {
+    const marker=/\nDECK_PR_READY$/;
+    const {taskId,project}=approval;
+    const expires=now()+120000;
+    let locked=false;
+    const record=()=>db.prepare("UPDATE turns SET prUpdate=? WHERE id=?").run(JSON.stringify(approval),work.turn.id);
+    try {
+      check(marker.test(outcome.answer),"Agent did not mark the work ready. Review remaining checks.");
+      outcome.answer=outcome.answer.replace(marker,"").trim();
+      authorizeDelivery();
+      transaction(db,()=>{
+        db.prepare("DELETE FROM workspace_locks WHERE expires<=?").run(now());
+        check(db.prepare("INSERT OR IGNORE INTO workspace_locks VALUES(?,?,?)").run(project,taskId,expires).changes,
+          "Another workspace operation is in progress.");
+        approval.issue="Delivery interrupted. Check GitHub before retrying.";
+        record();
+        db.prepare("UPDATE turns SET activity=activity || char(10) || ? WHERE id=?")
+          .run("Checking tested changes for PR #"+approval.number,work.turn.id);
+      });
+      locked=true;
+      const recheck=()=>{
+        authorizeDelivery();
+        check(now()<expires && db.prepare("SELECT 1 FROM workspace_locks WHERE project=? AND taskId=? AND expires=?")
+          .get(project,taskId,expires),"Workspace lock expired.");
+      };
+      const {head}=await updateExistingPR(db,dataDir,approval,recheck,remote);
+      approval.head=head;
+      delete approval.issue;
+    } catch(error) {
+      approval.issue=error.message?.slice(0,400) || "Check GitHub and inspect the worktree before retrying.";
+    } finally {
+      record();
+      if (locked) db.prepare("DELETE FROM workspace_locks WHERE taskId=? AND expires=?").run(taskId,expires);
+    }
   }
   transaction(db,()=>finish(db,work.turn,outcome,now(),{checkpoint,dispatched}));
 }
@@ -1062,7 +1180,7 @@ function memoryPolicy({availableMemory,pressure},ready) {
 }
 
 // Injection points let tests run an actual worker against a temporary DB without paid calls.
-export async function runWorker(runTurn, {idleExit=false, signal, tickMs=1000, now=Date.now, availableMemory=hostMemory}={}) {
+export async function runWorker(runTurn, {idleExit=false, signal, tickMs=1000, now=Date.now, availableMemory=hostMemory, remote}={}) {
   if (hostInfo().outbound) throw new Error("Outbound mode requires the supervised resident-outbound.mjs worker.");
   const db = open();
   const owner = randomUUID();
@@ -1102,7 +1220,7 @@ export async function runWorker(runTurn, {idleExit=false, signal, tickMs=1000, n
         });
         if (!work) break;
         const controller = new AbortController();
-        const task = perform(db,work,controller,runTurn,now).catch(e=>{failure=e;}).finally(()=>active.delete(work.turn.id));
+        const task = perform(db,work,controller,runTurn,now,remote).catch(e=>{failure=e;}).finally(()=>active.delete(work.turn.id));
         active.set(work.turn.id,{controller,task});
       }
       await sleep(tickMs);

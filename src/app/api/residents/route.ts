@@ -1,7 +1,7 @@
 import { cloudAllowed } from "@/lib/server/cloud-access";
 import { guard } from "@/lib/server/guard";
 import { wakeResidents } from "@/lib/server/resident-worker";
-import { ControlConflict, listSessions, mutate, snapshot } from "../../../../scripts/residents.mjs";
+import { ControlConflict, listSessions, mutate, snapshot, taskOptions } from "../../../../scripts/residents.mjs";
 
 export const runtime = "nodejs";
 
@@ -19,6 +19,14 @@ function reply(data: unknown, status = 200) {
 export async function GET(request: Request) {
   if (!allowed(request)) return reply({ error: "Access denied" }, 403);
   const params = new URL(request.url).searchParams;
+  const view = params.get("view");
+  if (view === "skills" || view === "pr-preview") {
+    try {
+      return reply(taskOptions(view, params.get("thread") || "", params.get("project") || "", params.get("taskId") || ""));
+    } catch (error) {
+      return reply({ error: error instanceof Error ? error.message : "Task unavailable" }, 409);
+    }
+  }
   try {
     if (params.get("view") === "sessions") return reply(listSessions());
     const state = snapshot(params.get("thread") || undefined, params.get("project") || undefined, request.headers.get("x-deck-controller"));

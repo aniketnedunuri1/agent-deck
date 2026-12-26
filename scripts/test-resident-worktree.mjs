@@ -1,4 +1,4 @@
-import { capture, workspaceAction, finishCleanup } from "./resident-delivery.mjs";
+import { capture, workspaceAction, finishCleanup, prTarget, updateExistingPR } from "./resident-delivery.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
@@ -557,4 +557,122 @@ test("interrupted sync before Git moved releases the hold and unfinished Git ope
   writeFileSync(path.join(git(dir,"rev-parse","--absolute-git-dir"),"CHERRY_PICK_HEAD"),row().base+"\n");
   assert.throws(()=>action("close",close),/missing or changed/);
   assert.ok(existsSync(dir));
+});
+
+function existingPR(t) {
+  const {db,git,cwd,root,temp}=fixture(t);
+  git(cwd,"remote","add","origin","https://github.com/example/task.git");
+  git(cwd,"branch","-M","main");
+  assert.throws(()=>prTarget(cwd),/feature branch/);
+  git(cwd,"branch","-M","feature/existing");
+  const dir=prepareWorktree(db,"one",cwd,root,()=>{},true);
+  const request={taskId:"one",project:cwd,number:12,...prTarget(cwd)};
+  const {repo,branch,base}=request;
+  assert.equal(branch,"feature/existing");
+  assert.equal(base,git(dir,"rev-parse","HEAD"));
+  const metadata={full_name:repo,default_branch:"main"};
+  const pull={number:12,state:"open",merged:false,draft:false,
+    head:{ref:branch,sha:base,repo:metadata},base:{ref:"main",sha:base,repo:metadata}};
+  const testTree=()=>{
+    finishWorktree(db,"one","completed");
+    const {tree}=capture(dir,base);
+    db.prepare("UPDATE resident_branches SET tested=? WHERE taskId='one'").run(tree);
+    return tree;
+  };
+  const update=(run,recheck=()=>{},opts={})=>updateExistingPR(db,root,{...request,...opts},recheck,run);
+  writeFileSync(path.join(dir,"new.txt"),"tested\n");
+  return {db,git,cwd,temp,dir,request,pull,update,testTree};
+}
+
+test("update only the selected existing PR with one tested commit, preserving local refs and edits",async t=>{
+  const {git,cwd,temp,dir,request,pull,update,testTree}=existingPR(t);
+  const tree=testTree();
+  const {base,branch}=request;
+  const ref="refs/heads/"+branch;
+  const bare=path.join(temp,"remote.git");
+  git(cwd,"init","--bare",bare);
+  git(cwd,"push",bare,base+":"+ref);
+  const commands=[];
+  const run=async (project,tool,args)=>{
+    assert.equal(project,cwd);
+    commands.push(tool);
+    if (tool==="gh") {
+      assert.deepEqual(args,["api","--hostname","github.com","repos/example/task/pulls/12"]);
+      pull.head.sha=git(bare,"rev-parse",ref);
+      return JSON.stringify(pull);
+    }
+    assert.equal(tool,"git");
+    assert.ok(args.includes("push"));
+    assert.ok(args.includes("--force-with-lease="+ref+":"+base));
+    assert.equal(args.at(-2),"https://github.com/example/task.git");
+    assert.match(args.at(-1),/^[a-f0-9]{40}:refs\/heads\/feature\/existing$/);
+    // Execute the real Git command against a local bare fixture only.
+    return git(cwd,...args.slice(0,-2),bare,args.at(-1));
+  };
+  const {head}=await update(run);
+  assert.deepEqual(commands,["gh","git","gh"]);
+  assert.equal(git(bare,"rev-parse",ref),head);
+  assert.equal(git(bare,"rev-list","--parents","-1",head),head+" "+base);
+  assert.equal(git(bare,"rev-parse",head+"^{tree}"),tree);
+  assert.equal(git(bare,"for-each-ref","--format=%(refname)"),ref);
+  assert.equal(git(cwd,"rev-parse","HEAD"),base);
+  assert.equal(git(dir,"rev-parse","HEAD"),base);
+  assert.equal(readFileSync(path.join(cwd,"main.txt"),"utf8"),"unstaged\n");
+  assert.equal(readFileSync(path.join(dir,"new.txt"),"utf8"),"tested\n");
+  await assert.rejects(update(run),/open pull request/);
+  assert.deepEqual(commands,["gh","git","gh","gh"]);
+});
+
+test("existing PR delivery stops for untested, staged, sensitive, deleted and changed files",async t=>{
+  const {db,git,dir,update,testTree}=existingPR(t);
+  const noNetwork=()=>assert.fail("No remote contact expected");
+  finishWorktree(db,"one","completed");
+  await assert.rejects(update(noNetwork),/tests/);
+  testTree();
+  git(dir,"add","new.txt");
+  await assert.rejects(update(noNetwork),/Unstage/);
+  git(dir,"reset","--","new.txt");
+  writeFileSync(path.join(dir,"new.txt"),"untested\n");
+  await assert.rejects(update(noNetwork),/tests/);
+  writeFileSync(path.join(dir,".env"),"private\n");
+  await assert.rejects(update(noNetwork),/sensitive/);
+  rmSync(path.join(dir,".env"));
+  rmSync(path.join(dir,"main.txt"));
+  testTree();
+  await assert.rejects(update(noNetwork),/deletions/);
+});
+
+test("existing PR delivery rejects stale, mismatched, default, closed and draft targets before push",async t=>{
+  const {update,testTree,pull,dir}=existingPR(t);
+  testTree();
+  const other={full_name:"example/other"};
+  for (const changes of [{number:19},{draft:true},{merged:true},{state:"closed"},
+    {head:{...pull.head,repo:other}},{head:{...pull.head,ref:"feature/other"}},
+    {head:{...pull.head,sha:"b".repeat(40)}},{base:{...pull.base,repo:other}},
+    {base:{...pull.base,ref:pull.head.ref}},
+    {base:{...pull.base,repo:{...pull.base.repo,default_branch:pull.head.ref}}}]) {
+    await assert.rejects(update((_,tool)=>{
+      assert.equal(tool,"gh");
+      return JSON.stringify({...pull,...changes});
+    }),/open pull request/);
+  }
+  await assert.rejects(update((_,tool)=>{
+    assert.equal(tool,"gh");
+    writeFileSync(path.join(dir,"new.txt"),"late edit\n");
+    return JSON.stringify(pull);
+  }),/tests/);
+});
+
+test("existing PR revocation stops dispatch and uncertain pushes are never repeated",async t=>{
+  const {update,testTree,pull,db,dir,request}=existingPR(t);
+  testTree();
+  let calls=0;
+  const run=()=>{ calls++; return JSON.stringify(pull); };
+  await assert.rejects(update(run,()=>{ if (calls) throw Error("revoked"); }),/revoked/);
+  assert.equal(calls,1);
+  await assert.rejects(update(run),/uncertain/);
+  assert.equal(calls,4);
+  assert.equal(getWorktree(db,"one").delivery,null);
+  assert.equal(getWorktree(db,"one").base,request.base);
+  assert.equal(readFileSync(path.join(dir,"new.txt"),"utf8"),"tested\n");
 });

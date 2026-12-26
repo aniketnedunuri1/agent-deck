@@ -50,7 +50,7 @@ export function routePrompt({ name, provider, permissions }, prompt, reasoning =
   // Match an explicit command at the start of a request, or a proposed
   // action anywhere in the saved context of an ambiguous continuation.
   const requested = pattern => action.search(pattern) === 0 || fields.some(value => pattern.test(value));
-  if (action.search(delivery) === 0 || fields.some(requestsDelivery) || (!write && requested(fileChange))) {
+  if ((action.search(delivery) === 0 && !(write && suggestPR(text) !== null)) || fields.some(requestsDelivery) || (!write && requested(fileChange))) {
     return block(write ? "Delivery and external actions require separate approval." : "Read-only agent. Ask for a plan and review any changes separately in Missions.");
   }
   if (follow && !fields.length && !/\b(?:continue|keep going|carry on)\b/i.test(text)) {
@@ -75,4 +75,19 @@ export function routePrompt({ name, provider, permissions }, prompt, reasoning =
     return result("Summary or extraction", "low");
   }
   return result("Profile · default effort");
+}
+
+// A hint in a new operator message can open a review, never authorize a push.
+// Zero means the operator still needs to supply an existing PR number.
+export function suggestPR(prompt) {
+  // Common limits on the PR workflow are compatible with updating its head.
+  const text=prompt.trim().replace(/\b(?:do not|don['’]t|never|no)\s+(?:merge(?: (?:it )?into main)?|deploy(?:ment)?)(?:\s+or\s+deploy)?(?=[.!,\s]*$)/i,"");
+  if (/[?]|\b(?:do not|don['’]t|never|without|avoid|no|explain|verify only|deploy|into main|to main)\b/i.test(text)
+    || /(?:^|\s)[$/]ship\s+(?:main|verify)\b/i.test(text)) return null;
+  const skill=/^[$/]ship$/i.test(text) || /(?:^|\s)[$/]ship\s+pr\b/i.test(text);
+  if (!skill && !/\b(?:update|add|include|push|commit|publish|ship|send|append|merge\s+(?:it\s+)?(?:w\/?|with|into|to))\b[^.!?\n]{0,100}\b(?:pr|pull request)\b/i.test(text)) return null;
+  const targets=[...text.matchAll(/\b(?:pr|pull request)\s*#?\s*(\d+)\b/gi)];
+  if (!targets.length) return skill || /\bexisting (?:pr|pull request)\b/i.test(text) ? 0 : null;
+  const number=Number(targets[0][1]);
+  return targets.length===1 && Number.isSafeInteger(number) && number>0 ? number : null;
 }

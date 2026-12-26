@@ -130,6 +130,10 @@ export async function runTurn(input) {
   if (input.preparation?.length) {
     messages[0].content += "\n\nWorkspace preparation for this turn. Recheck files if the base changed.\n"+input.preparation.join("\n");
   }
+  if (input.prNumber) {
+    messages[0].content += "\n\nAgent Deck will handle the approved commit and update of existing PR #"+input.prNumber+
+      " after your response. Do not run Git delivery commands yourself. Review all task changes. Run npm test, npm run test:agents or node --test from the task root after the final edit. Only if the requested work and checks are complete and safe for review, end your response with a separate final line DECK_PR_READY. Otherwise explain what remains and omit the marker. Never claim a push or merge.";
+  }
   onActivity("Thinking");
   if (turn.provider === "compatible") return chat(turn.model, messages, signal, onUsage);
   if (!["codex", "claude"].includes(turn.provider)) throw new Error("Unknown model provider.");

@@ -1,0 +1,683 @@
+"use client";
+
+import { memo, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import {
+  Activity, ArrowLeft, ArrowUp, BookOpen, Bot, CalendarClock, ChevronLeft,
+  ChevronsRight, Cloud, Copy, Cpu, Folder, Laptop, LoaderCircle, Map as MissionIcon, MessageSquare,
+  Pause, Play, Plus, RotateCcw, Settings2, Square, Users,
+} from "lucide-react";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
+import { toast } from "sonner";
+import type { Action, Profile, Provider, Resident, Room, RuntimeSettings, Save, Snapshot, Task, Turn } from "@/lib/residents";
+import { desktop } from "@/lib/client";
+import { cn } from "@/lib/utils";
+import { Companion } from "./party";
+import { ProjectFacts, Remember, TaskBar } from "./resident-tasks";
+import { Tag } from "./tag";
+import { Button } from "./ui/button";
+import {
+  Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
+} from "./ui/dialog";
+import { Input } from "./ui/input";
+import { Label } from "./ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui/select";
+import { Skeleton } from "./ui/skeleton";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "./ui/tabs";
+import { Textarea } from "./ui/textarea";
+
+type Props = {
+  cloud: boolean;
+  onClose: () => void;
+  onMission?: (objective: string, folder: string) => void;
+};
+type Panel = "profile" | "memory" | "routine";
+type Jump = (turn: Turn) => void;
+type Editor = { group: true } | { group: false; agent?: Resident; tab: Panel; jump?: Jump };
+
+const providers: Record<Provider, string> = {
+  codex: "Codex", claude: "Claude Code", compatible: "OpenAI compatible",
+};
+const defaults: Profile = {
+  name: "", instructions: "", provider: "codex", folder: "", model: "",
+  memory: "", routine: "", intervalMinutes: 0, dailyLimit: null,
+};
+const time = (ms: number) => new Date(ms).toLocaleString(undefined, {
+  month: "short", day: "numeric", hour: "numeric", minute: "2-digit",
+});
+const pending = (turn: Turn) => turn.status === "running" || turn.status === "queued";
+const describe = (error: unknown) => error instanceof Error ? error.message : "Could not reach Agent Deck.";
+
+function holdReason(agent: Resident, short = false) {
+  if (agent.paused) return "Paused";
+  if (agent.dailyLimit !== null && agent.runsToday >= agent.dailyLimit) return "Daily limit reached";
+  if (agent.providerLimitedUntil) return short ? "Provider limit" :
+    providers[agent.provider] + " quota · waiting until " + time(agent.providerLimitedUntil);
+  return "";
+}
+
+async function request<T>(thread: string, operation?: Action): Promise<T> {
+  const res = await fetch("/api/residents?thread=" + encodeURIComponent(thread), {
+    headers: { "x-agent-deck": "1", "content-type": "application/json" },
+    cache: "no-store",
+    ...(operation && { method: "POST", body: JSON.stringify(operation) }),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || "Agent request failed.");
+  return data;
+}
+
+function Field({ name, title, children, hint }: {
+  name: string; title: string; children: ReactNode; hint?: string;
+}) {
+  return <div className="grid min-w-0 gap-1.5">
+    <Label className="text-sm" htmlFor={name}>{title}</Label>
+    {children}
+    {hint && <p className="text-xs leading-relaxed text-muted-foreground">{hint}</p>}
+  </div>;
+}
+
+function RuntimeForm({ settings, save, busy }: { settings: RuntimeSettings; save: Save; busy: boolean }) {
+  const [value, setValue] = useState(settings);
+  return <form className="grid gap-5" onSubmit={event => {
+    event.preventDefault();
+    void save({ action: "settings", settings: value });
+  }}>
+    <DialogHeader>
+      <DialogTitle>Runtime settings</DialogTitle>
+      <DialogDescription>Set host capacity and provider policy. CLI and model defaults apply to new agents.</DialogDescription>
+    </DialogHeader>
+    <Field name="default-cli" title="Default CLI">
+      <Select value={value.provider} onValueChange={provider => setValue({ ...value, provider: provider as RuntimeSettings["provider"], model: "" })}>
+        <SelectTrigger id="default-cli" className="w-full"><SelectValue /></SelectTrigger>
+        <SelectContent position="popper">
+          <SelectItem value="codex">Codex</SelectItem>
+          <SelectItem value="claude">Claude Code</SelectItem>
+        </SelectContent>
+      </Select>
+    </Field>
+    <Field name="default-model" title="Default model ID" hint={value.provider === "codex"
+      ? "Blank uses Codex’s built-in default. Persistent runs skip your personal config.toml."
+      : "Leave blank for the CLI default."}>
+      <Input id="default-model" value={value.model} placeholder="Optional" maxLength={100}
+        onChange={e => setValue({ ...value, model: e.target.value.trim() })} />
+    </Field>
+    <Field name="max-concurrent" title="Maximum concurrent runs"
+      hint="Shared by all agents on this host. Low memory can delay new runs. Lowering this limit lets active runs finish.">
+      <Select value={String(value.maxConcurrent)} onValueChange={count => setValue({ ...value, maxConcurrent: Number(count) })}>
+        <SelectTrigger id="max-concurrent" className="w-24"><SelectValue /></SelectTrigger>
+        <SelectContent position="popper">
+          {Array.from({ length: 10 }, (_, i) => <SelectItem value={String(i + 1)} key={i}>{i + 1}</SelectItem>)}
+        </SelectContent>
+      </Select>
+    </Field>
+    <div className="space-y-2">
+      <label className="flex items-center gap-2 font-medium">
+        <input type="checkbox" className="size-4 accent-primary" checked={value.cliOnly}
+          onChange={e => setValue({ ...value, cliOnly: e.target.checked })} />CLI only
+      </label>
+      <p className="text-xs leading-relaxed text-muted-foreground">
+        Blocks direct API calls for all persistent agents here, including group replies and routines.
+        CLIs still use their configured accounts and quotas. Turning this off allows manual API selection.
+      </p>
+    </div>
+    <DialogFooter><Button type="submit" disabled={busy}>Save settings</Button></DialogFooter>
+  </form>;
+}
+
+function AgentForm({ agent, initial, cloud, save, busy, settings, facts }: {
+  settings: RuntimeSettings;
+  facts?: ReactNode;
+  agent?: Resident; initial: Panel; cloud: boolean; save: Save; busy: boolean;
+}) {
+  const [tab, setTab] = useState<string>(initial);
+  const [profile, setProfile] = useState<Profile>(() => {
+    if (!agent) return { ...defaults, provider: settings.provider, model: settings.model };
+    const { name, provider, model, instructions, folder, memory, routine, intervalMinutes, dailyLimit } = agent;
+    return { name, provider, model, instructions, folder, memory, routine, intervalMinutes, dailyLimit };
+  });
+  const change = (patch: Partial<Profile>) => setProfile(old => ({ ...old, ...patch }));
+  const compatible = profile.provider === "compatible";
+  const enabled = profile.intervalMinutes !== 0;
+  const validModel = profile.model ? /^[a-z0-9][a-z0-9._:/@+-]{0,99}$/i.test(profile.model) : !compatible;
+  const validLimit = profile.dailyLimit === null ||
+    (Number.isInteger(profile.dailyLimit) && profile.dailyLimit >= 1 && profile.dailyLimit <= 100);
+  const validInterval = Number.isInteger(profile.intervalMinutes) && profile.intervalMinutes >= 15 && profile.intervalMinutes <= 525600;
+  const invalid = !profile.name.trim() || !validModel || !validLimit ? "profile" :
+    enabled && (!validInterval || !profile.routine.trim()) ? "routine" : "";
+  return <form className="grid min-w-0 gap-4" onSubmit={e => {
+    e.preventDefault();
+    if (invalid) return setTab(invalid);
+    void save(agent ? { action: "edit", id: agent.id, profile } : { action: "create", profile });
+  }}>
+    <DialogHeader>
+      <DialogTitle>{agent ? "Agent settings" : "New agent"}</DialogTitle>
+      <DialogDescription className="break-words">
+        {agent ? agent.name : "Give your agent a role, a model and a workspace."}
+      </DialogDescription>
+    </DialogHeader>
+    <Tabs className="min-w-0 gap-4" value={tab} onValueChange={setTab}>
+      <TabsList className="w-full" aria-label="Agent settings">
+        <TabsTrigger value="profile">Profile</TabsTrigger>
+        <TabsTrigger value="memory">Memory</TabsTrigger>
+        <TabsTrigger value="routine">Routine</TabsTrigger>
+      </TabsList>
+      <TabsContent value="profile" className="min-w-0 space-y-4">
+        <Field name="agent-name" title="Name">
+          <Input id="agent-name" placeholder="Atlas" required maxLength={64} value={profile.name}
+            onChange={e => change({ name: e.target.value })} />
+        </Field>
+        <Field name="agent-role" title="Instructions" hint="These instructions apply in direct chats and groups.">
+          <Textarea id="agent-role" className="max-h-48" maxLength={16000}
+            placeholder="Review changes, flag risks and suggest tests. Keep summaries short."
+            value={profile.instructions} onChange={e => change({ instructions: e.target.value })} />
+        </Field>
+        <div className="grid min-w-0 gap-3 sm:grid-cols-2">
+          <Field name="agent-provider" title="Provider">
+            <Select value={profile.provider} onValueChange={provider => change({ provider: provider as Provider, model: "" })}>
+              <SelectTrigger id="agent-provider" className="w-full"><SelectValue /></SelectTrigger>
+              <SelectContent position="popper">
+                {Object.entries(providers).map(([id, label]) => <SelectItem disabled={settings.cliOnly && id === "compatible"} value={id} key={id}>{label}</SelectItem>)}
+              </SelectContent>
+            </Select>
+          </Field>
+          <Field name="agent-model" title="Model ID">
+            <Input id="agent-model" className="font-mono md:text-xs" spellCheck={false} maxLength={100}
+              value={profile.model} placeholder={compatible ? "Required" : "CLI default"}
+              required={compatible} aria-invalid={!validModel && !!profile.model}
+              onChange={e => change({ model: e.target.value.trim() })} />
+          </Field>
+        </div>
+        {!validModel && !!profile.model && <p role="alert" className="text-xs text-destructive">Enter a valid model ID without spaces.</p>}
+        {agent && profile.provider !== agent.provider && <p className="text-xs leading-relaxed text-muted-foreground">
+          Future runs will send saved notes, project facts and recent task context to the new provider.
+        </p>}
+        {agent && agent.folder !== profile.folder && <p className="text-xs leading-relaxed text-muted-foreground">
+          Switch back to the original folder to reopen its tasks, messages and facts. Saved notes follow this agent across projects.
+        </p>}
+        {settings.cliOnly && <p className="text-xs text-muted-foreground">CLI only is enabled in Runtime settings.</p>}
+        {compatible ? <p className="text-xs leading-relaxed text-muted-foreground">
+          Chat only. Set <code>DECK_MODEL_URL</code> to the API base URL, including /v1, on the host.
+          Set <code>DECK_MODEL_KEY</code> there if required.
+        </p> : cloud ? <p className="text-xs text-muted-foreground">
+          Runs read-only in the configured server workspace. Sign in to the CLI on that host.
+        </p> : <Field name="agent-folder" title="Trusted workspace"
+          hint="Read-only CLI access. Leave blank for a dedicated folder. Sign in to the CLI on this host.">
+          <div className="flex gap-2">
+            <Input id="agent-folder" spellCheck={false} placeholder="Absolute path (optional)"
+              value={profile.folder} onChange={e => change({ folder: e.target.value })} />
+            {desktop() && <Button variant="outline" type="button" onClick={async () => {
+              const folder = await desktop()?.pickFolder(profile.folder || "~");
+              if (folder) change({ folder });
+            }}>Browse</Button>}
+          </div>
+        </Field>}
+        <div className="space-y-2">
+          <div className="flex items-center gap-3">
+            <label className="flex cursor-pointer items-center gap-2 font-medium">
+              <input type="checkbox" className="size-4 accent-primary" checked={profile.dailyLimit !== null}
+                onChange={e => change({ dailyLimit: e.target.checked ? agent?.dailyLimit ?? 10 : null })} />
+              Daily run limit
+            </label>
+            {profile.dailyLimit !== null && <Input aria-label="Runs per UTC day" className="w-24"
+              type="number" min={1} max={100} required aria-invalid={!validLimit}
+              value={profile.dailyLimit || ""} onChange={e => change({ dailyLimit: Number(e.target.value) })} />}
+          </div>
+          <p className="text-xs leading-relaxed text-muted-foreground">{profile.dailyLimit === null
+            ? "No daily cap in Agent Deck. Each run can use provider quota."
+            : "1–100 attempts per UTC day, including group replies, retries and routines. Costs can vary."}</p>
+        </div>
+      </TabsContent>
+      <TabsContent value="memory" className="min-w-0">
+        <Field name="agent-memory" title="Saved notes" hint="This agent uses these notes across projects in direct chats and routines. Keep secrets out. Group chats omit notes and facts.">
+          <Textarea id="agent-memory" className="min-h-48 max-h-80" maxLength={16000}
+            placeholder="Preferences, project decisions and details to remember across runs…"
+            value={profile.memory} onChange={e => change({ memory: e.target.value })} />
+        </Field>
+        {facts}
+      </TabsContent>
+      <TabsContent value="routine" className="min-w-0 space-y-4">
+        <label className="flex cursor-pointer items-center gap-2 font-medium">
+          <input type="checkbox" checked={enabled} className="size-4 accent-primary"
+            onChange={e => change({ intervalMinutes: e.target.checked ? agent?.intervalMinutes || 1440 : 0 })} />
+          Run on a schedule
+        </label>
+        {agent?.nextRun && agent.intervalMinutes === profile.intervalMinutes && agent.routine === profile.routine &&
+          <p className="text-xs text-muted-foreground">{agent.paused ? "Paused" : "Next scheduled run · " + time(agent.nextRun)}</p>}
+        {enabled && <Field name="agent-interval" title="Repeat every" hint="Minimum 15 minutes. Each run uses provider quota.">
+          <div className="flex items-center gap-2">
+            <Input id="agent-interval" className="w-28" type="number" min={15} max={525600} required
+              value={Number.isNaN(profile.intervalMinutes) ? "" : profile.intervalMinutes}
+              onChange={e => {
+                const value = e.target.valueAsNumber;
+                change({ intervalMinutes: value || Number.NaN });
+              }} />
+            minutes
+          </div>
+        </Field>}
+        <Field name="agent-routine" title="Routine prompt" hint="Results appear in General. Scheduled work requires a running host and worker.">
+          <Textarea id="agent-routine" className="min-h-32 max-h-60" required={enabled} maxLength={4000}
+            placeholder="Summarize recent commits, highlight risky changes and recommend the next check."
+            value={profile.routine} onChange={e => change({ routine: e.target.value })} />
+        </Field>
+      </TabsContent>
+    </Tabs>
+    {invalid && invalid !== tab && <button type="button" className="text-left text-xs text-primary underline" onClick={() => setTab(invalid)}>
+      Complete the {invalid} settings to save
+    </button>}
+    <DialogFooter>
+      <Button type="submit" disabled={busy || !!invalid}>{agent ? "Save changes" : "Create agent"}</Button>
+    </DialogFooter>
+  </form>;
+}
+
+function GroupForm({ agents, save, busy }: { agents: Resident[]; save: Save; busy: boolean }) {
+  const [name, rename] = useState("");
+  const [members, setMembers] = useState<string[]>([]);
+  return <form className="grid min-w-0 gap-4" onSubmit={e => {
+    e.preventDefault();
+    void save({ action: "group", name, members });
+  }}>
+    <DialogHeader>
+      <DialogTitle>New group</DialogTitle>
+      <DialogDescription>Pick 2–8 agents in reply order. Each answers once per message and sees earlier replies.</DialogDescription>
+    </DialogHeader>
+    <Field name="agent-group" title="Group name">
+      <Input id="agent-group" required maxLength={64} placeholder="Engineering review" value={name} onChange={e => rename(e.target.value)} />
+    </Field>
+    <fieldset className="min-w-0">
+      <legend className="mb-2 font-medium">Members</legend>
+      {agents.map(a => {
+        const index = members.indexOf(a.id);
+        return <label key={a.id} className="flex min-w-0 cursor-pointer items-center gap-3 rounded-md p-2 hover:bg-muted">
+          <input type="checkbox" checked={index >= 0} disabled={index < 0 && members.length >= 8}
+            className="size-4 accent-primary" onChange={e => setMembers(e.target.checked
+              ? [...members, a.id] : members.filter(id => id !== a.id))} />
+          <span className="min-w-0 flex-1 truncate">{a.name}</span>
+          <span className="text-xs text-muted-foreground">{a.paused ? "Paused" : providers[a.provider]}</span>
+          {index >= 0 && <Tag color="blue">{index + 1}</Tag>}
+        </label>;
+      })}
+    </fieldset>
+    <p className="text-xs leading-relaxed text-muted-foreground">
+      Each reply uses a run. Members can share workspace details with every selected provider.
+    </p>
+    <DialogFooter>
+      <Button disabled={busy || members.length < 2 || !name.trim()}>Create group</Button>
+    </DialogFooter>
+  </form>;
+}
+
+const Answer = memo(function Answer({ text }: { text: string }) {
+  return <div className="prose-chat min-w-0 overflow-x-auto text-sm leading-relaxed wrap-anywhere">
+    <ReactMarkdown remarkPlugins={[remarkGfm]} components={{
+      img: ({ alt }) => <span>{alt}</span>,
+      a: ({ href, children }) => href && /^https?:\/\//i.test(href)
+        ? <a href={href} className="text-primary underline" rel="noreferrer" target="_blank">{children}</a>
+        : <span>{children}</span>,
+    }}>{text}</ReactMarkdown>
+  </div>;
+});
+
+function ResponseRow({ turn, agent, save, busy, onMission, activity }: {
+  turn: Turn; agent: Resident; save: Save; busy: boolean; activity: boolean;
+  onMission: Props["onMission"];
+}) {
+  const open = pending(turn);
+  const running = turn.status === "running";
+  const waiting = holdReason(agent) || "Queued";
+  return <div id={"turn-" + turn.id} tabIndex={-1}
+    className="flex scroll-mt-4 gap-2.5 rounded-lg focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-ring">
+    <div className="shrink-0 [&_.buddy]:size-9"><Companion id={agent.id} active={running} /></div>
+    <div className="min-w-0 flex-1 space-y-2">
+      <div className="flex min-h-7 flex-wrap items-center gap-2">
+        <span className="max-w-full truncate font-medium">{agent.name}</span>
+        {running && <LoaderCircle className="size-3.5 animate-spin text-primary"/>}
+        {(activity || turn.status !== "completed") &&
+          <Tag className="h-auto min-h-5 whitespace-normal" color={running ? "blue" : turn.status === "completed" ? "green" : turn.status === "failed" ? "red" : "gray"}>
+            {turn.status === "queued" ? waiting : turn.status[0].toUpperCase() + turn.status.slice(1)}
+          </Tag>}
+        <time className="font-mono text-[11px] text-muted-foreground">{time(turn.createdAt)}</time>
+        {turn.status !== "completed" && <Button size="xs" variant="outline" disabled={busy}
+          onClick={() => save({ action: open ? "stop" : "retry", id: turn.id })}>
+          {open ? <><Square />Stop</> : <><RotateCcw />Retry</>}
+        </Button>}
+      </div>
+      {activity && <p className="text-xs text-muted-foreground wrap-anywhere">
+        {providers[turn.provider]} · {turn.model || "CLI default"} · {turn.source === "user" ? "Direct message" : turn.source === "routine" ? "Routine" : "Group message"}
+      </p>}
+      {activity && <p className="line-clamp-3 wrap-anywhere">{turn.prompt}</p>}
+      {(activity || running) && turn.activity && <pre className="max-h-52 overflow-y-auto rounded-md bg-muted p-3 text-xs whitespace-pre-wrap wrap-anywhere">{activity ? turn.activity : turn.activity.split("\n").at(-1)}</pre>}
+      {turn.error && <p className="text-sm whitespace-pre-wrap text-destructive wrap-anywhere">{turn.error}</p>}
+      {!activity && turn.answer && <>
+        <Answer text={turn.answer} />
+        <div className="flex flex-wrap items-center gap-1 text-muted-foreground">
+          <Button variant="ghost" size="xs" onClick={async () => {
+            try { await navigator.clipboard.writeText(turn.answer); toast.success("Reply copied"); }
+            catch { toast.error("Clipboard unavailable. Select the reply to copy it."); }
+          }}><Copy />Copy</Button>
+          {turn.status === "completed" && turn.thread === agent.id && <Remember turn={turn} save={save} busy={busy} />}
+          {onMission && <Button size="xs" variant="ghost" onClick={() => onMission(turn.answer, agent.folder)}>
+            <MissionIcon />Draft mission
+          </Button>}
+        </div>
+      </>}
+    </div>
+  </div>;
+}
+
+type ConversationProps = {
+  data: Snapshot; current: Resident | Room; edit: (tab: Panel, jump: Jump) => void;
+  task: Task; choose: (id: string) => void;
+  save: Save; busy: boolean; onMission: Props["onMission"]; back: () => void;
+  draft: string; changeDraft: (value: string) => void;
+};
+
+function Conversation({ data, current, task, choose, edit, save, busy, onMission, back, draft, changeDraft }: ConversationProps) {
+  const [activity, setActivity] = useState(false);
+  const [source, setSource] = useState<{ id: string }>();
+  const body = useRef<HTMLDivElement>(null);
+  const follow = useRef(true);
+  const attempt = useRef<{ taskId: string; prompt: string; requestId: string } | null>(null);
+  const byId = new Map(data.agents.map(a => [a.id, a]));
+  const room = "members" in current ? current : undefined;
+  const agent = "provider" in current ? current : undefined;
+  const members = room?.members.map(id => byId.get(id)!) ?? [agent!];
+  const held = new Map<string, string[]>();
+  for (const member of members) {
+    const reason = holdReason(member);
+    if (reason) held.set(reason, [...(held.get(reason) ?? []), member.name]);
+  }
+  const turns = activity ? data.turns : data.turns.filter(t => t.taskId === task.id);
+  const active = data.turns.filter(pending);
+  const last = turns.at(-1);
+  const jump = (turn: Turn) => {
+    follow.current = false;
+    choose(turn.taskId);
+    setActivity(false);
+    setSource({ id: turn.id });
+  };
+  useLayoutEffect(() => {
+    if (source) {
+      const el = document.getElementById("turn-" + source.id);
+      el?.focus({ preventScroll: true });
+      el?.scrollIntoView({ block: "start" });
+    }
+  }, [source]);
+  useLayoutEffect(() => {
+    const el = body.current;
+    if (el && follow.current && !activity) el.scrollTop = el.scrollHeight;
+  }, [activity, task.id, last?.id, last?.status, last?.answer, last?.activity, active.length]);
+
+  async function send() {
+    const prompt = draft.trim();
+    if (busy || !prompt) return;
+    if (attempt.current?.prompt !== prompt || attempt.current.taskId !== task.id) {
+      attempt.current = { taskId: task.id, prompt, requestId: crypto.randomUUID() };
+    }
+    follow.current = true;
+    if (await save({ action: "send", thread: current.id, ...attempt.current })) {
+      attempt.current = null;
+      changeDraft("");
+    }
+  }
+  return <section className="flex min-h-0 min-w-0 flex-1 flex-col">
+    <header className="app-drag flex min-w-0 shrink-0 items-center gap-2 border-b px-3 py-3 sm:px-5">
+      <Button className="md:hidden" size="icon" aria-label="All agents" variant="ghost" onClick={back}><ChevronLeft /></Button>
+      <div className="hidden sm:block [&_.buddy]:size-10">
+        {agent ? <Companion id={agent.id} active={active.some(t => t.status === "running")} /> : <Users className="size-5" />}
+      </div>
+      <div className="min-w-0 flex-1">
+        <h1 className="truncate text-base font-medium tracking-tight">{current.name}</h1>
+        <p className="truncate text-xs text-muted-foreground">{agent
+          ? [providers[agent.provider], agent.model || "CLI default", agent.paused && "Paused"].filter(Boolean).join(" · ")
+          : members.map(a => a.name).join(" · ")}</p>
+      </div>
+      {agent && <>
+        <Button variant="ghost" size="sm" disabled={busy} onClick={() => save({ action: agent.paused ? "resume" : "pause", id: agent.id })}
+          title={agent.paused ? "Resume queued work" : "Pause new runs. Active runs continue."}>
+          {agent.paused ? <><Play />Resume</> : <><Pause />Pause</>}
+        </Button>
+        <Button variant="ghost" size="icon" aria-label="Agent settings" title="Agent settings" onClick={() => edit("profile", jump)}><Settings2 /></Button>
+      </>}
+    </header>
+    <div className="flex shrink-0 items-center gap-1 overflow-x-auto border-b px-2 py-2 text-muted-foreground max-sm:[&_button]:px-1.5 sm:px-5">
+      <Button variant={!activity ? "secondary" : "ghost"} size="sm" aria-pressed={!activity}
+        onClick={() => { follow.current = true; setActivity(false); }}><MessageSquare />Chat</Button>
+      <Button variant={activity ? "secondary" : "ghost"} size="sm" aria-pressed={activity}
+        onClick={() => setActivity(true)}><Activity />Activity{active.length > 0 && <Tag color="blue">{active.length}</Tag>}</Button>
+      {agent && <>
+        <Button variant="ghost" size="sm" className="ml-auto" onClick={() => edit("memory", jump)}><BookOpen />Memory</Button>
+        <Button variant="ghost" size="sm" title={agent.nextRun ? "Next run " + time(agent.nextRun) : "Set up a routine"}
+          onClick={() => edit("routine", jump)}><CalendarClock />Routine{agent.nextRun && <span className="size-1.5 rounded-full bg-chart-2" />}</Button>
+      </>}
+    </div>
+    {!activity && <TaskBar data={data} task={task} busy={busy} save={save} jump={jump}
+      choose={id => { follow.current = true; setSource(undefined); choose(id); }} />}
+
+    {!data.online && data.expected && active.length > 0 && <p role="status" className="px-4 pt-3 text-center text-xs text-muted-foreground">
+      Waiting for the worker. If this continues, check the worker on your host.
+    </p>}
+    {data.online && data.capacity.memoryLimited && active.some(t => t.status === "queued") &&
+      <p role="status" className="px-4 pt-3 text-center text-xs text-muted-foreground">
+        Low host memory. The worker will check again automatically.
+      </p>}
+    <div key={activity ? "activity" : task.id} ref={body} className="min-h-0 flex-1 overflow-y-auto"
+      onScroll={e => { const el = e.currentTarget; follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80; }}>
+      <div className="mx-auto flex min-h-full max-w-3xl flex-col gap-6 px-4 py-6 md:px-7">
+        {!turns.length && <div className="my-auto flex flex-col items-center gap-3 py-6 text-center">
+          {activity ? <Activity className="size-7 text-muted-foreground" /> : agent
+            ? <Companion id={agent.id} /> : <Users className="size-8 text-muted-foreground" />}
+          <p className="max-w-full text-xl font-medium tracking-tight wrap-anywhere">{activity ? "No runs yet" :
+            task.id === data.tasks[0].id ? current.name : task.title}</p>
+          <p className="max-w-md text-sm leading-relaxed text-muted-foreground wrap-anywhere">
+            {activity ? "Run details will appear here after the first message." : task.objective ? task.objective.slice(0, 240) : agent
+              ? agent.instructions.slice(0, 200) || "Send a task below. You can come back to this chat at any time."
+              : "Every agent responds once in order. Replies are shared with the other members."}
+          </p>
+        </div>}
+        {(activity ? [...turns].reverse() : turns).map((turn, index) => {
+          const prev = turns[index - 1];
+          const duplicate = turn.source === "group" && prev?.createdAt === turn.createdAt && prev.prompt === turn.prompt;
+          return <article key={turn.id} className="min-w-0 space-y-4">
+            {activity && <Button size="xs" variant="link" className="max-w-full px-0" onClick={() => jump(turn)}>
+              <span className="truncate">{data.tasks.find(t => t.id === turn.taskId)?.title}</span>
+            </Button>}
+            {!activity && !duplicate && <div className="ml-auto w-fit max-w-[92%] rounded-lg bg-muted px-3.5 py-2.5 leading-relaxed whitespace-pre-wrap wrap-anywhere">
+              {turn.source === "routine" && <div className="mb-1 flex items-center gap-1 text-xs text-muted-foreground"><CalendarClock className="size-3.5" />Routine</div>}
+              {turn.prompt}
+            </div>}
+            <ResponseRow turn={turn} agent={byId.get(turn.agent)!} save={save} busy={busy} activity={activity} onMission={onMission} />
+          </article>;
+        })}
+      </div>
+    </div>
+
+    {!activity && <div className="mx-auto w-full max-w-3xl shrink-0 px-3 pb-4 md:px-7">
+      {!!held.size && <p role="status" className="mb-2 max-h-[16dvh] overflow-y-auto text-xs text-muted-foreground wrap-anywhere">
+        {Array.from(held, ([reason, names]) => names.join(", ") + " (" + reason + ")").join(". ")}. New messages will queue.
+      </p>}
+      <form className="rounded-lg border focus-within:border-ring" onSubmit={e => { e.preventDefault(); void send(); }}>
+        <Textarea aria-label="Message" maxLength={16000} readOnly={busy} value={draft}
+          onChange={e => changeDraft(e.target.value)} placeholder={"Message " + current.name + "…"}
+          className="max-h-[24dvh] min-h-14 resize-none border-0 shadow-none focus-visible:ring-0 dark:bg-transparent"
+          onKeyDown={e => {
+            if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+              e.preventDefault(); void send();
+            }
+          }} />
+        <div className="flex min-w-0 items-center gap-2 px-2.5 pb-2 text-xs text-muted-foreground">
+          {agent ? <>
+            {agent.provider === "compatible" ? <><Cpu className="size-3.5" />Chat only</> :
+              <span title={agent.folder} className="flex min-w-0 items-center gap-1">
+                <Folder className="size-3.5 shrink-0" /><span className="truncate">{agent.folder.endsWith(agent.id) ? "Agent workspace" : agent.folder.split("/").pop() || "/"}</span>
+                <span className="shrink-0">· Read-only</span>
+              </span>}
+            <span className="ml-auto shrink-0 font-mono" title={agent.dailyLimit === null ? "Runs today (UTC) · No daily limit" : "Runs used today (UTC)"}>
+              {agent.runsToday}{agent.dailyLimit === null ? (agent.runsToday === 1 ? " run" : " runs") : "/" + agent.dailyLimit} today
+            </span>
+          </> : <span className="mr-auto flex min-w-0 items-center gap-1 truncate"><ChevronsRight className="size-4" />{members.length} replies per message</span>}
+          <Button type="submit" aria-label="Send message" title="Send message" size="icon" disabled={busy || !draft.trim()}><ArrowUp /></Button>
+        </div>
+      </form>
+    </div>}
+  </section>;
+}
+
+export function Residents({ cloud, onClose, onMission }: Props) {
+  const [thread, select] = useState("");
+  const [snapshot, update] = useState<{ thread: string; data: Snapshot }>();
+  const [editor, edit] = useState<Editor>();
+  const [configuring, configure] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, report] = useState("");
+  const [refresh, reload] = useState(0);
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  // Each project has its own General task, even when the agent stays the same.
+  const [selections, setSelections] = useState<Record<string, string>>({});
+  const data = snapshot?.data;
+  const current = data && [...data.agents, ...data.rooms].find(item => item.id === thread);
+  const general = data?.tasks[0];
+  const task = general && data?.tasks.find(t => t.id === (selections[general.id] || general.id));
+  const choose = (project: string, id: string) => setSelections(old => ({ ...old, [project]: id }));
+
+  useEffect(() => {
+    let disposed = false;
+    let timer: ReturnType<typeof setTimeout>;
+    async function poll() {
+      let delay = 5000;
+      try {
+        const result = await request<Snapshot>(thread);
+        if (disposed) return;
+        update({ thread, data: result });
+        report("");
+        if (result.turns.some(pending)) delay = 1250;
+      } catch (e) {
+        if (!disposed) report(describe(e));
+      } finally {
+        if (!disposed) timer = setTimeout(poll, delay);
+      }
+    }
+    void poll();
+    return () => { disposed = true; clearTimeout(timer); };
+  }, [thread, refresh]);
+
+  const save: Save = async operation => {
+    if (busy) return false;
+    setBusy(true);
+    try {
+      const result = await request<{ id: string }>(thread, operation);
+      if (operation.action === "create" || operation.action === "group") select(result.id);
+      if (operation.action === "newTask") choose(operation.generalId, result.id);
+      if (operation.action === "settings") {
+        configure(false);
+        update(prev => prev && { ...prev, data: { ...prev.data, settings: operation.settings } });
+        toast.success("Runtime settings saved", { position: "top-center", duration: 1800 });
+      }
+      if (operation.action === "edit") toast.success("Agent settings saved", { position: "top-center", duration: 1800 });
+      if (operation.action === "create" || operation.action === "group" || operation.action === "edit") edit(undefined);
+      reload(n => n + 1);
+      return true;
+    } catch (e) {
+      toast.error(describe(e));
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  };
+  const create = () => edit({ group: false, tab: "profile" });
+  const newAgent = <Button onClick={create} size="sm"><Plus />New agent</Button>;
+  return <div className="flex h-full w-full flex-col bg-background text-sm text-foreground">
+    {error && <p role="alert" className="px-4 py-2 text-center text-destructive">{error}</p>}
+    <div className="flex min-h-0 flex-1">
+      <aside className={cn("flex w-full shrink-0 flex-col border-r bg-sidebar md:w-64", thread && "hidden md:flex")}>
+        <div className={cn("app-drag flex h-16 shrink-0 items-center justify-between px-3", !cloud && "pt-6")}>
+          <Button variant="ghost" size="sm" onClick={onClose}><ArrowLeft />Agent Deck</Button>
+          {!!data?.agents.length && <Button size="icon" variant="ghost" title="New agent" aria-label="New agent" onClick={create}><Plus /></Button>}
+        </div>
+        <div className="min-h-0 flex-1 overflow-y-auto px-3 py-3">
+          <h2 className="mb-3 flex items-center gap-2 px-2 text-sm font-medium"><Bot className="size-4" />Agents</h2>
+          {!data && !error && <Skeleton className="h-11 w-full" />}
+          {data && !data.agents.length && <div className="space-y-3 px-2">
+            <p className="text-xs leading-relaxed text-muted-foreground">Give an agent a role and a workspace. Its history stays here between runs.</p>
+            <div className="md:hidden">{newAgent}</div>
+          </div>}
+          {data?.agents.map(agent => <Button key={agent.id} variant="ghost" aria-pressed={agent.id === thread}
+            className="h-auto w-full justify-start gap-2 px-2 py-1.5 text-left aria-pressed:bg-sidebar-accent [&_.buddy]:size-9"
+            onClick={() => select(agent.id)}>
+            <Companion id={agent.id} />
+            <span className="grid min-w-0 flex-1">
+              <span className="truncate">{agent.name}</span>
+              <span className="truncate text-xs font-normal text-muted-foreground" title={holdReason(agent) || undefined}>
+                {holdReason(agent, true) || providers[agent.provider]}
+              </span>
+            </span>
+            {agent.nextRun && <CalendarClock className="size-3.5 text-muted-foreground" />}
+          </Button>)}
+          {!!data?.agents.length && <section className="mt-6 border-t pt-4">
+            <div className="mb-2 flex items-center justify-between pl-2">
+              <h2 className="flex items-center gap-2 font-medium"><Users className="size-4" />Groups</h2>
+              {data.agents.length >= 2 && <Button size="icon-sm" variant="ghost" title="New group" aria-label="New group" onClick={() => edit({ group: true })}><Plus /></Button>}
+            </div>
+            {!data.rooms.length && <p className="px-2 text-xs leading-relaxed text-muted-foreground">
+              {data.agents.length < 2 ? "Add another agent to start a group chat." : "Start a conversation with multiple agents."}
+            </p>}
+            {data.rooms.map(room => <Button className="w-full justify-start aria-pressed:bg-sidebar-accent" key={room.id} variant="ghost"
+              aria-pressed={thread === room.id} onClick={() => select(room.id)}>
+              <span className="truncate">{room.name}</span><span className="ml-auto font-mono text-xs text-muted-foreground">{room.members.length}</span>
+            </Button>)}
+          </section>}
+        </div>
+        <Button variant="ghost" className="mx-3 mb-2 justify-start" disabled={!data} onClick={() => configure(true)}>
+          <Settings2 />Runtime settings
+        </Button>
+        <footer className="space-y-2 border-t p-4 text-xs text-muted-foreground">
+          <div className="flex items-center gap-2">
+            {cloud ? <Cloud className="size-4" /> : <Laptop className="size-4" />}
+            {cloud ? "Cloud host" : "Local host"}
+            <span className="ml-auto flex items-center gap-1.5">
+              <span className={cn("size-1.5 rounded-full", data?.online && !error ? "bg-chart-2" : "bg-muted-foreground")} />
+              {error ? "Disconnected" : !data ? "Connecting" : data.online ? "Worker online" : data.expected ? "Worker offline" : "Idle"}
+            </span>
+          </div>
+          {data && !error && <div className="flex justify-between tabular-nums">
+            <span>{data.capacity.running}/{data.settings.maxConcurrent} running</span>
+            <span>{data.capacity.queued} queued</span>
+          </div>}
+          {data?.online && !error && data.capacity.memoryLimited && <p role="status">Low memory may delay new runs.</p>}
+        </footer>
+      </aside>
+      {thread ? current && snapshot?.thread === thread && general && task ? <Conversation key={general.id}
+        current={current} data={snapshot.data} task={task} choose={id => choose(general.id, id)}
+        edit={(tab, jump) => edit({ group: false, agent: current as Resident, tab, jump })} save={save} busy={busy}
+        onMission={onMission} back={() => select("")} draft={drafts[task.id] || ""}
+        changeDraft={value => setDrafts(old => ({ ...old, [task.id]: value }))} />
+        : <section className="p-4"><Button variant="ghost" onClick={() => select("")}><ArrowLeft />All agents</Button>
+          {!error && <Skeleton className="mt-4 h-12 w-52" />}</section>
+        : <section className="hidden flex-1 flex-col items-center justify-center gap-4 px-6 text-center md:flex">
+          {data && <>
+            <Companion id="resident" />
+            <h1 className="text-2xl font-semibold tracking-tight">{data.agents.length ? "Choose an agent" : "Create your first agent"}</h1>
+            <p className="max-w-sm leading-relaxed text-muted-foreground">
+              {data.agents.length ? "Pick a chat from the sidebar or give another agent its own role." :
+                "Keep a conversation, save project notes and schedule recurring work while your host is online."}
+            </p>
+            {newAgent}
+          </>}
+        </section>}
+    </div>
+    {configuring && data && <Dialog open onOpenChange={open => { if (!busy) configure(open); }}>
+      <DialogContent className="max-h-[94dvh] overflow-y-auto sm:max-w-md">
+        <RuntimeForm settings={data.settings} save={save} busy={busy} />
+      </DialogContent>
+    </Dialog>}
+    {editor && data && <Dialog open onOpenChange={open => { if (!open && !busy) edit(undefined); }}>
+      <DialogContent className="max-h-[94dvh] overflow-y-auto sm:max-w-lg">
+        {editor.group ? <GroupForm agents={data.agents} save={save} busy={busy} /> :
+          <AgentForm settings={data.settings} agent={editor.agent} initial={editor.tab} cloud={cloud} save={save} busy={busy}
+            facts={editor.agent && editor.agent.id === thread && editor.agent.folder === data.agents.find(a => a.id === thread)?.folder &&
+              <ProjectFacts data={data} busy={busy} save={save} jump={turn => { edit(undefined); editor.jump?.(turn); }} />} />}
+      </DialogContent>
+    </Dialog>}
+  </div>;
+}

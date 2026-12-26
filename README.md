@@ -9,6 +9,15 @@ focus, resume or start sessions in Ghostty.
 - **App:** `~/Applications/Agent Deck.app` (rebuild with `./scripts/build-app.sh`)
 - **Dev:** `npx next dev -H 127.0.0.1 -p 4317` and open http://localhost:4317
 
+## Persistent agents
+
+Open **Persistent agents** in the desktop sidebar or **Agents** in the private cloud view.
+Create a profile, choose Codex, Claude Code or an OpenAI-compatible chat endpoint,
+then send a message. Use Node 24 for the web service and worker. See the
+[setup guide and editable architecture diagrams](docs/residents/README.md)
+for model configuration, recurring jobs, group chat, storage and supervised cloud execution.
+Use `./scripts/build-app.sh --no-install` for a desktop build under `dist/` without replacing your app.
+
 ## Missions
 
 Open **Missions → New mission** in the sidebar. Choose a trusted Git repository,
@@ -210,7 +219,7 @@ The server only answers on 127.0.0.1, and write actions need a custom header, so
 
 ## Set up on another Mac
 
-Needs macOS, Node 20+, [Ghostty](https://ghostty.org) 1.3+, and the agent CLIs you use (`claude`, `codex`, …).
+Needs macOS, Node 24, [Ghostty](https://ghostty.org) 1.3+, and the agent CLIs you use (`claude`, `codex`, …).
 
 ```bash
 git clone <this repo> ~/Documents/agent-deck
@@ -241,7 +250,7 @@ edits. Existing Ghostty sessions stay on the Mac.
 
 ### Private server setup
 
-Use a dedicated single-user host with persistent storage. Install Node 22+,
+Use a dedicated single-user host with persistent storage. Install Node 24,
 tmux, both agent CLIs and Tailscale. Use a non-root account. Keep the app
 and the repository you want agents to work on in separate directories.
 Clone the project and authenticate the CLIs on the server. Check permissions

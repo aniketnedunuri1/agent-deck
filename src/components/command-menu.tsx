@@ -1,6 +1,6 @@
 "use client";
 
-import { CircleCheck, CirclePause, Clock, Loader, Plus } from "lucide-react";
+import { Bot, CircleCheck, CirclePause, Clock, Loader, Plus } from "lucide-react";
 import {
   CommandDialog,
   CommandEmpty,
@@ -21,6 +21,7 @@ export function CommandMenu({
   sessions,
   onSelect,
   onNew,
+  onAgents,
   onFilter,
 }: {
   now: number;
@@ -29,6 +30,7 @@ export function CommandMenu({
   sessions: ClientSession[];
   onSelect: (key: string) => void;
   onNew: () => void;
+  onAgents: () => void;
   onFilter: (s: SessionStatus) => void;
 }) {
   const go = (fn: () => void) => {
@@ -46,6 +48,10 @@ export function CommandMenu({
             <Plus className="size-4" />
             New task
             <CommandShortcut>⌘N</CommandShortcut>
+          </CommandItem>
+          <CommandItem onSelect={() => go(onAgents)}>
+            <Bot className="size-4" />
+            Persistent agents
           </CommandItem>
           {(Object.keys(STATUS) as SessionStatus[]).map((s) => {
             const Icon = icons[s];

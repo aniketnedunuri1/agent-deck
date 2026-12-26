@@ -1,0 +1,386 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Inside Agent Deck · A field guide to persistent agents</title>
+<style>
+:root{--ink:#142e40;--mute:#496171;--border:#cbd6d6;--paper:#fffef9;--green:#08695c;--mint:#dbf2e9;--rust:#a53e20;--peach:#ffeadb;--ice:#e9f1f7;--mono:Menlo,Consolas,monospace}
+*{box-sizing:border-box}
+body{background:#e3e9e8;color:var(--ink);font:16px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif;margin:0}
+b,strong{font-weight:650}p,h1,h2,h3,figure,ol{margin:0}
+a{color:var(--green);text-underline-offset:3px}
+code,.mono{font: .88em/1.4 var(--mono)}
+nav{position:sticky;top:0;z-index:3;background:var(--ink);color:white;padding:11px 16px}
+nav>div,.bar,footer,.row,.tools,.buttons{display:flex;align-items:center;justify-content:space-between;gap:10px}
+nav>div,main{max-width:1120px;margin:auto}
+select,button,input{font:inherit;accent-color:var(--green);cursor:pointer}
+button,select,nav a{border:1px solid var(--border);color:var(--ink);border-radius:6px;font-weight:550;background:white;font-size:14px;text-decoration:none;padding:7px 12px}
+nav a,nav select{background:var(--ink);color:white;border-color:#627785}
+button[aria-pressed=true],button:hover{background:var(--green);color:white;border-color:var(--green)}
+button:focus-visible,a:focus-visible,summary:focus-visible{outline:3px solid #ef8030;outline-offset:2px}
+main{padding:20px 0}
+article{display:flex;flex-direction:column;gap:20px;background:var(--paper);padding:32px 44px 26px;margin-bottom:20px;scroll-margin-top:66px;min-height:800px}
+.bar,footer,.eyebrow,.tag{font:600 12px/1.35 var(--mono);text-transform:uppercase;letter-spacing:1.45px}
+.bar{border-bottom:1px solid var(--border);padding-bottom:14px}
+.brand{display:flex;gap:12px;align-items:center}
+.mark{width:30px;height:22px;background:var(--green);clip-path:polygon(0 30%,29% 30%,29% 0,100% 0,100% 71%,71% 71%,71% 100%,0 100%,0 84%,56% 84%,56% 54%,84% 54%,84% 17%,45% 17%,45% 47%,0 47%)}
+.eyebrow,.tag,.bar>span{color:var(--green)}
+h1,h2{font:normal 46px/1.09 Georgia,serif;letter-spacing:-1.5px;margin-bottom:10px;text-wrap:balance}
+.lead{font-size:18px;max-width:940px;color:var(--mute);line-height:1.4}
+h3{font-size:18px;margin-bottom:5px;line-height:1.28;letter-spacing:-.3px}
+p+p{margin-top:9px}
+figure{border:1px solid var(--border);border-radius:10px;background:#f7faf8;overflow:hidden}
+.graph{overflow-x:auto}
+.graph svg{display:block;width:100%;min-width:720px;height:auto}
+svg text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif;fill:var(--ink);font-size:16px}
+svg .label{font:600 12px var(--mono);letter-spacing:1.25px}
+svg .head{font-size:19px;font-weight:650;letter-spacing:-.4px}
+svg .tiny{font:13px var(--mono)}
+svg .dim{fill:var(--mute);font-size:15px}
+svg .light{fill:white}
+svg .green{fill:var(--green)}
+svg .rust{fill:var(--rust)}
+figcaption,.caption{font-size:14px;color:var(--mute);line-height:1.45}
+figcaption,.tools,.strip{padding:12px 20px;border-top:1px solid var(--border);background:white}
+.tools{border-top:0;border-bottom:1px solid var(--border)}
+.buttons{gap:6px;flex-wrap:wrap}
+.split,.three{display:grid;grid-template-columns:repeat(2,1fr);gap:28px}
+.three{grid-template-columns:repeat(3,1fr);gap:24px}
+.three>div+div{padding-left:22px;border-left:1px solid var(--border)}
+.split p,.three p,td{color:#324d5d}
+.call{padding:15px 20px;background:var(--ink);color:white;border-radius:8px;display:flex;gap:20px;align-items:baseline}
+.call b{font:600 12px var(--mono);text-transform:uppercase;letter-spacing:1px;color:#9ce5cb;white-space:nowrap}
+footer{border-top:1px solid var(--border);padding-top:13px;color:var(--mute);margin-top:auto;font-size:11.5px;letter-spacing:.4px}
+footer a{font-weight:400;text-transform:none;letter-spacing:0;overflow-wrap:anywhere}
+footer span:last-child{white-space:nowrap}
+table{width:100%;border-collapse:collapse;font-size:15.5px}
+th,td{text-align:left;vertical-align:top;padding:11px 14px;border-bottom:1px solid var(--border)}
+thead th{background:var(--ice);color:var(--ink);font-weight:650}
+tbody th{width:20%;font-weight:600}
+tbody tr:last-child>*{border-bottom:0}
+.block{border-top:2px solid var(--green);padding-top:12px}
+.tag{display:block;margin-bottom:6px}
+details{padding:12px 0;border-top:1px solid var(--border)}
+summary{font-size:17px;cursor:pointer;font-weight:600;line-height:1.35}
+details p{color:var(--mute);margin:7px 0 0 18px}
+.big{font:normal 26px/1.36 Georgia,serif;letter-spacing:-.35px}
+.mental{background:var(--mint);padding:20px 24px;border-radius:9px}
+input[type=range]{width:140px;vertical-align:middle}
+output{font-weight:bold;color:var(--green)}
+.screen-hint{display:none}
+@media screen and (max-width:850px){
+ article{padding:22px 18px;gap:16px;min-height:0}
+ h1,h2{font-size:36px}.lead{font-size:17px}
+ .tools,.call{flex-direction:column;align-items:flex-start;gap:9px}
+ .split,.three{grid-template-columns:1fr;gap:14px}
+ .three>div+div{border:0;padding:0}
+ .bar,footer{flex-wrap:wrap;font-size:11px}
+ nav b{display:none}nav select{min-width:0;max-width:60vw}
+ .screen-hint{display:block;font-size:13px;margin-bottom:-10px;color:var(--mute)}
+ table,tbody,thead,tr,td,th{display:block}thead{display:none}
+ tbody th{width:auto;background:var(--ice)}
+ td{border:none;padding-block:7px}
+ td:before{content:attr(data-col);font-size:13px;display:block;font-weight:650;color:var(--green)}
+}
+@page{size:1120px 972px;margin:0}
+@media print{
+ *{print-color-adjust:exact;-webkit-print-color-adjust:exact}
+ body,main{padding:0;margin:0;background:var(--paper)}
+ nav,.tools,.screen-hint,.buttons{display:none!important}
+ article{break-after:page;margin:0;height:971px;gap:17px;min-height:0}
+ article:last-child{break-after:auto}
+ article>*{flex-shrink:0}
+ a{color:inherit;text-decoration:none}
+ th,td{padding:8px 12px;line-height:1.35}
+ details{padding-block:9px}
+ #questions{display:grid;grid-template-columns:1fr 1fr;gap:6px 28px}
+ details p{margin:6px 0 0;font-size:15px;line-height:1.35}
+ summary{list-style:none}
+ .big{font-size:22px}
+ .mental{padding:14px 20px}
+ .screen{display:none}
+ .print{display:inline!important}
+ #lesson-09 p{line-height:1.36}
+ article:nth-child(7){gap:22px}
+}
+</style>
+</head>
+<body>
+<nav aria-label="Guide navigation"><div><b>Agent Deck &nbsp; / &nbsp; Applied AI</b><select aria-label="Jump to a lesson" id="jump"></select><a href="field-guide.pdf">Print edition ↗</a></div></nav>
+<main id="book"></main>
+<noscript>Enable JavaScript for the interactive diagrams or <a href="field-guide.pdf">read the print edition</a>.</noscript>
+<script>
+const book=document.querySelector('#book'),jump=document.querySelector('#jump');
+const ink='#142e40',green='#08695c',mint='#dbf2e9',rust='#a53e20',peach='#ffeadb',ice='#e9f1f7',line='#cbd6d6',white='#fff',muted='#496171';
+const text=(x,y,s,cls='',a='start')=>'<text x="'+x+'" y="'+y+'" text-anchor="'+a+'" class="'+cls+'">'+s+'</text>';
+const center=(x,y,s,cls)=>text(x,y,s,cls,'middle');
+const rect=(x,y,w,h,fill=white,stroke=line,r=8)=>'<rect x="'+x+'" y="'+y+'" width="'+w+'" height="'+h+'" rx="'+r+'" fill="'+fill+'" stroke="'+stroke+'"/>';
+const dot=(x,y,r,c)=>'<circle cx="'+x+'" cy="'+y+'" r="'+r+'" fill="'+c+'"/>';
+const path=(d,c=muted,arrow=true,dash=false)=>'<path d="'+d+'" stroke="'+c+'" fill="none" stroke-linejoin="round" stroke-width="1.8" '+(arrow?'marker-end="url(#a'+c.slice(1)+')" ':'')+(dash?'stroke-dasharray="5 5"':'')+'/>';
+const H=(x,y,to,c)=>path('M'+x+' '+y+'H'+to,c);
+const V=(x,y,to,c)=>path('M'+x+' '+y+'V'+to,c);
+const markerDefs=[muted,green,rust,ink].map(c=>'<marker id="a'+c.slice(1)+'" viewBox="0 0 10 10" markerWidth="6" markerHeight="6" refX="9" refY="5" orient="auto"><path fill="'+c+'" d="M0 0L10 5L0 10Z"/></marker>').join('');
+document.body.insertAdjacentHTML('afterbegin','<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>'+markerDefs+'<pattern id="grid" width="20" height="20" patternUnits="userSpaceOnUse"><circle cx="10" cy="10" r=".85" fill="#d8e1e2"/></pattern></defs></svg>');
+function svg(h,label,content){return '<svg role="img" aria-label="'+label+'" viewBox="0 0 1030 '+h+'"><rect width="100%" height="100%" fill="url(#grid)"/>'+content+'</svg>'}
+const icons={
+ chat:'M3 3H25V19H14L7 25V19H3Z M8 9H20 M8 13H16',
+ gate:'M14 2L25 6V13Q25 21 14 26Q3 21 3 13V6Z M9 13L13 17L20 10',
+ db:'M3 6C3 0 25 0 25 6C25 12 3 12 3 6V22C3 28 25 28 25 22V6 M3 14C3 20 25 20 25 14',
+ work:'M2 3H12V13H2Z M17 3H27V13H17Z M2 18H12V26H2Z M17 18H27V26H17Z',
+ paper:'M6 2H18L24 8V26H6Z M18 2V9H24 M10 14H20 M10 19H17',
+ cli:'M1 3H27V25H1Z M6 10L11 15L6 20 M14 20H21'
+};
+function node(x,y,w,i,tag,title,sub,icon,fill=white){
+ const dark=fill===ink,c=dark?white:green;
+ return rect(x,y,w,107,fill,dark?ink:fill===mint?green:line,10)+
+ text(x+18,y+25,i+'  /  '+tag,'label '+(dark?'light':'green'))+text(x+18,y+58,title,'head '+(dark?'light':''))+text(x+18,y+85,sub,dark?'light':'dim')+
+ '<path transform="translate('+(x+w-46)+' '+(y+15)+') scale(.83)" d="'+icons[icon]+'" fill="none" stroke="'+c+'" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>';
+}
+function box(x,y,w,title,sub,fill=white){
+ return rect(x,y,w,73,fill,fill===mint?green:line)+center(x+w/2,y+30,title,'head')+center(x+w/2,y+54,sub,'dim');
+}
+const fig=(label,graph,caption,tools='',id='')=>'<figure>'+tools+'<div class="graph" tabindex="0" aria-label="'+label+'" id="'+id+'">'+graph+'</div><figcaption>'+caption+'</figcaption></figure>';
+const call=(a,b)=>'<div class="call"><b>'+a+'</b><span>'+b+'</span></div>';
+const cols=(...items)=>'<div class="'+(items.length===2?'split':'three')+'">'+items.map(([a,b])=>'<div><h3>'+a+'</h3><p>'+b+'</p></div>').join('')+'</div>';
+const matrix=(titles,rows)=>'<table><thead><tr>'+titles.map(t=>'<th scope="col">'+t+'</th>').join('')+'</tr></thead><tbody>'+rows.map(([title,...cells])=>'<tr><th scope="row">'+title+'</th>'+cells.map((s,i)=>'<td data-col="'+titles[i+1]+'">'+s+'</td>').join('')+'</tr>').join('')+'</tbody></table>';
+function page(name,title,lead,html,refs,phase='In the code'){
+ const i=book.children.length+1,n=String(i).padStart(2,'0'),id='lesson-'+n;
+ jump.add(new Option(n+'   '+name,id));
+ const links=refs.map(f=>'<a href="'+(f.includes('/')&&!f.startsWith('src/')&&!f.startsWith('scripts/')?'':'../../')+f+'">'+f+'</a>').join(' &nbsp;·&nbsp; ');
+ book.insertAdjacentHTML('beforeend','<article id="'+id+'"><div class="bar"><div class="brand"><i class="mark"></i>Agent Deck &nbsp; / &nbsp; '+name+'</div><span>'+phase+' &nbsp;·&nbsp; '+n+'</span></div><header><'+(i===1?'h1':'h2')+'>'+title+'</'+(i===1?'h1':'h2')+'><p class="lead">'+lead+'</p></header>'+(html.includes('<svg')?'<span class="screen-hint">Scroll the diagram sideways to follow the arrows.</span>':'')+html+'<footer><span>'+links+'</span><span>25 DEC 2026 &nbsp; / &nbsp; '+n+' of 11</span></footer></article>');
+}
+const runtime='scripts/residents.mjs',provider='scripts/resident-provider.mjs',runner='scripts/agent-runner.mjs',route='src/app/api/residents/route.ts',view='src/components/residents.tsx';
+page('System map','What keeps an agent alive?',
+'Agent Deck stores the conversation on disk. Each time you ask a question, a worker builds the context and starts a fresh run. The agent can remember a decision long after that process exits.',
+fig('Architecture overview',svg(362,'A message crosses the access checks into SQLite. A worker claims it, builds context and calls a provider. The worker saves the answer, then the UI reads it through the route.',
+ node(24,52,263,'01','INPUT','You send a message','Desktop or private web UI','chat')+
+ node(383,52,263,'02','ACCESS','Next.js route','Check access and input','gate')+
+ node(742,52,263,'03','DURABLE','SQLite on this host','Profiles, tasks and turns','db',ink)+
+ H(287,106,380)+center(335,95,'POST','tiny')+H(646,106,739)+center(694,95,'commit','tiny')+
+ path('M874 52V24H155V49',green,true,true)+rect(361,9,308,29,'#f7faf8','#f7faf8')+center(515,29,'UI reads via GET /api/residents','tiny green')+
+ node(742,226,263,'04','SCHEDULER','One worker','Pick eligible turns in order','work',mint)+
+ node(383,226,263,'05','CONTEXT','Assemble the prompt','Rules, task and history','paper')+
+ node(24,226,263,'06','EXECUTION','Run one turn','CLI by default or opt-in API','cli')+
+ V(786,159,223)+text(799,195,'claim','tiny')+V(962,226,162,green)+text(885,195,'save','tiny green')+
+ H(742,280,649)+center(694,267,'build','tiny')+H(383,280,290)+center(335,267,'run','tiny')+
+ path('M155 226V193H761V223',green,true,true)+rect(293,178,302,28,'#f7faf8','#f7faf8')+center(444,198,'return answer to the worker','tiny green')),
+ '<b>Follow 01 → 06, then the green arrows.</b> Ask “Where do we check access?” A CLI inspects the repo. The worker saves the answer and can exit. You can close the chat and read the result later.')+
+ cols(['Agent · identity','A saved profile holds a name, instructions, model choice, workspace and notes. It can exist with zero processes running.'],['Worker · coordinator','One process holds a temporary right to schedule work for this database. It can manage up to ten active turns at once.'],['Turn · one attempt','One agent handles one prompt. A CLI can take multiple model and tool steps inside a single attempt.'])+
+ call('Design choice','Keep identity durable and execution replaceable. The cost is rebuilding useful context every time.'),[route,runtime,provider]);
+function sequence(){
+ let s='';
+ ['Chat UI','Next.js route','SQLite','Worker','Codex CLI'].forEach((name,i)=>{
+  const x=95+210*i;
+  s+=rect(x-81,14,162,36,i===2?ink:white,line,6)+center(x,38,name,i===2?'light':'')+path('M'+x+' 50V330',line,false,true);
+ });
+ const message=(a,b,y,t,c=muted)=>H(95+210*a,y,95+210*b,c)+center(95+105*(a+b),y-8,t,'tiny '+(c===green?'green':''));
+ return svg(346,'Sequence from send to acknowledgment to worker execution, completed answer and next poll.',
+ s+message(0,1,82,'send + request ID')+message(1,2,112,'insert queued turn')+message(2,1,142,'commit',green)+message(1,0,172,'return thread ID',green)+
+ message(3,2,175,'claim + load history')+message(3,4,207,'fresh exec')+message(4,3,239,'final text')+message(3,2,271,'store answer',green)+message(0,1,278,'GET thread')+message(1,2,299,'snapshot')+message(2,0,330,'route returns updated conversation',green)+
+ text(636,86,'Worker can already be awake.','dim')+text(636,108,'Otherwise the route requests a wake','dim')+text(636,130,'after commit, before returning.','dim'));
+}
+page('Latency','Why can “queued” appear so quickly?',
+'The web request only has to record the work and check worker startup. Generating the answer can take much longer. Follow the arrows downward for one possible execution order.',
+fig('One example request',sequence(),'<b>Two clocks.</b> The default worker loop sleeps about 1 second per cycle. After each snapshot, the UI waits 1.25 seconds if this thread has pending work, otherwise 5 seconds. Diagram spacing is illustrative.')+
+ cols(['Time to acknowledgment','Measure from Send until the POST returns. This includes access checks, validation, a short transaction and the wake check. A successful POST still leaves the model work outstanding.'],['Time to a visible answer','Measure queue wait, setup, model and tool time, final save and the next UI poll. This UI shows activity while it waits. Token streaming could improve perceived speed at the cost of reconnect logic.'])+
+ call('Debug it','If “queued” is slow, inspect the worker and capacity. If “running” is slow, time CLI startup, model calls and tools separately. Track the median and the slowest 5% of runs.'),[view,route,'src/lib/server/resident-worker.ts']);
+function contextChart(group){
+ const s=[
+ ['Agent instructions','“Cite file and function.”',true],
+ ['Notes + facts','“Flag migration risks.”',!group],
+ ['Direct history','“The worker uses a lease.”',!group],
+ ['Room history','“Reviewer found acquire().”',group],
+ ['Checkpoint',group?'Room task':'Private task',true],
+ ['Current question','“What if it crashes?”',true]
+ ];
+ let g=text(24,27,'AVAILABLE ON DISK','label')+text(432,27,'SELECTION','label')+text(685,27,'SENT TO THIS RUN','label green');
+ let j=0;
+ s.forEach(([title,example,ok],i)=>{
+  const y=44+49*i;
+  g+=rect(23,y,380,39,white,line,6)+text(37,y+25,title)+text(177,y+25,example,'tiny')+
+    rect(432,y,135,39,ok?mint:peach,'none',6)+center(499,y+25,ok?'include':'omit',ok?'green':'rust');
+  if(ok){
+   const end=group?64+68*j++:49+55*j++;
+   g+=path('M567 '+(y+19)+'C607 '+(y+19)+' 644 '+(end+20)+' 681 '+(end+20)+'',green)+rect(684,end,319,42,white,green,6)+text(700,end+27,title,'green');
+  }
+ });
+ return svg(345,group?'A room gets instructions, its own checkpoint, the room transcript and the new question.':'A direct chat gets instructions, its own checkpoint, saved notes, project facts, direct history and the new question.',g);
+}
+const switcher=(label,id,choices)=>'<div class="tools"><b>'+label+'</b><div class="buttons" id="'+id+'">'+choices.map((t,i)=>'<button aria-pressed="'+(!i)+'">'+t+'</button>').join('')+'</div></div>';
+page('Memory','What does a fresh Codex process know?',
+'Suppose your second message is “What if it crashes?” The answer depends on which earlier messages Deck includes. <span class="screen">Switch between direct chat and room to see which inputs cross that boundary.</span><span class="print" style="display:none">Here’s how Deck builds a direct message.</span>',
+fig('Prompt assembly',contextChart(false),'<b>Room rule.</b> Only the room’s own task and history travel. Private notes and saved facts stay out. Agent instructions and workspace access still apply. The diagram shows inclusion, not prompt order.',switcher('Example · same agent, same question','contextMode',['Direct chat','Room']),'context')+
+ cols(['1 · Select','Read up to 30 completed turns from the current task, newest first. Skip failed and stopped attempts. Full history stays in SQLite.'],['2 · Fit the budget','Take newest pairs first. Trim each old prompt to 4,000 characters and reply to 8,000. Stop before exceeding 32,000 history characters.'],['3 · Restore order','Put retained pairs back in chronological order. Add instructions and the current prompt outside the history budget. A model has its own token limit.'])+
+ call('Try the math','Three old pairs of 12,000 characters each would need 36,000. Only the two newest fit. Keep a crucial decision in the task checkpoint so it remains available.'),[runtime,provider,'scripts/test-resident-provider.mjs']);
+page('Task continuity','How can one fact survive 31 turns?',
+'Imagine moving a crash investigation from Codex to Claude. The old CLI has exited. You still want the next model to know what you checked, which answer supports it and what remains unresolved.',
+fig('Task and fact scope',svg(282,'An early finding drops from recent history. The task checkpoint and an explicitly saved project fact survive and can be sent to the next authorized run.',
+ text(24,30,'DIRECT TASK  /  CRASH REVIEW','label')+text(1004,30,'ILLUSTRATIVE EXAMPLE','label green','end')+
+ rect(24,49,196,60,peach,'none')+center(122,75,'Turn 1 · evidence','head')+center(122,96,'Outside history','dim')+
+ rect(246,49,480,60,ice,line)+center(486,75,'Turns 2–31 · recent history','head')+center(486,96,'Up to 30 completed pairs, subject to size','dim')+
+ H(726,79,773)+box(776,43,228,'Next run','Turn 32 · new model',mint)+
+ path('M122 109V146',green)+
+ rect(24,149,324,100,white,green)+text(40,174,'SAVED FACT  /  PROJECT','label green')+text(40,203,'“The lease expires after 20 s.”')+text(40,229,'Source → turn 1','tiny')+
+ rect(395,149,337,100,white,green)+text(411,174,'CHECKPOINT  /  TASK','label green')+text(411,203,'“Verified takeover in acquire().”')+text(411,229,'Next → check cancellation','tiny')+
+ path('M348 197H371V264H942V119',green)+path('M732 197H835V119',green)),
+ '<b>Three separate inputs.</b> Even when the first answer drops out of history, a saved fact and checkpoint can reach the next run. A source link lets you audit the claim. It cannot prove the claim is true.')+
+ matrix(['Memory layer','What Deck sends','Where it belongs'],[
+ ['Task checkpoint','Title, objective, progress, evidence, pending decisions, next actions and a short excerpt of the latest completed reply.','One task in a project and thread. Rooms have their own tasks. Routines use General.'],
+ ['Saved fact','Up to 16 facts of 500 characters each. Edits preserve the source turn ID.','Across tasks for one agent and project. Rooms get none.'],
+ ['Profile notes','Preferences written by the operator, such as “show the largest risk first.”','Direct prompts for one agent. Notes follow the agent across folders.']
+ ])+
+ call('Failure mode','Deleting a fact leaves past replies and checkpoints intact. Check every path into a new prompt.'),['scripts/resident-tasks.mjs',provider,'scripts/test-resident-tasks.mjs']);
+page('Runtime choice','Who runs the tool loop?',
+'A model generates an answer or proposes a tool call. A harness is the software that runs tools, returns results and asks the model what to do next. Deck can delegate that loop to a CLI.',
+fig('Provider options',svg(219,'A saved agent profile selects one CLI or the opt-in compatible chat adapter. CLI tools can read the repository. The chat adapter only receives text.',
+ box(24,74,205,'Agent profile','Provider + model',mint)+
+ path('M229 110H267V58H316')+path('M267 110V163H316')+
+ box(319,21,260,'CLI harness','Codex or Claude Code')+box(319,126,260,'HTTP adapter','Explicit opt-in')+
+ H(579,58,650)+H(579,163,650)+box(653,21,349,'Model ↔ tools','Repo inspection as needed',mint)+box(653,126,349,'Model → text','No filesystem tools in this adapter',ice)+
+ center(615,48,'exec','tiny')+center(615,153,'POST','tiny')),
+ '<b>Current policy.</b> New installations default to Codex with CLI only enabled. The profile selects the provider. A failed CLI call never silently switches to a paid API. CLI calls can still use remote models and consume quota.')+
+ matrix(['Choice','What we get','What we give up'],[
+ ['Fresh CLI · default','Reuse CLI login and tool handling. Codex runs ephemeral, read-only and skips personal config and native memories. Claude gets Read, Glob and Grep.','Startup overhead and dependence on installed binaries. Deck flattens role labels into a text prompt. It must reconstruct continuity on each turn.'],
+ ['Compatible API','Send structured messages to a configured chat endpoint. A useful option for questions fully answered by the supplied text.','Separate credentials and possible billing. This adapter waits for one final answer. A tool loop would require our own permission checks and execution logic.'],
+ ['Live terminal · alternative','A running session can keep tool state and continue a complicated investigation with less rebuilding.','A machine restart can end the session. Long conversations still run into context limits. A future resume feature needs a fallback checkpoint.']
+ ])+
+ call('Decision rule','Use the CLI for “inspect this checkout.” For “summarize the text below,” either path can work if the provider is approved for that data.'),[runner,provider,runtime]);
+function durations(cap,same){
+ const free=same?1:cap;
+ const timing=Array.from({length:10},(_,i)=>i<free?Math.floor(i/2):0);
+ for(let i=free;i<10;i++)timing[i]=Math.max(timing[i-free]+6,i>=2?timing[i-2]+1:0);
+ return timing;
+}
+function schedule(cap,same){
+ const timing=durations(cap,same),end=timing[9]+6,unit=705/end;
+ let s=text(30,26,'ILLUSTRATIVE RUNS','label')+text(225,26,'ELAPSED TIME IN SECONDS','label')+text(1000,26,'10 TURNS  /  '+end+' s TOTAL','label green','end');
+ const tick=end>30?10:end>12?4:2;
+ for(let t=0;t<=end;t+=tick){
+  const x=225+t*unit;
+  s+=path('M'+x+' 58V284',line,false,true)+center(x,51,''+t,'tiny');
+ }
+ for(let i=0;i<10;i++){
+  const y=62+i*22,x=225+timing[i]*unit;
+  s+=text(30,y+13,(same?'Reviewer · turn ':'Independent agent ')+(i+1),'tiny')+
+   rect(225,y,x-225,16,'#dce4ea','none',3)+rect(x,y,unit*6,16,green,'none',3)+text(x+unit*6+7,y+13,(timing[i]+6)+'s','tiny green');
+ }
+ return svg(298,'Ten six-second turns, '+(same?'all for one agent':'for independent agents')+', with a ceiling of '+cap+'. Total duration '+end+' seconds.',s);
+}
+page('Concurrency','How does one worker run ten Codex sessions?',
+'The worker starts child processes and tracks them while they run. A slot limits how many can be active. A separate rule admits at most two new starts per worker cycle. <span class="screen">Try changing the workload.</span>',
+fig('Concurrency simulator',schedule(10,false),
+ '<span id="timing" aria-live="polite"><b>Ten slots, ten agents.</b> The last pair starts at 4 s and finishes at 10 s. Ten turns for one agent take 60 s.</span> Gray shows queue time. Green shows execution. The example assumes exactly 6 s per turn, 1 s ticks, instant releases and no other delays.',
+ '<div class="tools"><label>Slot ceiling &nbsp;<input id="slots" type="range" min="1" max="10" value="10"> <output id="limit" for="slots">10</output></label><div id="workload" class="buttons"><button aria-pressed="true">Ten agents</button><button aria-pressed="false">One agent</button></div></div>','schedule')+
+ cols(['Why cap it?','Launching every CLI at once can exhaust memory. The ceiling is 1–10, default 10, per database. Memory pressure can hold new starts while active work continues.'],['What must stay serial?','One turn per agent at a time and ordered replies per thread. Independent read-only agents can inspect the same checkout. Writes use separate Mission workflows.'],['What did we prove?','A test holds ten fake Codex processes open in one checkout. It cancels one and admits an eleventh. That proves overlap and slot reuse. Real model throughput remains unmeasured.'])+
+ call('Capacity math','With six-second turns, ten slots allow about 1.67 completions per second in steady state. The two-starts-per-second limit also applies. Provider quotas or ordering can reduce throughput further.'),[runtime,'scripts/test-resident-load.mjs'],'Simulation');
+page('Rooms & routines','When should agents wait for each other?',
+'Imagine asking a reviewer and a skeptic the same question. If the skeptic needs to critique the review, their answers have a dependency. Running them both immediately would change the task.',
+fig('Room and independent timelines',svg(277,'A room queues two turns. The skeptic waits for the review and can use its answer. Independent work can overlap. Missed routine intervals combine into a single eligible turn.',
+ text(26,31,'ONE ROOM MESSAGE','label')+text(334,31,'ORDERED TURNS','label green')+text(775,31,'END OF ROUND','label')+
+ box(25,48,222,'“Is this safe?”','One request ID')+H(247,85,309)+box(312,48,180,'Reviewer','Find a risk',mint)+H(492,85,551,green)+box(554,48,175,'Skeptic','Test the claim',mint)+H(729,85,788)+box(791,48,214,'Stop here','No automatic loop')+
+ text(24,168,'OTHER THREAD','label')+rect(312,144,416,36,ice,line,6)+center(520,167,'A third agent can work during both replies')+
+ text(24,215,'MISSED ROUTINE','label')+text(24,241,'Example · 15 min interval','dim')+
+ path('M313 223H692',muted,false,true)+
+ [0,1,2].map(i=>dot(329+122*i,223,7,rust)+center(329+122*i,251,['09:15','09:30','09:45'][i],'tiny')).join('')+
+ H(690,223,748)+box(751,188,254,'Wake at 09:50','Enqueue at most one turn',peach)),
+ '<b>Room visibility.</b> Each member gets one turn, in the selected order. A completed answer can enter the next prompt with its author’s name. A failed answer never enters history. A queued or running predecessor holds the next reply.')+
+ cols(['Why ordered rooms?','A room has 2–8 distinct agents. Each reads a shared transcript and gives one reply per request. This bounds work and avoids endless agent-to-agent replies. A paused first speaker delays the rest.'],['Why coalesce schedules?','After a long sleep, replaying every missed review would flood the queue with stale work. Deck preserves the cadence and skips a due routine if a previous copy is pending or the daily budget is exhausted.'])+
+ call('Design alternative','For independent opinions, collect answers in separate threads, then run a synthesis step. This limits anchoring on the first answer and adds another call. Automatic synthesis is a future option.'),[runtime,provider,'scripts/test-residents.mjs']);
+page('Failure recovery','What if the worker dies halfway through?',
+'There are two different promises here. Deck can prevent duplicate queue entries. It cannot tell whether a remote provider finished a call when the worker died before saving the result.',
+fig('Turn state diagram',svg(225,'A queued turn can run or stop. A running turn can complete, fail or stop. Retry creates a new queued turn.',
+ box(24,49,195,'Queued','No attempt spent')+box(342,49,213,'Running','Attempt counted',mint)+H(219,86,339)+center(280,76,'claim','tiny')+
+ box(776,12,228,'Completed','Answer saved',mint)+box(776,134,228,'Failed','Inspect before retry',peach)+
+ path('M555 70H645V49H773',green)+text(657,38,'success','tiny green')+
+ path('M555 103H645V171H773',rust)+text(655,160,'error','tiny rust')+
+ rect(225,157,238,49,ice,line)+center(344,187,'Stopped by user','head')+path('M120 122V181H222')+V(449,122,154)+
+ text(24,30,'ONE TURN ID','label')+text(344,30,'15 MIN TIMEOUT','label')),
+ '<b>Pause</b> holds future starts. <b>Stop</b> cancels queued work or requests interruption of a running turn. <b>Retry</b> creates a new queued attempt for a failed or stopped turn. Already incurred provider usage may remain.')+
+ matrix(['Failure','Deck’s response','Reason for the trade-off'],[
+ ['Lost POST response','Resending the same request ID, thread, task and prompt is a no-op. A unique (request, agent) pair allows one row per room member.','This is idempotency. Repeating a submission has the same stored effect. A new ID represents a new request.'],
+ ['Worker disappears','A lease is renewed about once per second. After 20 s without renewal, a new worker can take over. It marks interrupted runs failed and cancelled runs stopped.','A model may already have consumed quota. Manual review trades convenience for fewer duplicate calls. Queued turns can still run.'],
+ ['Provider rejects usage','A recognized quota error fails that turn. Other pending turns for that provider wait across restarts. The default wait is 5 min unless a usable delay is supplied.','Backoff reduces repeated failures. Other providers remain eligible subject to ordering. There is no automatic provider switch.']
+ ])+
+ call('Interview test','Could you guarantee exactly one external charge with a SQLite transaction? No. A remote service does not participate in that transaction. You would need provider support for deduplication or reconciliation.'),[runtime,provider,'scripts/test-residents.mjs']);
+function hostRow(x,cloud){
+ return rect(x,20,475,215,white,line,10)+text(x+21,49,cloud?'PRIVATE SERVER  /  DEPLOYMENT OPTION':'DESKTOP  /  LOCAL INSTALLATION','label green')+
+ rect(x+21,69,432,38,ice,line)+center(x+237,94,cloud?'Tailscale Serve → configured login + origin':'Desktop UI → loopback host + origin check')+
+ V(x+112,107,140)+V(x+360,107,140)+
+ box(x+20,143,182,'SQLite',cloud?'cloud-&lt;hash&gt;':'local')+
+ box(x+271,143,182,'Worker',cloud?'Server checkout':'Local folder')+
+ H(x+202,171,x+268)+H(x+271,191,x+205);
+}
+page('Trust boundaries','Where do the files and credentials live?',
+'Run the web app and worker on an awake machine with persistent disk. A private server can keep working while a laptop sleeps. Each installation owns its own state and credentials.',
+fig('Deployment alternatives',svg(257,'The local app and private server are separate installations. Each has its own SQLite database and worker.',hostRow(22,false)+hostRow(533,true)),
+ '<b>Two independent installations.</b> There is no automatic sync or remote dispatch between them. The local preview only simulates the cloud UI. The private deployment requires an actual host, trusted proxy and configured services.')+
+ cols(['One operator per installation','The cloud route trusts the identity supplied by a private proxy. Keep its backend on loopback. Anyone admitted to the app can see the stored profiles. Rooms are groups of agents under one operator.'],['Read-only still exposes data','The CLI can read workspace content and send it to a model. Keep secrets outside readable files. Excluding saved notes in a room cannot erase text already quoted in another answer or present in a repository.'])+
+ '<div class="block"><h3>What would change before inviting a cofounder?</h3><p>Start with separate installations and credentials. A shared service would need authenticated identities, ownership checks on every read and write, scoped storage and isolated tool environments. Test cross-user access attempts before sharing. A prompt saying “keep this private” cannot enforce those boundaries.</p></div>'+
+ call('Write boundary','On desktop, Draft mission copies an answer into a separate workflow. Review the objective and repository before starting it. A resident reply alone cannot launch the repo edit.'),['src/lib/server/cloud-access.ts','src/lib/server/guard.ts',runner]);
+page('Next decisions','How should a future router choose?',
+'A checkpoint already makes the task portable. The next design question is which runtime may handle it. Filter out disallowed options before comparing cost, quality or speed.',
+fig('Proposed checkpoint and routing pipeline',svg(221,'Future design. A scoped checkpoint and request go through policy filtering before a model is selected. No eligible option means ask the user.',
+ text(24,30,'PROPOSED ROUTING  /  CHECKPOINTS EXIST TODAY','label rust')+
+ box(24,58,206,'Checkpoint','Task + evidence')+H(230,94,275)+box(278,58,208,'Filter options','Access, tools, budget',mint)+H(486,94,532)+box(535,58,193,'Choose','Explicit rules')+H(728,94,771)+box(774,58,230,'Run + evaluate','Save result and reason',mint)+
+ path('M382 131V179H531',rust)+rect(534,156,470,45,peach,'none')+center(769,184,'No allowed option → ask before changing provider','rust')),
+ '<b>Example checkpoint.</b> Goal — explain crash recovery. Evidence — acquire() in residents.mjs. Finding — interrupted runs fail on takeover. Open question — did the provider accept the request? Next step — inspect activity before retrying.')+
+ matrix(['Decision','Start with','Revisit when'],[
+ ['Long tasks','Keep portable checkpoints. Consider CLI resume only within the same task, permissions and workspace.','Repeated setup dominates latency. Test recovery with a changed provider, revoked access or a deleted note.'],
+ ['Model routing','Honor manual choice and CLI-only policy first. Read simple status from the database. Require file tools for repo questions. Explain which allowed option won.','Compare on the same task set. Score correct evidence, task completion, quota and p95 latency (95% finish within that time). Include the cost of a routing call.'],
+ ['Multiple hosts','Keep SQLite while one machine owns the queue. Short transactions cover claims, while long provider calls run outside the write lock.','Several machines need to claim the same work or lock waits grow. Consider a shared transactional store, renewable job leases and stale-worker protections.']
+ ])+
+ call('Evaluation drill','Hide a crucial fact 31 turns back. Ask for its source in a direct chat and in an unrelated room. A useful memory system should recover authorized evidence and refuse to leak it across scopes.'),['./PLAN.md','./README.md'],'Proposed');
+const prompts=[
+ ['01','Why keep a queue if the user wants speed?','The queue lets us acknowledge a committed request quickly and enforce ordering, quotas and recovery independently. It adds wait time. I would measure acknowledgment and final answer latency separately before tuning it.'],
+ ['02','The machine has ten slots. Why is my second speaker waiting?','The first room turn may still be queued or running. Check its agent for a pause, a daily cap, another active turn or a provider cooldown. Extra slots cannot remove a dependency.'],
+ ['03','A user says “you forgot.” What do you inspect first?','Compare the stored task with the selected history, checkpoint and facts. Check scope, completion status, truncation and the model’s input budget. A bigger context window alone cannot recover a turn the app never sent.'],
+ ['04','A POST timed out. Is sending it again safe?','Reuse the original request ID with the same thread, task and prompt. That prevents a second queue entry. A manual retry of a failed run creates another attempt and can incur new provider usage.'],
+ ['05','What would you measure before replacing the CLI with an API?','Replay comparable tasks with the same approved data. Compare correctness, file evidence, time to final answer, cost and failure recovery. A chat-only API needs a tool harness to compete on repo inspection.'],
+ ['06','Where would you put a daily spending limit?','A per-agent run cap counts launched attempts, including failures, per UTC day. It is optional and ranges from 1 to 100 when enabled. Token use varies, so enforce spend separately at the provider where possible.']
+];
+page('Interview practice','Explain the system from a blank page.',
+'Give yourself 60 seconds. Draw the request path, mark what survives a crash and explain one compromise. Then try the questions aloud before checking the answers.',
+'<div class="mental"><span class="tag">A sample opening</span><p class="big">“I split the persistent part of an agent from its execution. Deck stores identity and work in SQLite. One worker claims eligible turns and starts disposable runs. That gives me crash recovery and parallel work, but I have to rebuild context and handle uncertain provider calls.”</p></div>'+
+ '<div id="questions">'+prompts.map(([n,q,a])=>'<details><summary>'+n+' &nbsp; '+q+'</summary><p>'+a+'</p></details>').join('')+'</div>'+
+ '<div class="buttons"><button id="reveal">Reveal all answers</button><button id="back">Back to the map ↑</button></div>'+
+ call('Practice in code','Trace send → enqueue → candidate → claim → perform → runTurn → context. Follow the answer back to perform’s final save. Run npm run test:agents to see what the simulated providers verify.'),[runtime,provider,'scripts/test-resident-load.mjs'],'Self-test');
+function bindButtons(id,fn){
+ const buttons=[...document.querySelectorAll('#'+id+' button')];
+ buttons.forEach((b,i)=>b.onclick=()=>{buttons.forEach(el=>el.setAttribute('aria-pressed',String(el===b)));fn(i)});
+}
+bindButtons('contextMode',i=>document.querySelector('#context').innerHTML=contextChart(i===1));
+const slots=document.querySelector('#slots');
+let same=false;
+function update(){
+ const cap=Number(slots.value);
+ document.querySelector('#limit').value=cap;
+ const chart=schedule(cap,same);
+ document.querySelector('#schedule').innerHTML=chart;
+ const time=durations(cap,same)[9]+6;
+ document.querySelector('#timing').innerHTML='<b>'+time+' seconds total.</b> '+(same?'One agent handles turns sequentially.':'The last run starts at '+(time-6)+' seconds.')+' Ten turns for one agent always take 60 s here.';
+}
+bindButtons('workload',i=>{same=i===1;update()});
+slots.oninput=update;
+const questions=[...document.querySelectorAll('details')],reveal=document.querySelector('#reveal');
+function toggle(open){questions.forEach(d=>d.open=open);reveal.textContent=open?'Hide all answers':'Reveal all answers'}
+reveal.onclick=()=>toggle(!questions.every(d=>d.open));
+questions.forEach(d=>d.ontoggle=()=>reveal.textContent=questions.every(d=>d.open)?'Hide all answers':'Reveal all answers');
+document.querySelector('#back').onclick=()=>{location.hash='lesson-01'};
+jump.onchange=()=>{location.hash=jump.value};
+const chapters=[...book.children];
+function sync(){jump.value=scrollY+innerHeight>=document.documentElement.scrollHeight-2?chapters.at(-1).id:chapters.filter(el=>el.getBoundingClientRect().top<innerHeight*.42).at(-1)?.id||chapters[0].id}
+addEventListener('scroll',sync,{passive:true});sync();
+let previous;
+addEventListener('beforeprint',()=>{
+ previous={open:questions.map(d=>d.open),room:document.querySelector('#contextMode button:last-child').ariaPressed==='true',same,cap:slots.value};
+ toggle(true);document.querySelector('#contextMode button').click();slots.value=10;document.querySelector('#workload button').click();
+});
+addEventListener('afterprint',()=>{
+ if(!previous)return;
+ questions.forEach((d,i)=>d.open=previous.open[i]);
+ if(previous.room)document.querySelector('#contextMode button:last-child').click();
+ slots.value=previous.cap;document.querySelector('#workload button:'+(previous.same?'last':'first')+'-child').click();
+});
+</script>
+</body></html>

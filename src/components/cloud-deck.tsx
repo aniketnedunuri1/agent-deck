@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { ArrowLeft, ArrowUp, ChevronRight, Cloud, Laptop, Plus } from "lucide-react";
+import { Residents } from "./residents";
 import { RenameSession } from "./rename-session";
 import { CompanionDex } from "./companion-dex";
 import { DeckLogo, Companion } from "./party";
@@ -32,6 +33,7 @@ async function request(id: string, body?: object) {
 }
 
 export function CloudDeck({ remote }: { remote: boolean }) {
+  const [residents, showResidents] = useState(false);
   const [dex, showDex] = useState("");
   const [id, select] = useState("");
   const [data, update] = useState<Snapshot>();
@@ -45,6 +47,7 @@ export function CloudDeck({ remote }: { remote: boolean }) {
   const Icon = remote ? Cloud : Laptop;
 
   useEffect(() => {
+    if (residents) return;
     let stopped = false;
     let timer: ReturnType<typeof setTimeout>;
     async function refresh() {
@@ -68,7 +71,7 @@ export function CloudDeck({ remote }: { remote: boolean }) {
       stopped = true;
       clearTimeout(timer);
     };
-  }, [id]);
+  }, [id, residents]);
 
   useEffect(() => {
     if (pane.current && follow.current) pane.current.scrollTop = pane.current.scrollHeight;
@@ -95,6 +98,12 @@ export function CloudDeck({ remote }: { remote: boolean }) {
     }
   }
 
+  if (residents) return (
+    <div className="h-dvh overflow-hidden bg-background">
+      <Residents cloud onClose={() => showResidents(false)} />
+    </div>
+  );
+
   return (
     <main className="party portable flex h-dvh flex-col pb-[max(1rem,env(safe-area-inset-bottom))]">
       <header className="skyline flex shrink-0 items-center gap-3">
@@ -117,6 +126,7 @@ export function CloudDeck({ remote }: { remote: boolean }) {
           await request(id, { action: "rename", name: next });
           update(prev => prev && { ...prev, sessions: prev.sessions.map(s => s.id === id ? { ...s, name: next } : s) });
         }}/>}
+        {!id && <button className={button} onClick={() => showResidents(true)}>Agents</button>}
         {!id && <button className="dex-open" onClick={()=>showDex("all")} aria-label="Companion Dex">Dex</button>}
         {id && (
           <button

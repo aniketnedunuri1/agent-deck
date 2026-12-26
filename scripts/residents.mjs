@@ -1,0 +1,501 @@
+// Single-host durable agents. The web server only reads and enqueues.
+// Start "node scripts/residents.mjs worker" to run jobs independently.
+import { randomUUID, createHash } from "node:crypto";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, realpathSync, statSync } from "node:fs";
+import { homedir, totalmem } from "node:os";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { setTimeout as sleep } from "node:timers/promises";
+import { changeTask, ensureGeneral, factsFor, installTasks, projectFor, taskContext, taskForSend, tasksFor } from "./resident-tasks.mjs";
+
+const cloud = process.env.DECK_WORKSPACE && realpathSync(process.env.DECK_WORKSPACE);
+export const dataDir = path.resolve(
+  process.env.DECK_RESIDENTS_DIR || path.join(homedir(), "Library", "Application Support", "Agent Deck", "residents-v1"),
+  cloud ? "cloud-" + createHash("sha256").update(cloud).digest("hex") : "local"
+);
+
+const leaseMs = 20_000;
+const maxSlots = 10;
+const MiB = 1024 ** 2;
+const day = now => new Date(now).toISOString().slice(0,10);
+const turnFields = "id,thread,taskId,agent,prompt,answer,source,status,activity,error,createdAt,provider,model";
+
+function open() {
+  mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+  const db = new DatabaseSync(path.join(dataDir,"state.sqlite"));
+  db.exec(`
+    PRAGMA busy_timeout=5000;
+    PRAGMA journal_mode=WAL;
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE IF NOT EXISTS agents(
+      id TEXT PRIMARY KEY, profile TEXT NOT NULL, paused INTEGER DEFAULT 0,
+      nextRun INTEGER, runDay TEXT, attempts INTEGER DEFAULT 0
+    );
+    CREATE TABLE IF NOT EXISTS settings(
+      singleton INTEGER PRIMARY KEY CHECK(singleton=1), provider TEXT, model TEXT, cliOnly INTEGER
+    );
+    CREATE TABLE IF NOT EXISTS rooms(id TEXT PRIMARY KEY, name TEXT NOT NULL, members TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS turns(
+      id TEXT PRIMARY KEY, thread TEXT NOT NULL, agent TEXT NOT NULL REFERENCES agents(id),
+      request TEXT NOT NULL, prompt TEXT NOT NULL, source TEXT NOT NULL, createdAt INTEGER NOT NULL,
+      status TEXT DEFAULT 'queued', answer TEXT DEFAULT '', error TEXT DEFAULT '', activity TEXT DEFAULT '',
+      provider TEXT, model TEXT, cancelled INTEGER DEFAULT 0, UNIQUE(request,agent)
+    );
+    CREATE INDEX IF NOT EXISTS threadTurns ON turns(thread);
+    CREATE INDEX IF NOT EXISTS jobQueue ON turns(status);
+    CREATE TABLE IF NOT EXISTS worker(singleton INTEGER PRIMARY KEY CHECK(singleton=1), owner TEXT, seen INTEGER);
+    CREATE TABLE IF NOT EXISTS host(
+      singleton INTEGER PRIMARY KEY CHECK(singleton=1), maxConcurrent INTEGER DEFAULT 10 CHECK(maxConcurrent BETWEEN 1 AND 10),
+      memoryLimited INTEGER DEFAULT 0, lastLaunch INTEGER DEFAULT 0
+    );
+    CREATE TABLE IF NOT EXISTS providerLimits(provider TEXT PRIMARY KEY, untilMs INTEGER NOT NULL);
+  `);
+  if (!db.prepare("SELECT 1 FROM pragma_table_info('turns') WHERE name='taskId'").get()) {
+    try { transaction(db,()=>installTasks(db)); }
+    catch (error) { db.close(); throw error; }
+  }
+  return db;
+}
+
+function transaction(db, work, readOnly=false) {
+  db.exec(readOnly ? "BEGIN" : "BEGIN IMMEDIATE");
+  try {
+    const result = work();
+    db.exec("COMMIT");
+    return result;
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
+}
+
+function ceiling(db) {
+  return db.prepare("SELECT maxConcurrent FROM host").get()?.maxConcurrent ?? maxSlots;
+}
+
+function settings(db) {
+  const saved = db.prepare("SELECT provider,model,cliOnly FROM settings").get();
+  const maxConcurrent = ceiling(db);
+  if (saved) return {...saved, cliOnly: !!saved.cliOnly, maxConcurrent};
+  // Preserve pre-existing installations that deliberately configured API agents.
+  const hasApi = db.prepare("SELECT 1 FROM agents WHERE json_extract(profile,'$.provider')='compatible' LIMIT 1").get();
+  return {provider:"codex",model:"",cliOnly:!hasApi,maxConcurrent};
+}
+
+function resident(row, now) {
+  return { ...JSON.parse(row.profile), id:row.id, paused:!!row.paused, nextRun:row.nextRun,
+    runsToday: row.runDay === day(now) ? row.attempts : 0 };
+}
+
+export function snapshot(thread) {
+  const db = open();
+  try {
+    return transaction(db, () => {
+      const now = Date.now();
+      const agents = db.prepare(`SELECT a.*, l.untilMs FROM agents a LEFT JOIN providerLimits l
+        ON json_extract(a.profile,'$.provider')=l.provider AND l.untilMs>? ORDER BY a.rowid`).all(now)
+        .map(row=>({...resident(row,now),providerLimitedUntil:row.untilMs}));
+      const rooms = db.prepare("SELECT * FROM rooms ORDER BY rowid").all().map(r=>({...r,members:JSON.parse(r.members)}));
+      const direct = agents.some(a=>a.id===thread);
+      const project = direct || rooms.some(r=>r.id===thread) ? projectFor(db,thread) : null;
+      const tasks = project ? tasksFor(db,thread,project) : [];
+      const facts = direct ? factsFor(db,thread,project) : [];
+      const turns = project ? db.prepare(`SELECT ${turnFields} FROM turns WHERE thread=?
+        AND taskId IN (SELECT id FROM tasks WHERE thread=? AND project=?) ORDER BY rowid`).all(thread,thread,project) : [];
+      const seen = db.prepare("SELECT seen FROM worker").get()?.seen;
+      const online = seen != null && seen > now - leaseMs;
+      const counts = db.prepare(`SELECT count(*) FILTER (WHERE status='running') AS running,
+        count(*) FILTER (WHERE status='queued') AS queued FROM turns WHERE status IN ('running','queued')`).get();
+      const memoryLimited = online && counts.queued > 0 && !!db.prepare("SELECT memoryLimited FROM host").get()?.memoryLimited;
+      return {settings:settings(db), agents, rooms, turns, tasks, facts, online, capacity:{...counts,memoryLimited},
+        expected: pending(db) || process.env.DECK_MANAGED_WORKER === "1"};
+    }, true);
+  } finally {
+    db.close();
+  }
+}
+
+function check(condition, message) {
+  if (!condition) throw new Error(message);
+}
+
+function field(value, name, limit, required=false) {
+  check(typeof value === "string" && !value.includes("\0") && value.length <= limit && (!required || value.trim()),
+    `Invalid ${name} (maximum ${limit} characters).`);
+  return value.trim();
+}
+
+function modelId(value, required=false) {
+  const model = field(value,"model",100,required);
+  check(!model || /^[A-Za-z0-9][A-Za-z0-9._:/@+-]*$/.test(model),"Invalid model ID.");
+  return model;
+}
+
+function profile(input, id, previousLimit=null) {
+  check(input && typeof input === "object","Missing profile.");
+  const { dailyLimit=previousLimit, intervalMinutes, provider } = input;
+  check(dailyLimit === null || (Number.isInteger(dailyLimit) && dailyLimit >= 1 && dailyLimit <= 100),
+    "Use 1–100 runs per day or disable the limit.");
+  check(Number.isInteger(intervalMinutes) && (!intervalMinutes || (intervalMinutes >= 15 && intervalMinutes <= 525600)),
+    "Choose an interval of 15 minutes to 365 days, or 0 to disable.");
+  check(["claude","codex","compatible"].includes(provider),"Unknown provider.");
+  const model = modelId(input.model,provider === "compatible");
+  const name = field(input.name,"name",64,true);
+  const instructions = field(input.instructions,"instructions",16_000);
+  const memory = field(input.memory,"memory",16_000);
+  const routine = field(input.routine,"routine",4_000,!!intervalMinutes);
+  let folder = cloud || field(input.folder,"folder",4096);
+  if (!folder) {
+    folder = path.join(dataDir,"workspaces",id);
+    mkdirSync(folder,{recursive:true, mode:0o700});
+  }
+  check(path.isAbsolute(folder) && statSync(/* turbopackIgnore: true */ folder,{throwIfNoEntry:false})?.isDirectory(),"Choose an existing absolute folder.");
+  return {name, instructions, memory, routine, intervalMinutes, provider, model, dailyLimit, folder:realpathSync(/* turbopackIgnore: true */ folder)};
+}
+
+function enqueue(db, thread, members, prompt, source, now, request=randomUUID(), requestedTask) {
+  const taskId = taskForSend(db,thread,requestedTask);
+  const prior = db.prepare("SELECT thread,prompt,taskId FROM turns WHERE request=?").get(request);
+  if (prior) {
+    check(prior.thread === thread && prior.taskId === taskId && prior.prompt === prompt,"Request ID was already used.");
+    return;
+  }
+  const cliOnly = settings(db).cliOnly;
+  const insert = db.prepare(`INSERT INTO turns(id,thread,taskId,agent,request,prompt,source,createdAt,provider,model)
+    SELECT ?,?,?,id,?,?,?,?,json_extract(profile,'$.provider'),json_extract(profile,'$.model') FROM agents WHERE id=?`);
+  for (const agent of members) {
+    if (cliOnly) {
+      check(!db.prepare("SELECT 1 FROM agents WHERE id=? AND json_extract(profile,'$.provider')='compatible'").get(agent),
+        "CLI only is enabled. Switch the API agent to a CLI before sending.");
+    }
+    check(insert.run(randomUUID(),thread,taskId,request,prompt,source,now,agent).changes === 1,"Agent not found.");
+  }
+}
+
+function apply(db, body, now) {
+  const {action} = body ?? {};
+  if (["newTask","checkpoint","remember","editFact","forget"].includes(action)) return changeTask(db,body,field);
+  if (action === "settings") {
+    const {provider,model,cliOnly,maxConcurrent=ceiling(db)} = body.settings ?? {};
+    check(["codex","claude"].includes(provider) && typeof cliOnly === "boolean","Invalid CLI settings.");
+    check(Number.isInteger(maxConcurrent) && maxConcurrent >= 1 && maxConcurrent <= maxSlots,
+      "Choose 1–10 concurrent turns.");
+    if (cliOnly) {
+      check(!db.prepare("SELECT 1 FROM turns WHERE provider='compatible' AND status IN ('running','queued') LIMIT 1").get(),
+        "Stop or finish pending API runs before enabling CLI only.");
+      check(!db.prepare("SELECT 1 FROM agents WHERE json_extract(profile,'$.provider')='compatible' AND nextRun IS NOT NULL LIMIT 1").get(),
+        "Disable API agent routines before enabling CLI only.");
+    }
+    db.prepare("INSERT OR REPLACE INTO settings VALUES(1,?,?,?)").run(provider,modelId(model),Number(cliOnly));
+    db.prepare(`INSERT INTO host(singleton,maxConcurrent) VALUES(1,?)
+      ON CONFLICT(singleton) DO UPDATE SET maxConcurrent=excluded.maxConcurrent`).run(maxConcurrent);
+    return "settings";
+  }
+  if (action === "create" || action === "edit") {
+    const id = action === "create" ? randomUUID() : field(body.id,"agent",64,true);
+    const row = db.prepare("SELECT * FROM agents WHERE id=?").get(id);
+    check(action === "create" || row,"Agent not found.");
+    const prev = row && resident(row,now);
+    const next = profile(body.profile,id,prev?.dailyLimit);
+    check(next.provider !== "compatible" || !settings(db).cliOnly,
+      "CLI only is enabled. Choose Codex or Claude Code.");
+    if (prev && (prev.provider !== next.provider || prev.model !== next.model || prev.folder !== next.folder)) {
+      check(!db.prepare("SELECT 1 FROM turns WHERE agent=? AND status='queued'").get(id),
+        "Stop queued turns before changing the provider, model or folder.");
+    }
+    const moved = prev && prev.folder !== next.folder;
+    const rooms = moved ? db.prepare(`SELECT r.id FROM rooms r,json_each(r.members) j WHERE j.value=?`).all(id) : [];
+    if (moved) {
+      const pending = db.prepare("SELECT 1 FROM turns WHERE thread=? AND status IN ('queued','running') LIMIT 1");
+      check(!pending.get(id) && !rooms.some(room=>pending.get(room.id)),
+        "Finish or stop pending direct and group turns before switching projects.");
+    }
+    const due = !next.intervalMinutes ? null :
+      prev && prev.intervalMinutes === next.intervalMinutes && prev.routine === next.routine
+        ? prev.nextRun : now + next.intervalMinutes * 60_000;
+    db.prepare(`INSERT INTO agents(id,profile,nextRun) VALUES(?,?,?)
+      ON CONFLICT(id) DO UPDATE SET profile=excluded.profile,nextRun=excluded.nextRun`).run(id, JSON.stringify(next),due);
+    if (!prev || moved) ensureGeneral(db,id);
+    for (const room of rooms) ensureGeneral(db,room.id);
+    if (prev && (prev.intervalMinutes !== next.intervalMinutes || prev.routine !== next.routine)) {
+      db.prepare("UPDATE turns SET status='stopped' WHERE agent=? AND source='routine' AND status='queued'").run(id);
+    }
+    return id;
+  }
+  if (action === "group") {
+    const {members} = body;
+    check(Array.isArray(members) && members.length >= 2 && members.length <= 8 && new Set(members).size === members.length,
+      "Choose 2–8 distinct members.");
+    for (const agent of members) {
+      check(typeof agent === "string" && db.prepare("SELECT 1 FROM agents WHERE id=?").get(agent),"Unknown group member.");
+    }
+    const id = randomUUID();
+    db.prepare("INSERT INTO rooms VALUES(?,?,?)").run(id,field(body.name,"group name",64,true),JSON.stringify(members));
+    ensureGeneral(db,id);
+    return id;
+  }
+  if (action === "send") {
+    const thread = field(body.thread,"thread",64,true);
+    const prompt = field(body.prompt,"message",16_000,true);
+    check(typeof body.requestId === "string" && /^[\w-]{8,100}$/.test(body.requestId),"Missing or invalid request ID.");
+    const room = db.prepare("SELECT members FROM rooms WHERE id=?").get(thread);
+    const taskId = body.taskId===undefined ? undefined : field(body.taskId,"task",64,true);
+    enqueue(db,thread,room ? JSON.parse(room.members) : [thread],prompt,room ? "group" : "user",now,body.requestId,taskId);
+    return thread;
+  }
+  if (action === "pause" || action === "resume") {
+    const id = field(body.id,"agent",64,true);
+    check(db.prepare("UPDATE agents SET paused=? WHERE id=?").run(Number(action === "pause"),id).changes,"Agent not found.");
+    return id;
+  }
+  if (action === "stop" || action === "retry") {
+    const t = db.prepare("SELECT * FROM turns WHERE id=?").get(field(body.id,"turn",64,true));
+    check(t,"Turn not found.");
+    if (action === "retry") {
+      check(["failed","stopped"].includes(t.status),"Only stopped or failed turns can be retried.");
+      // Suppress duplicate retries in flight. A completed retry must not make
+      // the original turn's Retry button silently stop working forever.
+      const prefix = "retry:" + t.id + ":";
+      if (!db.prepare("SELECT 1 FROM turns WHERE request GLOB ? AND status IN ('queued','running')").get(prefix+"*")) {
+        enqueue(db,t.thread,[t.agent],t.prompt,t.source,now,prefix + randomUUID(),t.taskId);
+      }
+    } else {
+      check(["queued","running","stopped"].includes(t.status),"Turn is no longer active.");
+      db.prepare(`UPDATE turns SET cancelled=1,
+        status=CASE WHEN status='queued' THEN 'stopped' ELSE status END,
+        activity=CASE WHEN status='running' THEN 'Stopping…' ELSE '' END WHERE id=?`).run(t.id);
+    }
+    return t.thread;
+  }
+  throw new Error("Unknown action.");
+}
+
+export function mutate(body) {
+  const db = open();
+  try {
+    return transaction(db, () => apply(db,body,Date.now()));
+  } finally {
+    db.close();
+  }
+}
+
+function pending(db) {
+  return !!db.prepare(`SELECT 1 FROM agents WHERE paused=0 AND nextRun IS NOT NULL
+    UNION ALL SELECT 1 FROM turns t JOIN agents a ON a.id=t.agent
+    WHERE t.status='running' OR (t.status='queued' AND a.paused=0) LIMIT 1`).get();
+}
+
+// Reserve startup across server processes before spawning. The worker itself
+// still needs the exclusive lease, including when started by a supervisor.
+export function needsWorker({reserve=false}={}) {
+  const db = open();
+  try {
+    return transaction(db, () => {
+      const seen = db.prepare("SELECT seen FROM worker").get()?.seen ?? 0;
+      const now = Date.now();
+      if (seen > now - leaseMs || !pending(db)) return false;
+      if (!reserve) return true;
+      return !!db.prepare(`INSERT INTO host(singleton,lastLaunch) VALUES(1,?)
+        ON CONFLICT(singleton) DO UPDATE SET lastLaunch=excluded.lastLaunch WHERE lastLaunch<=?`)
+        .run(now,now-5000).changes;
+    },!reserve);
+  } finally {
+    db.close();
+  }
+}
+
+function acquire(db, owner, now) {
+  return transaction(db, () => {
+    if (!db.prepare(`INSERT INTO worker VALUES(1,?,?)
+        ON CONFLICT(singleton) DO UPDATE SET owner=excluded.owner,seen=excluded.seen WHERE seen<=?`)
+      .run(owner,now,now-leaseMs).changes) return false;
+    db.exec("INSERT OR IGNORE INTO host(singleton) VALUES(1); UPDATE host SET memoryLimited=0");
+    // Never automatically replay a provider call whose effects are unknown.
+    db.prepare(`UPDATE turns SET activity='',status=CASE WHEN cancelled THEN 'stopped' ELSE 'failed' END,
+      error=CASE WHEN cancelled THEN '' ELSE 'Worker interrupted. Check the workspace before retrying.' END
+      WHERE status='running'`).run();
+    return true;
+  });
+}
+
+function schedule(db, now) {
+  for (const row of db.prepare("SELECT * FROM agents WHERE paused=0 AND nextRun<=?").all(now)) {
+    const agent = resident(row,now);
+    const interval = agent.intervalMinutes * 60_000;
+    // Coalesce missed ticks into one job, keep the original cadence and never build a backlog.
+    const due = agent.nextRun + (Math.floor((now-agent.nextRun)/interval)+1)*interval;
+    db.prepare("UPDATE agents SET nextRun=? WHERE id=?").run(due,agent.id);
+    if ((agent.dailyLimit != null && agent.runsToday >= agent.dailyLimit) || db.prepare(`SELECT 1 FROM turns WHERE agent=?
+        AND source='routine' AND status IN ('queued','running')`).get(agent.id)) continue;
+    enqueue(db,agent.id,[agent.id],agent.routine,"routine",now);
+  }
+}
+
+// All resident adapters are read-only or chat-only. The checkout isn't a
+// lock. Agent and thread ordering apply across every source of work.
+function candidate(db, now) {
+  return db.prepare(`SELECT t.id AS job,t.taskId,t.thread,t.agent,a.* FROM turns t JOIN agents a ON t.agent=a.id
+    WHERE t.status='queued' AND a.paused=0
+    AND (a.runDay IS NOT ? OR json_extract(a.profile,'$.dailyLimit') IS NULL
+      OR a.attempts < json_extract(a.profile,'$.dailyLimit'))
+    AND NOT EXISTS (SELECT 1 FROM providerLimits l WHERE l.provider=t.provider AND l.untilMs>?)
+    AND NOT EXISTS (SELECT 1 FROM turns r WHERE r.status='running' AND r.agent=t.agent)
+    AND NOT EXISTS (SELECT 1 FROM turns p WHERE p.thread=t.thread AND p.rowid<t.rowid
+                    AND p.status IN ('queued','running'))
+    ORDER BY t.rowid LIMIT 1`).get(day(now),now);
+}
+
+function claim(db, now) {
+  const row = candidate(db,now);
+  if (!row) return;
+  const agent = resident(row,now);
+  // Enforce again at claim time, including work queued by an older server.
+  if (agent.provider === "compatible" && settings(db).cliOnly) {
+    db.prepare("UPDATE turns SET status='failed',error='API blocked by CLI only policy.' WHERE id=?").run(row.job);
+    return;
+  }
+  const context = taskContext(db,row);
+  if (!context) {
+    db.prepare("UPDATE turns SET status='failed',error='Task unavailable in this project.' WHERE id=?").run(row.job);
+    return;
+  }
+  const turn = db.prepare(`UPDATE turns SET status='running',activity='Starting…',provider=?,model=?
+    WHERE id=? RETURNING ${turnFields}`).get(agent.provider,agent.model,row.job);
+  db.prepare("UPDATE agents SET runDay=?, attempts=? WHERE id=?").run(day(now),++agent.runsToday,agent.id);
+  const history = db.prepare(`SELECT ${turnFields} FROM turns WHERE taskId=? AND status='completed'
+    ORDER BY rowid DESC LIMIT 30`).all(turn.taskId).reverse();
+  const agentNames = Object.fromEntries(db.prepare("SELECT id,json_extract(profile,'$.name') AS name FROM agents")
+    .all().map(a=>[a.id,a.name]));
+  if (turn.thread !== agent.id) {
+    agent.memory = "";
+    agent.routine = "";
+  }
+  return {agent,turn,history,agentNames,...context};
+}
+
+async function perform(db, work, controller, runTurn, now) {
+  const {turn} = work;
+  const {signal} = controller;
+  const timer = setTimeout(()=>controller.abort(new Error("Time limit exceeded (15 min).")),15*60_000);
+  const onActivity = activity => {
+    if (!signal.aborted && typeof activity === "string") {
+      const stamp = new Date().toISOString().slice(11,19);
+      db.prepare(`UPDATE turns SET activity=substr(activity || char(10) || ?, -1500)
+        WHERE id=? AND status='running' AND cancelled=0`)
+        .run(stamp + " UTC  " + activity.slice(0,100),turn.id);
+    }
+  };
+  let answer = "", error = "", limitedUntil = 0;
+  try {
+    const text = await runTurn({...work,signal,onActivity});
+    signal.throwIfAborted();
+    check(typeof text === "string" && text.trim(),"The provider returned an empty response.");
+    answer = text;
+  } catch (cause) {
+    if (!signal.aborted && cause?.code === "PROVIDER_LIMIT") {
+      const delay = Number.isFinite(cause.retryAfterMs) ? cause.retryAfterMs : 5 * 60_000;
+      limitedUntil = now() + Math.min(7*86_400_000,Math.max(1000,delay));
+    }
+    error = String(signal.reason?.message || cause?.message || "Provider failed.").slice(0,2000);
+  } finally {
+    clearTimeout(timer);
+  }
+  transaction(db, () => {
+    const result = db.prepare(`UPDATE turns SET status=CASE WHEN cancelled THEN 'stopped' ELSE ? END,
+      answer=CASE WHEN cancelled THEN '' ELSE ? END,error=CASE WHEN cancelled THEN '' ELSE ? END
+      WHERE id=? AND status='running' RETURNING status`).get(error ? "failed":"completed",answer,error,turn.id);
+    // Only the first successful request may seed an empty checkpoint.
+    // A stopped prompt and a deliberately cleared objective stay out.
+    if (result?.status === "completed" && !work.task.latestTurnId) {
+      db.prepare(`UPDATE tasks SET objective=?,revision=revision+1
+        WHERE id=? AND objective='' AND revision=0`).run(turn.prompt.slice(0,2000),turn.taskId);
+    }
+    if (limitedUntil && result?.status === "failed") {
+      db.prepare(`INSERT INTO providerLimits VALUES(?,?) ON CONFLICT(provider)
+        DO UPDATE SET untilMs=max(untilMs,excluded.untilMs)`).run(turn.provider,limitedUntil);
+    }
+  });
+}
+
+function hostMemory() {
+  // On macOS free pages exclude reclaimable caches. Use the pressure
+  // signal used by Missions and pace starts so the OS can react.
+  if (process.platform === "darwin") {
+    try {
+      const level = execFileSync("/usr/sbin/sysctl",["-n","kern.memorystatus_vm_pressure_level"],
+        {timeout:500,encoding:"utf8",stdio:["ignore","pipe","ignore"]}).trim();
+      if (level === "1") return totalmem();
+      if (level === "2" || level === "4") return 0;
+    } catch { /* Fall back to the process budget. */ }
+  }
+  return process.availableMemory();
+}
+
+// Injection points let tests run an actual worker against a temporary DB without paid calls.
+export async function runWorker(runTurn, {idleExit=false, signal, tickMs=1000, now=Date.now, availableMemory=hostMemory}={}) {
+  const db = open();
+  const owner = randomUUID();
+  const active = new Map();
+  let lastBusy = now(), failure;
+  try {
+    if (!acquire(db,owner,now())) return false;
+    while (!signal?.aborted && !failure) {
+      const time = now();
+      const alive = transaction(db, () => {
+        if (!db.prepare("UPDATE worker SET seen=? WHERE owner=?").run(time,owner).changes) return false;
+        schedule(db,time);
+        if (idleExit && !active.size && !pending(db)) {
+          if (time-lastBusy >= 60_000) {
+            db.prepare("DELETE FROM worker WHERE owner=?").run(owner);
+            return false;
+          }
+        } else lastBusy = time;
+        return true;
+      });
+      if (!alive) break;
+      for (const [id,job] of active) {
+        if (db.prepare("SELECT cancelled FROM turns WHERE id=?").get(id)?.cancelled) job.controller.abort();
+      }
+      // Sample outside the SQLite write lock. Leave 512 MiB headroom
+      // and budget 256 MiB per new launch, at most two per heartbeat.
+      const ready = active.size < ceiling(db) && !!candidate(db,time);
+      const slots = ready ? Math.min(2,Math.max(0,Math.floor((availableMemory()/MiB-512)/256))) : 0;
+      const limited = Number(ready && !slots);
+      db.prepare(`UPDATE host SET memoryLimited=? WHERE memoryLimited<>?
+        AND EXISTS (SELECT 1 FROM worker WHERE owner=?)`).run(limited,limited,owner);
+      for (let n=0; n<slots; n++) {
+        const work = transaction(db, () => {
+          if (active.size < ceiling(db) && db.prepare("SELECT 1 FROM worker WHERE owner=?").get(owner)) {
+            return claim(db,time);
+          }
+        });
+        if (!work) break;
+        const controller = new AbortController();
+        const task = perform(db,work,controller,runTurn,now).catch(e=>{failure=e;}).finally(()=>active.delete(work.turn.id));
+        active.set(work.turn.id,{controller,task});
+      }
+      await sleep(tickMs);
+    }
+    if (failure) throw failure;
+    return true;
+  } finally {
+    for (const job of active.values()) job.controller.abort(new Error("Worker stopped. Check the workspace before retrying."));
+    await Promise.all([...active.values()].map(job=>job.task));
+    db.prepare("DELETE FROM worker WHERE owner=?").run(owner);
+    db.close();
+  }
+}
+
+if (process.argv[2] === "worker" && path.basename(process.argv[1] || "") === "residents.mjs") {
+  const quit = new AbortController();
+  for (const name of ["SIGINT","SIGTERM"]) process.once(name,()=>quit.abort());
+  const idleExit = process.argv.includes("--idle-exit");
+  import("./resident-provider.mjs").then(async ({runTurn}) => {
+    // A foreground service can take over once a temporary desktop worker retires.
+    while (!quit.signal.aborted && !await runWorker(runTurn,{idleExit,signal:quit.signal})) {
+      if (idleExit) break;
+      await sleep(5000);
+    }
+  }).catch(error=>{console.error(error);process.exitCode=1;});
+}

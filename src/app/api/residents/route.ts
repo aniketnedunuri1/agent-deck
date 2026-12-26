@@ -1,0 +1,44 @@
+import { cloudAllowed } from "@/lib/server/cloud-access";
+import { guard } from "@/lib/server/guard";
+import { wakeResidents } from "@/lib/server/resident-worker";
+import { mutate, snapshot } from "../../../../scripts/residents.mjs";
+
+export const runtime = "nodejs";
+
+function allowed(request: Request) {
+  if (process.env.DECK_WORKSPACE) return cloudAllowed(request);
+  const origin = request.headers.get("origin");
+  return !guard(request, { write: true }) &&
+    (!origin || origin === "http://" + request.headers.get("host"));
+}
+
+function reply(data: unknown, status = 200) {
+  return Response.json(data, { status, headers: { "Cache-Control": "no-store" } });
+}
+
+export async function GET(request: Request) {
+  if (!allowed(request)) return reply({ error: "Access denied" }, 403);
+  const thread = new URL(request.url).searchParams.get("thread") || undefined;
+  try {
+    const state = snapshot(thread);
+    if (!state.online) await wakeResidents();
+    return reply(state);
+  } catch (error) {
+    console.error("Cannot load persistent agents", error);
+    return reply({ error: "Check the agent database and worker installation." }, 503);
+  }
+}
+
+export async function POST(request: Request) {
+  if (!allowed(request)) return reply({ error: "Access denied" }, 403);
+  let id: string;
+  try {
+    id = mutate(await request.json());
+  } catch (error) {
+    return reply({ error: error instanceof Error ? error.message : "Invalid request" }, 400);
+  }
+  // The action has committed. Do not make the caller resubmit it on a
+  // transient startup failure. The next authenticated poll retries startup.
+  await wakeResidents().catch(error => console.error("Cannot launch agent worker", error));
+  return reply({ id });
+}

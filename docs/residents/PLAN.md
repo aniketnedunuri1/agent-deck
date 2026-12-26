@@ -1,0 +1,44 @@
+# Persistent agents • implementation plan and handoff
+
+Updated 2026-12-25. Aniket is the primary operator. Optimize for his existing Codex CLI workflow. Preserve other providers and keep the desktop session manager, Team tasks and Missions working independently.
+
+## Decisions
+
+- Agent Deck owns identity, notes, task state and history. Default to fresh CLI invocations with bounded context. Later, reuse a native session only for a continuation of the same task, provider, permissions and workspace.
+- Prefer Codex CLI. Allow explicit Claude Code or a direct compatible API. Automatic routing must honor provider, data and cost constraints. No silent fallback to a separately billed endpoint. CLI usage still consumes provider quota.
+- Support one trusted user per installation first. Local and private cloud are separate hosts today. No shared human accounts or cross-host replication until there are access boundaries.
+- Keep iMessage, Blooio and GHL out of this work. Leave the client line and workflows untouched. No cloud provisioning, subscriptions or external communications authorized by this plan.
+
+## Delivery sequence
+
+Keep all steps on the same pull request from `feature/persistent-agents` into `main`. After each step, run the checks below, update **Resume here**, commit the step’s changes, push to `origin/feature/persistent-agents` and verify the PR head matches the commit. See [AGENTS.md](../../AGENTS.md).
+
+1. **Runtime defaults and provider policy.** Default new installations to Codex with CLI-only enabled. Allow changing the default CLI and model per host, plus overrides per agent. Enforce restrictions in the worker for direct messages, groups, retries and schedules. Changing preferences must preserve history and never reroute queued work silently. Check the current Codex flags before assuming the user's config is honored. Explicitly distinguish an idle worker from one that cannot start.
+2. **Capacity and usage.** Allow ten independent read-only Codex tasks on a capable host, including a shared cloud checkout. Keep a per-host ceiling and resource checks, preserve one active turn per agent and ordered group replies. Keep writes isolated in Mission worktrees. Make daily limits optional with explicit opt-in. Test ten tasks under load, low memory, cancellation, pause, quota exhaustion and recovery. Never multiply workers by opening more tabs.
+3. **Task continuity and memory.** Add durable task IDs, progress, evidence, pending decisions and next actions. Retain a source for extracted facts, support correcting and deleting them, scope by project and agent, keep private notes out of groups. Verify follow-ups beyond 30 turns, interrupted jobs and changing models. Add optional task-specific CLI resume only after verifying that permissions and context remain scoped. A resumable session should always have a portable checkpoint.
+4. **Automatic routing.** Start with explicit rules, capability checks and per-task reasoning settings supported by the installed CLI. Use direct lookups for status. Show the chosen runtime, model and reason, with manual override. Evaluate on actual tasks for quality, duration and quota. Require explicit permission for provider changes and sensitive actions. Avoid adding an inference call to every message just to choose a model.
+5. **Cloud and delegation.** Supervise both services on a chosen private host with persistent disk. Add host selection, authenticated outbound workers, workspace isolation, live progress and bounded delegation. Keep approval before writes. Verify sleep, reboot, network loss, independent jobs, revoked access and duplicate delivery. A cloud preview is not a live deployment.
+
+## Current implementation and verification
+
+- [Operations guide](README.md) and editable [architecture](architecture.excalidraw) and [lifecycle](lifecycle.excalidraw) diagrams describe the first working release.
+- [Runtime](../../scripts/residents.mjs) stores SQLite profiles, groups, queued turns, schedules and a worker lease. The host queue supports 1–10 concurrent runs, including independent agents sharing one read-only checkout. The ceiling defaults to 10. Each attempt times out after 15 minutes. Daily caps are opt-in for new agents and existing caps survive upgrades. Interrupted running jobs require manual retry.
+- [Provider](../../scripts/resident-provider.mjs) builds context from a portable task checkpoint, private notes and sourced facts for direct work, and up to 30 completed turns of the same task within 32,000 **characters**. [Runner](../../scripts/agent-runner.mjs) uses ephemeral read-only Codex or Claude. Codex currently passes --ignore-user-config. Compatible HTTP is chat only. Operators review and save project facts explicitly.
+- [React UI](../../src/components/residents.tsx), [types](../../src/lib/residents.ts), [route](../../src/app/api/residents/route.ts), [startup](../../src/instrumentation.ts). Desktop opens a Mission draft for manual review. Cloud uses the configured workspace. Single-user only.
+- Baseline tested with npm test, TypeScript, targeted ESLint, production build, desktop and mobile cloud-preview browser workflows and an Electron utility-process smoke test. Providers were simulated, no real model calls. The Mac build in dist was built with --no-install. No installed app replacement or live cloud deployment.
+- Use Node 24. Run npm run test:agents, npm test, npx tsc --noEmit and npm run build. Use ./scripts/build-app.sh --no-install if packaging. Use a temporary DECK_RESIDENTS_DIR and fake CLI/loopback provider for QA. Do not touch real histories.
+- Before editing, read AGENTS.md and relevant node_modules/next/dist/docs guides. The worktree contains previous uncommitted changes, including unrelated edits in shared files. Review git status and diffs. Do not reset, blanket-stage or overwrite them.
+
+## Resume here
+
+Steps 1–3 are implemented in source. Open **Persistent agents → Runtime settings**. Fresh workspaces default to Codex and CLI only. Existing API agents retain prior access on upgrade. Server checks apply to profile saves, sends, groups, retries and schedules, with a second check at worker claim. Settings persist in SQLite. Codex skips personal config.toml.
+
+The worker checks memory before each batch and starts at most two runs per second. A shared SQLite startup reservation and worker lease prevent extra tabs from increasing capacity. Agents handle one turn at a time and rooms preserve reply order. Recognized quota failures hold queued work for that provider across restarts. The failed attempt still requires manual retry. The ceiling applies to one installation’s database. See the [operations guide](README.md#turn-lifecycle) for thresholds and recovery.
+
+Step 2 verification used isolated data and simulated providers. The [load test](../../scripts/test-resident-load.mjs) held ten fake Codex processes in a single cloud checkout, cancelled one and admitted an eleventh. Runtime tests cover low memory, pauses, retries, daily limits, provider recovery, upgrade compatibility and worker contention. The full test suite, TypeScript, targeted ESLint, production build and desktop and mobile cloud-preview browser checks passed. No paid calls, live deployment or Mac app replacement. Restart older workers when upgrading.
+
+Step 3 adds [project-scoped tasks and memory](README.md#tasks-and-memory). Each conversation has General plus named tasks. The first completed prompt can seed an objective. The most recent completed reply supplies a source and excerpt. Progress, evidence, pending decisions and next actions are editable. Direct replies can be saved as sourced facts, corrected or deleted. Existing histories migrate to the current project’s General task because old turns lack a workspace identifier. Stop older workers before upgrading.
+
+Task tests cover a 31-turn gap, changing models, interrupted work, retries, migration, stale edits, project changes and room privacy. Desktop and mobile cloud-preview checks used temporary databases, mock Codex and simulated memory availability. The installed Codex resume help did not establish equivalent read-only sandbox and memory isolation. Keep fresh CLI calls until those guarantees can be verified for a specific task, workspace, provider and permission set.
+
+Next up is **step 4, automatic routing**. Start with explicit, explainable rules and per-task reasoning controls. Keep provider changes opt-in and preserve the queued runtime. Use the saved checkpoint for status lookups without a model call. Update this section as each step lands. Keep the user informed of trade-offs. The user prefers a working implementation over a broad rewrite.

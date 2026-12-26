@@ -38,7 +38,7 @@ async function fixture(t,{write=false,dailyLimit=null}={}) {
   const mode=value=>writeFileSync(join(root,"native-mode.json"),JSON.stringify({mode:value}));
   const log=join(root,"native-calls.jsonl");
   const calls=method=>existsSync(log)?readFileSync(log,"utf8").trim().split("\n")
-    .map(line=>JSON.parse(line)).filter(call=>call.method===method).map(call=>call.params):[];
+    .map(line=>JSON.parse(line)).filter(call=>call.method===method).map(call=>call.params ?? call):[];
   const {mutate,snapshot,runWorker}=await import("./residents.mjs?"+randomUUID());
   const permissions=write?{...restricted,files:"write"}:restricted;
   const thread=mutate({action:"create",profile:{
@@ -276,4 +276,46 @@ test("a stale approval cannot grant access under changed settings",async t=>{
   assert.deepEqual(state().agents[0].projects,[a]);
   approve({});
   assert.deepEqual(state().agents[0].projects,[a,b]);
+});
+
+test("a resumed engineering task syncs, selects Node and prepares local npm dependencies before dispatch",async t=>{
+  const {a,send,run,last,task,calls}=await fixture(t,{write:true});
+  send(a,"first review");
+  await run();
+  const original=task(a).worktree;
+  const git=(...args)=>execFileSync("git",args,{cwd:a,encoding:"utf8"}).trim();
+  const root={name:"test",dependencies:{demo:"1.0.0"}};
+  const packages={"node_modules/demo":{version:"1.0.0",resolved:"https://registry.npmjs.org/demo/-/demo-1.0.0.tgz",
+    integrity:"sha512-"+"A".repeat(86)+"=="}};
+  writeFileSync(join(a,"package.json"),JSON.stringify(root));
+  writeFileSync(join(a,"package-lock.json"),JSON.stringify({lockfileVersion:3,packages:{"":root,...packages}}));
+  writeFileSync(join(a,".nvmrc"),"24\n");
+  writeFileSync(join(a,".gitignore"),"/node_modules\n");
+  mkdirSync(join(a,"node_modules/demo"),{recursive:true});
+  writeFileSync(join(a,"node_modules/.package-lock.json"),JSON.stringify({lockfileVersion:3,packages}));
+  writeFileSync(join(a,"node_modules/demo/package.json"),JSON.stringify({name:"demo",version:"1.0.0"}));
+  git("add","package.json","package-lock.json",".nvmrc",".gitignore");
+  git("-c","user.name=Fixture","-c","user.email=test@example.invalid","commit","-qm","runtime pin");
+  send(a,"continue review");
+  await run();
+  assert.equal(last(a).status,"completed",last(a).error);
+  const {base,path,checks}=task(a).worktree;
+  assert.equal(path,original.path);
+  assert.notEqual(base,original.base);
+  assert.equal(base,git("rev-parse","HEAD"));
+  assert.match(checks,/Synced clean task/);
+  assert.match(checks,/Node 24\./);
+  assert.ok(existsSync(join(path,"node_modules/demo/package.json")));
+  assert.equal(calls("thread/resume").length,1);
+  const flags=calls("spawn").at(-1).args;
+  assert.ok(flags.includes("allow_login_shell=false"));
+  assert.ok(flags.some(arg=>arg.startsWith("shell_environment_policy.set.PATH=")));
+  assert.match(JSON.stringify(calls("turn/start").at(-1).input),/Synced clean task/);
+  assert.equal(readFileSync(join(a,"README"),"utf8"),"uncommitted A\n");
+  writeFileSync(join(path,".nvmrc"),"999");
+  send(a,"unavailable runtime");
+  await run();
+  assert.match(last(a).error,/No matching Node/);
+  assert.equal(calls("turn/start").length,2);
+  assert.equal(task(a).native.state,"ready");
 });

@@ -94,6 +94,10 @@ export function WriteReview({ review, busy, cancel, approve }: {
         <p>Repository <code className="text-xs">{approval.cwd}</code></p>
         {task.worktree ? <p>Continue in <code className="text-xs">{task.worktree.path}</code></p>
           : <p>Start from the committed revision. Uncommitted changes stay in your checkout.</p>}
+        <p className="text-sm text-muted-foreground">
+          {task.worktree && <>A clean worktree can advance from <code>{task.worktree.base.slice(0, 8)}</code> to the latest local commit on the same branch. Local edits stay in place. </>}
+          Node projects use an installed runtime and prepare npm dependencies offline when available.
+        </p>
         <p className="text-xs text-muted-foreground">{route}</p>
         <p className="max-h-[28dvh] overflow-y-auto rounded-md bg-muted p-3 whitespace-pre-wrap">{approval.prompt}</p>
       </div>
@@ -118,7 +122,7 @@ export function WorktreeDetails({ task }: { task: Task }) {
         <DialogDescription className="font-mono text-xs">{tree.path}<br />Base {tree.base}</DialogDescription>
       </DialogHeader>
       <div className="min-w-0 space-y-2">
-        <h3 className="font-medium">Checks</h3>
+        <h3 className="font-medium">Workspace and checks</h3>
         <pre className="max-h-[20dvh] overflow-auto rounded-md bg-muted p-3 text-xs whitespace-pre-wrap wrap-anywhere">{tree.checks || "No checks recorded."}</pre>
         <h3 className="font-medium">Changes from base</h3>
         <pre className="max-h-[45dvh] overflow-auto rounded-md bg-muted p-3 text-xs">{tree.diff || "No diff recorded."}</pre>

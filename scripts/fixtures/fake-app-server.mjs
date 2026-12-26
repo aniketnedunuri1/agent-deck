@@ -10,7 +10,7 @@ if (basename(process.argv[1])!=="codex") throw Error("Run only through the fake 
 const bin=dirname(process.argv[1]);
 const log=record=>appendFileSync(join(bin,"native-calls.jsonl"),JSON.stringify({pid:process.pid,...record})+"\n");
 const controls=join(bin,"native-mode.json");
-const {mode,account={type:"chatgpt",email:"tester@example.invalid",planType:"plus",workspaceName:"Fixture"}}=
+const {mode,checkpoint,footer,account={type:"chatgpt",email:"tester@example.invalid",planType:"plus",workspaceName:"Fixture"}}=
   existsSync(controls) ? JSON.parse(readFileSync(controls,"utf8")) : {};
 const args=process.argv.slice(2);
 log({method:"spawn",args});
@@ -24,8 +24,8 @@ const turnId=randomUUID();
 const tokens={inputTokens:31,outputTokens:8,totalTokens:39,reasoningOutputTokens:1,cachedInputTokens:0,cacheWriteInputTokens:0};
 let threadId,cwd,sandbox,experimentalApi;
 const approvals=new Set();
-function complete() {
-  const item={type:"agentMessage",id:"answer",text:"Simulated response",phase:"final_answer"};
+function complete(text="Simulated response") {
+  const item={type:"agentMessage",id:"answer",text,phase:"final_answer"};
   event("item/completed",{threadId,turnId,item});
   // Late events from a different turn must not replace the current answer.
   event("item/completed",{threadId,turnId:"stale",item:{...item,text:"PRIVATE_FIXTURE_DATA"}});
@@ -37,7 +37,15 @@ for await (const line of createInterface({input:process.stdin})) {
   const {method,id,params}=message;
   log(method==="account/login/start" ? {id,method,params:{type:params.type}} : message);
   if (approvals.delete(id)) {
-    if (!approvals.size) complete();
+    if (approvals.size) continue;
+    if (mode==="checkpointFailed") {
+      event("turn/completed",{threadId,turn:{id:turnId,status:"failed",items:[],error:null}});
+    } else if (mode==="checkpointHold") {
+      event("item/started",{threadId,turnId,item:{type:"commandExecution",command:"git status",id:"progress"}});
+    } else if (mode==="checkpointRace") {
+      while (!existsSync(join(bin,"checkpoint-release"))) await new Promise(resolve=>setTimeout(resolve,10));
+      complete();
+    } else complete();
     continue;
   }
   switch (method) {
@@ -95,6 +103,19 @@ for await (const line of createInterface({input:process.stdin})) {
         writeFileSync(join(cwd,"native-edit.txt"),edit[1]+"\n");
       }
       event("thread/tokenUsage/updated",{threadId,turnId,tokenUsage:{total:tokens,last:tokens,modelContextWindow:8192}});
+      if (checkpoint) {
+        for (const [index,patch] of checkpoint.entries()) {
+          const id="tool-"+index;
+          approvals.add(id);
+          send({method:"item/tool/call",id,params:{threadId,turnId,callId:id,tool:"update_task_checkpoint",...patch}});
+        }
+        break;
+      }
+      if (footer) {
+        const tag=params.input[0].text.match(/DECK_CHECKPOINT_[0-9a-f-]+ /)?.[0];
+        complete("Simulated response\n"+(tag ?? "missing-tag ")+JSON.stringify(footer));
+        break;
+      }
       if (mode==="hold" || input.endsWith("[fixture:hold]")) {
         event("item/started",{threadId,turnId,item:{type:"commandExecution",command:"git status",id:"progress"}});
         break;

@@ -183,15 +183,16 @@ export async function runAgent({agent, model="", effort="", resident=false, revi
   if (stopped()) throw new Error("Stopped");
   const env = resident ? residentEnvironment(agent) : {...process.env};
   delete env.DECK_MODEL_KEY;
+  const codexFlags = [...residentCodex];
   if (resident && agent === "codex") {
     if (!prepare) throw Error("Missing Codex permissions check.");
-    input = await prepare(env, residentCodex);
+    input = await prepare(env, codexFlags);
     if (stopped()) throw Error("Stopped");
   }
   rmSync(last,{force:true});
   const select=model?["--model",model]:[];
   const args = agent === "codex"
-    ? ["exec", ...(resident ? residentCodex : []), ...select, ...(effort ? ["--effort",effort] : []),
+    ? ["exec", ...(resident ? codexFlags : []), ...select, ...(effort ? ["--effort",effort] : []),
        ...(onUsage || onActivity ? ["--json"] : []), "--color", "never", "--sandbox", review ? "read-only" : "workspace-write",
        "--output-last-message", last, "-"]
     : ["--print", ...(resident ? ["--restricted", "--safe-mode", "--no-session-persistence", "--setting-sources", "", "--max-turns", "12"] : []), ...select, "--output-format", ...(onLimit || onActivity?["stream-json","--verbose"]:["json"]), "--strict-mcp-config",

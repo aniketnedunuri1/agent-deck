@@ -66,7 +66,7 @@ async function fixture(t, profile={}) {
       assert.doesNotMatch(text,/PRIVATE_FIXTURE_DATA|FAKE_ACCESS_TOKEN|tester@example\.invalid/);
     }
   }
-  return {mutate,thread,folder,auth,mode,calls,send,edit,run,task,latest,state};
+  return {mutate,thread,folder,auth,mode,calls,send,edit,run,task,latest,state,root};
 }
 
 test("native direct tasks resume after worker restart, report compaction and usage, and leave status local",async t=>{
@@ -240,3 +240,76 @@ test("native sign-in distinguishes protocol, workspace and login failures before
   assert.equal(latest().status,"completed",latest().error);
   assert.equal(calls("turn/start").length,1);
 });
+
+test("native checkpoint tool accepts one scoped update, redacts secrets and preserves other tasks",async t=>{
+  const {mode,calls,send,run,mutate,thread,task,state,latest}=await fixture(t);
+  const sibling=mutate({action:"newTask",thread,title:"Other"});
+  const update={progress:"Reviewed",evidence:"FAKE_ACCESS_TOKEN",decisions:"Pending",nextActions:"Check diff"};
+  mode({checkpoint:[
+    {threadId:"wrong",arguments:update}, {turnId:"stale",arguments:update},
+    {tool:"run_command",arguments:update}, {namespace:"mcp",arguments:update},
+    {arguments:{progress:"forged",taskId:sibling}}, {arguments:{objective:"new goal"}},
+    {arguments:{progress:" "}}, {arguments:{progress:"a".repeat(2001)}},
+    {arguments:{decisions:[]}}, {arguments:update}, {arguments:{progress:"duplicate"}},
+  ]});
+  send("review");
+  await run();
+  const tools=calls("thread/start")[0].params.dynamicTools;
+  assert.equal(tools.length,1);
+  assert.equal(tools[0].name,"update_task_checkpoint");
+  assert.equal(tools[0].inputSchema.additionalProperties,false);
+  const replies=calls(undefined).filter(x=>x.result?.success);
+  assert.deepEqual(replies.map(x=>x.id),["tool-9"]);
+  assert.equal(latest().answer,"Simulated response",latest().error);
+  assert.equal(task().objective,"review");
+  assert.match(latest().activity,/Task checkpoint updated/);
+  assert.equal(task().progress,"Reviewed");
+  assert.equal(task().evidence,"[redacted]");
+  assert.equal(task().decisions,"Pending");
+  assert.equal(task().nextActions,"Check diff");
+  assert.equal(state().tasks.find(row=>row.id===sibling).progress,"");
+  mode({footer:{progress:"On resume"}});
+  send("continue");
+  await run();
+  assert.equal(calls("thread/resume").length,1);
+  assert.equal(latest().answer,"Simulated response");
+  assert.equal(task().progress,"On resume");
+  assert.equal(task().evidence,"[redacted]");
+  mode({footer:{objective:"new goal",progress:"bad"}});
+  send("another follow-up");
+  await run();
+  assert.equal(task().progress,"On resume");
+  assert.equal(task().objective,"review");
+});
+
+test("native checkpoint never overwrites an operator edit made during a turn",async t=>{
+  const {mode,send,run,latest,task,mutate,root}=await fixture(t);
+  mode({mode:"checkpointRace",checkpoint:[{arguments:{progress:"model"}}]});
+  send("review files");
+  await run(async until=>{
+    await until(()=>latest().activity.includes("Checkpoint staged"));
+    mutate({...task(),action:"checkpoint",progress:"operator edit"});
+    writeFileSync(join(root,"checkpoint-release"),"");
+  });
+  assert.equal(latest().status,"completed",latest().error);
+  assert.equal(task().progress,"operator edit");
+  assert.match(latest().activity,/Kept the newer edit/);
+});
+
+for (const modeName of ["checkpointFailed","checkpointHold"]) {
+  test("discard staged checkpoint on "+modeName,async t=>{
+    const {mode,send,run,latest,task,mutate}=await fixture(t);
+    mode({mode:modeName,checkpoint:[{arguments:{progress:"unconfirmed"}}]});
+    send("check");
+    await run(async until=>{
+      if (modeName==="checkpointHold") {
+        await until(()=>latest().activity.includes("Inspecting workspace"));
+        assert.match(latest().activity,/Checkpoint staged/);
+        mutate({action:"stop",id:latest().id});
+      }
+    });
+    if (modeName==="checkpointFailed") assert.match(latest().activity,/Checkpoint staged/);
+    assert.equal(latest().status,modeName==="checkpointFailed" ? "failed" : "stopped");
+    assert.equal(task().progress,"");
+  });
+}

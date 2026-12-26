@@ -12,6 +12,8 @@ import { installProjects, grantProject, revokeProject, projectsFor, selectedProj
 import { installThreads, accountKey, checkNative, nativeSession, nativeState, resetNative, blockNative } from "./resident-threads.mjs";
 import { restricted, permissions, verifyPermissions } from "./resident-permissions.mjs";
 import { personalDefaults } from "./resident-codex.mjs";
+import { projectNode } from "./resident-node.mjs";
+import { prepareDependencies } from "./resident-dependencies.mjs";
 import { initWorktrees, prepareWorktree, validateWorktree, getWorktree, finishWorktree } from "./resident-worktree.mjs";
 import { routePrompt } from "./resident-routing.mjs";
 import { changeTask, ensureGeneral, factsFor, installTasks, projectFor, taskContext, taskForSend, tasksFor } from "./resident-tasks.mjs";
@@ -638,7 +640,9 @@ function claim(db, now) {
 }
 
 async function perform(db, work, controller, runTurn, now) {
-  const launch = input=>{
+  let checkpoint, dispatched=false;
+  const preparation=[];
+  const launch = async input=>{
     const {turn,agent} = input;
     const project = agent.folder;
     function checkCurrent() {
@@ -652,8 +656,12 @@ async function perform(db, work, controller, runTurn, now) {
         row.prompt===turn.prompt, "Workspace or request changed.");
     }
     checkCurrent();
+    function notice(text) {
+      input.onActivity(text);
+      preparation.push(text);
+    }
     if (turn.permissions.files==="write") {
-      agent.folder = prepareWorktree(db,turn.taskId,project,dataDir);
+      agent.folder = prepareWorktree(db,turn.taskId,project,dataDir,notice);
     } else if (turn.source==="user" && getWorktree(db,turn.taskId)) {
       agent.folder = validateWorktree(db,turn.taskId,project,dataDir);
     }
@@ -665,7 +673,31 @@ async function perform(db, work, controller, runTurn, now) {
       checkCurrent();
     };
     checkCurrent();
-    if (turn.runner==="native") input.native = nativeSession(db,dataDir,project,input);
+    if (turn.permissions.files==="write") {
+      const dir=agent.folder;
+      const base=getWorktree(db,turn.taskId).base;
+      notice("Task base "+base.slice(0,12));
+      input.runtime=projectNode(dir);
+      if (input.runtime) {
+        notice("Node "+input.runtime.version);
+        await prepareDependencies({dir,project,node:input.runtime.node,signal:input.signal,
+          onActivity:notice,verifyLaunch:input.verifyLaunch});
+        input.signal.throwIfAborted();
+        input.verifyLaunch();
+      }
+      input.preparation=preparation;
+    }
+    if (turn.runner==="native") {
+      input.native = nativeSession(db,dataDir,project,input);
+      // Destination and revision come from the claimed task, never the model.
+      const revision=input.task.revision;
+      input.onCheckpoint=patch=>{
+        input.signal.throwIfAborted();
+        input.verifyLaunch();
+        checkpoint={revision,project,patch};
+      };
+    }
+    dispatched=true;
     return runTurn(input);
   };
   const outcome = await executeTurn(work,controller,launch,now,activity=>{
@@ -677,20 +709,30 @@ async function perform(db, work, controller, runTurn, now) {
     if (!active) return; // Lease takeover already recorded recovery.
     const {cancelled,activity} = active;
     finishWorktree(db,work.turn.taskId,cancelled ? "stopped" : outcome.error ? "failed" : "completed",
-      activity.split("\n").filter(line=>/exit|passed|failed/i.test(line)).join("\n"));
+      [...preparation,...activity.split("\n").filter(line=>/exit|passed|failed/i.test(line))].join("\n"));
   }
-  transaction(db,()=>finish(db,work.turn,outcome,now()));
+  transaction(db,()=>finish(db,work.turn,outcome,now(),{checkpoint,dispatched}));
 }
 
-function finish(db,turn,{answer,error,durationMs,inputTokens,outputTokens,retryAfterMs},now) {
+function finish(db,turn,{answer,error,durationMs,inputTokens,outputTokens,retryAfterMs},now,{checkpoint,dispatched=true}={}) {
   const result = db.prepare(`UPDATE turns SET status=CASE WHEN cancelled THEN 'stopped' ELSE ? END,
     answer=CASE WHEN cancelled THEN '' ELSE ? END,error=CASE WHEN cancelled THEN '' ELSE ? END,
     durationMs=?,inputTokens=?,outputTokens=?
     WHERE id=? AND status='running' RETURNING status`).get(error ? "failed":"completed",answer,error,durationMs,inputTokens,outputTokens,turn.id);
-  if (result && result.status!=="completed" && turn.runner==="native") blockNative(db,turn.taskId);
+  if (dispatched && result && result.status!=="completed" && turn.runner==="native") blockNative(db,turn.taskId);
   // Only the first successful request may seed an empty checkpoint.
   // A stopped prompt and a deliberately cleared objective stay out.
   if (result?.status === "completed") {
+    if (checkpoint && turn.runner==="native" && turn.thread===turn.agent && turn.source==="user") {
+      const {patch,project,revision}=checkpoint;
+      const fields=["progress","evidence","decisions","nextActions"].map(key=>patch[key] ?? null);
+      const changed = db.prepare(`UPDATE tasks SET progress=coalesce(?,progress),evidence=coalesce(?,evidence),
+        decisions=coalesce(?,decisions),nextActions=coalesce(?,nextActions),revision=revision+1
+        WHERE id=? AND thread=? AND project=? AND revision=?`)
+        .run(...fields,turn.taskId,turn.thread,project,revision).changes;
+      db.prepare("UPDATE turns SET activity=substr(activity || char(10) || ?, -1500) WHERE id=?")
+        .run(changed ? "Task checkpoint updated" : "Checkpoint changed during run. Kept the newer edit.",turn.id);
+    }
     db.prepare(`UPDATE tasks SET objective=?,revision=revision+1
       WHERE id=? AND objective='' AND checkpointEdited=0
         AND NOT EXISTS (SELECT 1 FROM turns WHERE taskId=tasks.id AND id<>? AND status='completed' AND local=0)`).run(turn.prompt.slice(0,2000),turn.taskId,turn.id);

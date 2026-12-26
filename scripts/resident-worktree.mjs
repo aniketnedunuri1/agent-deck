@@ -9,6 +9,9 @@ export function initWorktrees(db) {
     taskId TEXT PRIMARY KEY REFERENCES tasks(id), project TEXT NOT NULL,
     path TEXT UNIQUE NOT NULL, admin TEXT NOT NULL, base TEXT NOT NULL,
     diff TEXT NOT NULL DEFAULT '', checks TEXT NOT NULL DEFAULT '', state TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS resident_worktree_sync(
+    taskId TEXT PRIMARY KEY REFERENCES resident_worktrees(taskId), branch TEXT NOT NULL, pending TEXT
   )`);
 }
 
@@ -36,8 +39,8 @@ function canonical(dir) {
 }
 
 function repository(cwd) {
-  const [top,common,admin,head] = git(cwd,["rev-parse","--show-toplevel","--git-common-dir",
-    "--absolute-git-dir","HEAD^{commit}"]).split("\n");
+  const [top,common,admin,head,branch] = git(cwd,["rev-parse","--show-toplevel","--git-common-dir",
+    "--absolute-git-dir","HEAD^{commit}","--symbolic-full-name","HEAD"]).split("\n");
   if (canonical(cwd)!==cwd || top!==cwd || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(head)) {
     throw Error("Choose the root of a trusted Git repository with a committed HEAD.");
   }
@@ -45,7 +48,7 @@ function repository(cwd) {
   if (/^filter\..*\.(clean|smudge|process)$/im.test(keys)) {
     throw Error("Workspace writes cannot run repository Git filters.");
   }
-  return {common:canonical(path.resolve(cwd,common)),admin,head};
+  return {common:canonical(path.resolve(cwd,common)),admin,head,branch};
 }
 
 function marker(file) {
@@ -103,23 +106,94 @@ function omitProjectConfig(dir,base) {
   }
 }
 
-export function prepareWorktree(db,taskId,cwd,root) {
+// Older trees recorded the base but not the source branch. Only infer
+// continuity when the source checkout's own reflog reaches that commit
+// without crossing a checkout. This also works for a linked source tree.
+function sameCheckout(cwd,base) {
+  for (const entry of git(cwd,["reflog","show","-n","256","--format=%H%x09%gs","HEAD"]).split("\n")) {
+    if (entry.includes("\tcheckout:")) break;
+    if (entry.startsWith(base+"\t")) return true;
+    if (!entry.includes("\tcommit")) break;
+  }
+  return false;
+}
+
+function cleanForSync(dir,target) {
+  // Include ignored files. Only the ignored dependency directory can stay,
+  // and never let a new tracked path replace it.
+  const files = git(dir,["status","--porcelain","-z","--ignored=matching","--untracked-files=normal",
+    "--ignore-submodules=none"]);
+  if (files && (files!=="!! node_modules/\0" || git(dir,["ls-tree",target,"--","node_modules"]))) return false;
+  // Git status hides assume-unchanged and skip-worktree entries. Permit
+  // only the absent project config that Agent Deck isolates itself.
+  for (const entry of git(dir,["ls-files","-v","-z"]).split("\0")) {
+    if (!entry || entry.startsWith("H ")) continue;
+    if (entry!=="S .codex/config.toml" ||
+        lstatSync(/* turbopackIgnore: true */ path.join(dir,".codex/config.toml"),{throwIfNoEntry:false})) return false;
+  }
+  return true;
+}
+
+function syncWorktree(db,row,cwd,parent,source,onActivity) {
+  const {taskId,path:dir,base,branch,pending} = row;
+  const target = source.head;
+  function keep(reason) {
+    onActivity("Kept task at "+base.slice(0,8)+" · "+reason);
+    return base;
+  }
+  // A crash can leave Git at the recorded target before SQLite advances.
+  // Recover only that exact detached HEAD, with both Git pointers verified.
+  if (pending && pending!==base) {
+    try {
+      verify(row,cwd,parent,source);
+    } catch {
+      verify({...row,base:pending},cwd,parent,source);
+      db.prepare("UPDATE resident_worktrees SET base=? WHERE taskId=?").run(pending,taskId);
+      db.prepare("UPDATE resident_worktree_sync SET pending=NULL WHERE taskId=?").run(taskId);
+      onActivity("Recovered task sync to "+pending.slice(0,8));
+      return pending;
+    }
+  } else verify(row,cwd,parent,source);
+
+  if (!source.branch?.startsWith("refs/heads/") || (branch && branch!==source.branch)) {
+    return keep("Source branch changed or unknown");
+  }
+  if (!branch) {
+    if (!sameCheckout(cwd,base)) return keep("Cannot confirm prior source branch");
+    db.prepare("INSERT INTO resident_worktree_sync(taskId,branch) VALUES(?,?)").run(taskId,source.branch);
+  }
+  if (base===target) return base;
+  // Any commit reachable only from the task means this would discard history.
+  if (git(cwd,["rev-list","-1",target+".."+base])) return keep("Source history diverged");
+  if (!cleanForSync(dir,target)) return keep("Local task changes preserved");
+  // Record intent before modifying Git. No reset, clean, merge or network.
+  db.prepare("UPDATE resident_worktree_sync SET pending=? WHERE taskId=?").run(target,taskId);
+  git(dir,["checkout","--detach","--no-overwrite-ignore",target]);
+  verify({...row,base:target},cwd,parent,source);
+  db.prepare("UPDATE resident_worktrees SET base=?,diff='',checks='' WHERE taskId=?").run(target,taskId);
+  db.prepare("UPDATE resident_worktree_sync SET pending=NULL WHERE taskId=?").run(taskId);
+  onActivity("Synced clean task "+base.slice(0,8)+" → "+target.slice(0,8));
+  return target;
+}
+
+export function prepareWorktree(db,taskId,cwd,root,onActivity=()=>{}) {
   if (!db.prepare("SELECT 1 FROM tasks WHERE id=? AND project=?").get(taskId,cwd)) {
     throw Error("Task does not belong to this repository.");
   }
-  const existing = getWorktree(db,taskId);
+  const parent = path.join(canonical(root),"worktrees");
+  const source = repository(cwd);
+  const existing = db.prepare(`SELECT w.*,s.branch,s.pending FROM resident_worktrees w
+    LEFT JOIN resident_worktree_sync s USING(taskId) WHERE taskId=?`).get(taskId);
   if (existing) {
-    const dir = validateWorktree(db,taskId,cwd,root);
-    omitProjectConfig(dir,existing.base);
+    const base = syncWorktree(db,existing,cwd,parent,source,onActivity);
+    omitProjectConfig(existing.path,base);
     db.prepare("UPDATE resident_worktrees SET state='running' WHERE taskId=?").run(taskId);
-    return dir;
+    return existing.path;
   }
 
-  const parent = path.join(canonical(root),"worktrees");
   if (parent===cwd || parent.startsWith(cwd+path.sep) || cwd.startsWith(parent+path.sep)) {
     throw Error("Keep task worktrees separate from the source repository.");
   }
-  const source = repository(cwd);
   const base = source.head;
   mkdirSync(parent,{recursive:true,mode:0o700});
   if (canonical(parent)!==parent) throw Error("Task worktree directory cannot be a symlink.");
@@ -129,6 +203,7 @@ export function prepareWorktree(db,taskId,cwd,root) {
   verify({project:cwd,path:dir,admin,base},cwd,parent,source);
   db.prepare(`INSERT INTO resident_worktrees(taskId,project,path,admin,base,state)
     VALUES(?,?,?,?,?,'running')`).run(taskId,cwd,dir,admin,base);
+  db.prepare("INSERT INTO resident_worktree_sync(taskId,branch) VALUES(?,?)").run(taskId,source.branch);
   omitProjectConfig(dir,base);
   return dir;
 }

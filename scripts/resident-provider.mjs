@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { approvedReads, checkCodexWorkspace, checkCodexFlags, redactSecrets } from "./resident-codex.mjs";
 import { permissions, verifyPermissions } from "./resident-permissions.mjs";
+import { nodeShellFlags } from "./resident-node.mjs";
 import { runNative } from "./resident-native.mjs";
 import { ProviderLimitError, runAgent, residentEnvironment } from "./agent-runner.mjs";
 
@@ -124,6 +125,9 @@ export async function runTurn(input) {
     verifyPermissions(scope);
   }
   const messages = context(native ? {...input,history:[]} : input);
+  if (input.preparation?.length) {
+    messages[0].content += "\n\nWorkspace preparation for this turn. Recheck files if the base changed.\n"+input.preparation.join("\n");
+  }
   onActivity("Thinking");
   if (turn.provider === "compatible") return chat(turn.model, messages, signal, onUsage);
   if (!["codex", "claude"].includes(turn.provider)) throw new Error("Unknown model provider.");
@@ -143,6 +147,7 @@ export async function runTurn(input) {
     env.HOME = input.native.home;
     env.CODEX_HOME = path.join(env.HOME,".codex");
     const flags = [
+      ...nodeShellFlags(input.runtime,env),
       ...["multi_agent","multi_agent_v2","daemon_auto_start","hooks","apps","plugins","shell_snapshot",
         "image_generation","browser_use","computer_use","memories","skill_mcp_dependency_install",
         "external_agent_memory_import","mcp_connection_sharing"].flatMap(name=>["--disable",name]),
@@ -160,6 +165,7 @@ export async function runTurn(input) {
     const answer = await runAgent({
       agent: turn.provider, model: turn.model, effort: turn.effort, cwd: agent.folder, resident: true, review: scope.files === "read",
       async prepare(env, flags) {
+        flags.push(...nodeShellFlags(input.runtime,env));
         checkCodexWorkspace(agent.folder, scope);
         await checkCodexFlags(env, flags, turn.effort);
         signal.throwIfAborted();

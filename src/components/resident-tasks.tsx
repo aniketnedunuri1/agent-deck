@@ -129,6 +129,8 @@ export function TaskBar({ data, task, choose, jump, busy, save }: Controls & Nav
               {editing.id ? "Carry these details into future turns, even when you change models."
                 : "Choose a unique name in this project. The first completed turn sets the objective if you leave it blank."}
               {group && " All group members share this task."}
+              {editing.id && !group && data.agents.some(a => a.id === task.thread && a.runner === "native") &&
+                " Native Codex can update progress, evidence, pending decisions and next actions after a successful turn. Edits you save during a run take priority."}
             </DialogDescription>
           </DialogHeader>
           <div className="grid min-w-0 gap-1.5">

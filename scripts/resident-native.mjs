@@ -3,6 +3,7 @@
 import { spawn } from "node:child_process";
 import { realpathSync } from "node:fs";
 import { commandKind, ProviderLimitError } from "./agent-runner.mjs";
+import { taskCheckpoint } from "./resident-checkpoint.mjs";
 import { redactSecrets } from "./resident-codex.mjs";
 
 const disconnected = "Codex App Server disconnected. Review the task before retrying.";
@@ -90,7 +91,7 @@ function itemActivity(item,completed,onActivity) {
   }
 }
 
-export async function runNative({agent,turn,signal,onActivity,onUsage,verifyLaunch,native,env,flags,prompt}) {
+export async function runNative({agent,turn,signal,onActivity,onUsage,onCheckpoint,verifyLaunch,native,env,flags,prompt}) {
   signal.throwIfAborted();
   verifyLaunch();
   const cwd = agent.folder;
@@ -102,7 +103,7 @@ export async function runNative({agent,turn,signal,onActivity,onUsage,verifyLaun
   child.on("error",()=>child.stdout.destroy());
   child.stdin.on("error",()=>child.stdout.destroy());
 
-  let serial=0, threadId, turnId, escalation;
+  let serial=0, threadId, turnId, escalation, checkpoint;
   const send = message=>child.stdin.write(JSON.stringify(message)+"\n");
   const kill = name=>{
     if (child.pid && child.exitCode==null && child.signalCode==null) {
@@ -124,6 +125,12 @@ export async function runNative({agent,turn,signal,onActivity,onUsage,verifyLaun
       signal.throwIfAborted();
       if (escalation) throw Error("Codex App Server startup timed out.");
       if (message.method && message.id!=null) {
+        if (checkpoint && message.method==="item/tool/call") {
+          const result=checkpoint.call(message.params,threadId,turnId);
+          send({id:message.id,result});
+          if (result.success) onActivity("Checkpoint staged");
+          continue;
+        }
         send(deny(message));
         if (message.method==="account/chatgptAuthTokens/refresh") throw Error(login);
         onActivity("Approval request denied");
@@ -157,7 +164,7 @@ export async function runNative({agent,turn,signal,onActivity,onUsage,verifyLaun
 
   try {
     // Codex 0.180 requires this capability for chatgptAuthTokens. It does
-    // not grant tool permissions. All server requests still pass through deny().
+    // not grant tool permissions. Only a scoped checkpoint can be staged.
     const init=await request("initialize",{
       clientInfo:{name:"agent_deck",title:"Agent Deck",version:"1"},
       capabilities:{experimentalApi:true},
@@ -174,18 +181,20 @@ export async function runNative({agent,turn,signal,onActivity,onUsage,verifyLaun
       throw Error("Codex workspace differs from the approved ChatGPT account. No prompt was sent.");
     }
     const previous=native.open({email:account.email,workspaceName:account.workspaceName,userId});
+    checkpoint=taskCheckpoint(onCheckpoint,credentials.accessToken,previous);
     const options={cwd,approvalPolicy:"never",sandbox:write?"workspace-write":"read-only",
       modelProvider:"openai",model:turn.model || undefined};
     verifyLaunch();
     const result=previous
       ? await request("thread/resume",{...options,threadId:previous,excludeTurns:true},
         "Codex thread unavailable. Start a fresh thread from the checkpoint.")
-      : await request("thread/start",{...options,ephemeral:false},"Cannot start a native Codex thread.");
+      : await request("thread/start",{...options,ephemeral:false,dynamicTools:checkpoint ? [checkpoint.tool] : undefined},"Cannot start a native Codex thread.");
     checkThread(result,previous,cwd,turn.model,write);
     threadId=result.thread.id;
     native.bind(threadId,result.model);
     onActivity(previous ? "Resumed Codex thread" : "Started Codex thread");
     verifyLaunch();
+    if (checkpoint) prompt=checkpoint.instruction+"\n\n"+prompt;
     const started=await request("turn/start",{threadId,cwd,approvalPolicy:"never",sandboxPolicy:result.sandbox,
       model:result.model,effort:turn.effort || undefined,input:[{type:"text",text:prompt,text_elements:[]}]},
       "Codex turn rejected. Check the model, effort and login before retrying.");
@@ -226,6 +235,7 @@ export async function runNative({agent,turn,signal,onActivity,onUsage,verifyLaun
         case "turn/completed":
           if (params.turn.status!=="completed") throw failure(params.turn.error,"Codex turn interrupted or failed.");
           if (typeof answer!=="string" || !answer.trim()) throw Error("Codex returned no final answer.");
+          if (checkpoint) answer=checkpoint.finish(answer);
           return redactSecrets(answer.replaceAll(credentials.accessToken,"[redacted]"));
       }
     }

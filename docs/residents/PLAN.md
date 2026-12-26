@@ -21,7 +21,7 @@ Steps 1–5 are the scope of [PR #11](https://github.com/aniketnedunuri1/agent-d
 
 ## Next steps
 
-**Steps 5.5, 5.6.1 and 5.6.2 are implemented. Next up is 5.6.3.** Keep automated tests isolated with simulated providers. Live CLI runs consume quota and require separate approval, as do deployment and any spending.
+**Steps 5.5 through 5.6.2.5 are implemented. Next up is 5.6.3.** Keep automated tests isolated with simulated providers. Live CLI runs consume quota and require separate approval, as do deployment and any spending.
 
 ### Step 5.5 — Personal Codex integration and agent permissions
 
@@ -52,6 +52,12 @@ Implemented on `feature/resident-permissions` from `a200706` after PR #11. See t
 
 **Milestone demonstration** — use a fake App Server, temporary homes, a disposable database and two temporary Git repositories. Run two Forge tasks concurrently, interrupt one and let the other finish. Restart, resume the correct thread and force a checkpoint handoff after context exhaustion. Verify independent diffs, no cross-project context, no duplicate calls and no visible terminal. Repeat regression checks with the native option off. Reserve live validation for Step 6.
 
+#### 5.6.2.5 — Engineering workspace readiness
+
+- [x] On approved writes, detect stale detached task worktrees and advance clean ones along the same local source branch. Preserve edits, report holds and recover interrupted syncs.
+- [x] Select a compatible installed Node for task commands and prepare isolated npm dependencies without network downloads or install scripts. Show preparation details during review and in Activity.
+- [x] Give local native tasks a scoped checkpoint tool, including a continuation path for existing threads. Commit updates only with successful turns. Preserve the operator’s objective, concurrent edits and project boundaries.
+
 #### 5.6.3 — Unified sessions and intervention
 
 - [ ] List agent-owned sessions alongside Ghostty sessions with owner, repository, task and live status. **Open session** shows the conversation and progress. **Intervene** pauses agent dispatch and transfers control at a safe turn boundary. **Return to agent** records the handoff and resumes the queue. Test two tabs and reconnects so only one controller can send.
@@ -60,7 +66,7 @@ Implemented on `feature/resident-permissions` from `a200706` after PR #11. See t
 
 - [ ] Build a shared desktop and mobile inbox for supported Codex approvals. Show the agent, task, target and exact action. Bind each decision to one pending request. Reject stale, revoked and duplicate approvals. Verify denial, disconnect and recovery.
 - [ ] Offer read-only access, isolated worktrees and explicitly approved direct checkout editing. Show existing edits and warn about conflicts before direct writes. Keep worktrees the default for parallel edits. Verify personal MCP, skills and plugins individually. Disable actions that cannot honor review. Require separate approval for external actions and delivery.
-- [ ] Automate Git worktree management. Let the operator select a repository once. Create a task branch and isolated worktree from the intended base (normally `main`), then reuse them across restarts. Sync with the base branch when safe, respecting network approvals. Pause on conflicts or unexpected changes. Preserve the operator’s checkout and unrelated work.
+- [ ] Automate Git worktree management. Let the operator select a repository once. Create a task branch and isolated worktree from the intended base (normally `main`), then reuse them across restarts. Extend the local sync from 5.6.2.5 to remote base updates with network approval. Pause on conflicts or unexpected changes. Preserve the operator’s checkout and unrelated work.
 - [ ] Prepare a pull request from the tested changes. Require explicit approval before pushing or opening the PR and separate approval before merging. After merge or task closure, automatically clean up only Agent Deck’s own worktrees and branches when all work is safely preserved. Test dirty files, unpushed commits, concurrent tasks, interrupted cleanup and recovery.
 
 #### 5.6.5 — Context-aware routing
@@ -112,6 +118,8 @@ Implemented on `feature/resident-permissions` from `a200706` after PR #11. See t
 **Next action** — implement 5.6.3 on `feature/resident-permissions` and [PR #12](https://github.com/aniketnedunuri1/agent-deck/pull/12). Keep the PR open and reserve real provider validation for Step 6.
 
 **Native login follow-up** — Codex 0.180.0 requires the experimental API capability for external ChatGPT tokens. Reproduced the initialization rejection offline with synthetic credentials. The updated worker passed sign-in and reached workspace discovery, which requires network access. Added distinct, sanitized compatibility and account errors and checked the routed workspace ID when present. A simulated retry from the previous desktop build completed on the new bundle and was verified on desktop and mobile. Node 24 passed 76 agent tests, full npm test, TypeScript, targeted lint and production build. No automatic prompt replay.
+
+**5.6.2.5 handoff** — [Workspace readiness](README.md#engineering-workspace-readiness) runs on the next approved write. Node 24.13.1 passed 90 agent tests, full npm test, TypeScript, targeted lint, production build and desktop packaging. The build retained six upload and ship tracing warnings. In a disposable repository initialized from `ccb5014`, a task created with the previous bundle advanced to the new local baseline on the same path, copied independent dependencies, ran Next 16.5.0 and a Node test, and resumed a simulated Codex thread. Chrome desktop and mobile verified the saved checkpoint. Codex 0.180.0 accepted the tool registration and Node shell configuration offline. Live Forge was not dispatched. Step 5.6.3 remains unimplemented.
 
 **Memory pressure follow-up** — local and outbound persistent workers allow one new start per second during elevated macOS pressure, respecting the concurrency ceiling. Critical pressure holds new starts. Active runs continue. Mission scheduling is unchanged. Node 24 passed 75 agent tests, full npm test, typecheck, targeted lint and production build. Packaged desktop and mobile layouts showed a simulated task queued at critical pressure and running at elevated pressure without resubmission.
 

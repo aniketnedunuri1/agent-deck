@@ -160,3 +160,102 @@ test("retry isolates a previously checked-out config but preserves modified file
   prepareWorktree(db,"one",cwd,root);
   assert.equal(readFileSync(path.join(cwd,name),"utf8"),content);
 });
+
+function commit(git,cwd,...files) {
+  git(cwd,"add","--",...files);
+  git(cwd,"-c","user.name=Fixture","-c","user.email=fixture@example.invalid","commit","-m","update");
+  return git(cwd,"rev-parse","HEAD");
+}
+
+test("legacy linked source follows committed HEAD only, keeping the detached task, dependencies and omitted config",t=>{
+  const {db,git,root,cwd,temp,restart} = fixture(t);
+  const source = path.join(temp,"linked");
+  git(cwd,"-c","core.hooksPath=/dev/null","worktree","add","-b","feature/engine",source);
+  const config = ".codex/config.toml";
+  mkdirSync(path.join(source,".codex"));
+  writeFileSync(path.join(source,config),'model="test"');
+  writeFileSync(path.join(source,".gitignore"),"node_modules/\n");
+  const base=commit(git,source,config,".gitignore");
+  db.prepare("UPDATE tasks SET project=?").run(source);
+  const tree=prepareWorktree(db,"one",source,root);
+  db.exec("DROP TABLE resident_worktree_sync");
+  mkdirSync(path.join(tree,"node_modules"));
+  writeFileSync(path.join(tree,"node_modules","installed"),"safe");
+  writeFileSync(path.join(source,"main.txt"),"new base");
+  commit(git,source,"main.txt");
+  writeFileSync(path.join(source,config),'model="changed"');
+  const target=commit(git,source,config);
+  writeFileSync(path.join(source,"main.txt"),"source edits");
+  const next=restart(), activity=[];
+  assert.equal(prepareWorktree(next,"one",source,root,msg=>activity.push(msg)),tree);
+  assert.match(activity.join(),new RegExp("Synced.*"+base.slice(0,8)+".*"+target.slice(0,8)));
+  assert.equal(getWorktree(next,"one").base,target);
+  assert.equal(git(tree,"branch","--show-current"),"");
+  assert.equal(git(tree,"status","--porcelain"),"");
+  assert.equal(readFileSync(path.join(tree,"main.txt"),"utf8"),"new base");
+  assert.equal(readFileSync(path.join(tree,"node_modules","installed"),"utf8"),"safe");
+  assert.equal(existsSync(path.join(tree,config)),false);
+  assert.equal(readFileSync(path.join(source,"main.txt"),"utf8"),"source edits");
+  assert.equal(readFileSync(path.join(cwd,"main.txt"),"utf8"),"unstaged\n");
+  assert.equal(existsSync(path.join(temp,"hook")),false);
+});
+
+test("stale dirty, ignored, untracked and hidden edits stay intact and accessible across writes",t=>{
+  const {db,git,root,cwd} = fixture(t);
+  writeFileSync(path.join(cwd,".gitignore"),"ignored\n");
+  const base=commit(git,cwd,".gitignore");
+  const tree=prepareWorktree(db,"one",cwd,root);
+  writeFileSync(path.join(cwd,"ignored"),"incoming");
+  git(cwd,"add","-f","ignored");
+  commit(git,cwd,"main.txt");
+  for (const name of ["ignored","untracked","main.txt"]) {
+    const file=path.join(tree,name);
+    writeFileSync(file,"retain");
+    const activity=[];
+    const check=()=>{
+      assert.equal(prepareWorktree(db,"one",cwd,root,msg=>activity.push(msg)),tree);
+      assert.match(activity.pop(),/changes preserved/);
+      assert.equal(getWorktree(db,"one").base,base);
+      assert.equal(readFileSync(file,"utf8"),"retain");
+    };
+    check();
+    if (name==="main.txt") {
+      git(tree,"update-index","--assume-unchanged",name);
+      check();
+    } else rmSync(file);
+  }
+});
+
+test("a switched source branch or non-fast-forward history never moves the task",t=>{
+  const {db,git,root,cwd} = fixture(t);
+  const branch=git(cwd,"branch","--show-current");
+  const base=commit(git,cwd,"main.txt");
+  const tree=prepareWorktree(db,"one",cwd,root);
+  const activity=[];
+  const check=expected=>{
+    assert.equal(prepareWorktree(db,"one",cwd,root,msg=>activity.push(msg)),tree);
+    assert.match(activity.pop(),expected);
+    assert.equal(git(tree,"rev-parse","HEAD"),base);
+  };
+  git(cwd,"-c","core.hooksPath=/dev/null","checkout","-b","other");
+  writeFileSync(path.join(cwd,"other"),"other");
+  commit(git,cwd,"other");
+  check(/branch changed/);
+  git(cwd,"-c","core.hooksPath=/dev/null","checkout",branch);
+  writeFileSync(path.join(cwd,"main.txt"),"divergent");
+  git(cwd,"-c","user.name=Fixture","-c","user.email=fixture@example.invalid","commit","-a","--amend","-m","rewrite");
+  check(/diverged/);
+});
+
+test("restart recovers only a verified, pre-recorded sync target after Git moved HEAD",t=>{
+  const {db,git,root,cwd,restart} = fixture(t);
+  const tree=prepareWorktree(db,"one",cwd,root);
+  const target=commit(git,cwd,"main.txt");
+  git(tree,"-c","core.hooksPath=/dev/null","checkout","--detach",target);
+  assert.throws(()=>prepareWorktree(db,"one",cwd,root),/missing or changed/);
+  db.prepare("UPDATE resident_worktree_sync SET pending=? WHERE taskId='one'").run(target);
+  const next=restart();
+  assert.equal(prepareWorktree(next,"one",cwd,root),tree);
+  assert.equal(getWorktree(next,"one").base,target);
+  assert.equal(next.prepare("SELECT pending FROM resident_worktree_sync").get().pending,null);
+});

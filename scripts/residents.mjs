@@ -15,6 +15,7 @@ import { personalDefaults } from "./resident-codex.mjs";
 import { projectNode } from "./resident-node.mjs";
 import { prepareDependencies } from "./resident-dependencies.mjs";
 import { initWorktrees, prepareWorktree, validateWorktree, getWorktree, finishWorktree } from "./resident-worktree.mjs";
+import { capture, finishCleanup, workspaceAction } from "./resident-delivery.mjs";
 import { routePrompt } from "./resident-routing.mjs";
 import { changeTask, ensureGeneral, factsFor, installTasks, projectFor, taskContext, taskForSend, tasksFor } from "./resident-tasks.mjs";
 import { authorizeSend, changeControl, dispatchable, installSessions, invalidateSessions, sessionControl, sessionRows } from "./resident-sessions.mjs";
@@ -290,6 +291,8 @@ function statusText(db, thread, taskId, project) {
 
 function enqueue(db, thread, members, prompt, source, now, request=randomUUID(), requestedTask, options={}, retry) {
   const taskId = taskForSend(db,thread,requestedTask,options.project);
+  if (source!=="routine" || retry) check(!db.prepare("SELECT 1 FROM workspace_locks WHERE taskId=? AND expires>?").get(taskId,now),
+    "Wait for the workspace operation to finish.");
   const controlRevision=source==="routine" && !retry ? null : authorizeSend(db,taskId,now,options);
   const prior = db.prepare("SELECT thread,prompt,taskId FROM turns WHERE request=?").get(request);
   if (prior) {
@@ -361,6 +364,38 @@ function enqueue(db, thread, members, prompt, source, now, request=randomUUID(),
 
 function apply(db, body, now) {
   const {action} = body ?? {};
+  if ((action==="workspace" || action==="cancelWorkspaceReview") && !cloud) {
+    const {thread,taskId,project}=body;
+    check(typeof taskId==="string" && typeof project==="string" && typeof thread==="string","Select a task.");
+    check(typeof body.request==="string" && /^[a-f0-9-]{36}$/.test(body.request),"Invalid workspace request.");
+    taskForSend(db,thread,taskId,project);
+    authorizeSend(db,taskId,now,body);
+    const agent=db.prepare("SELECT profile FROM agents WHERE id=?").get(thread);
+    check(agent && effective(db,JSON.parse(agent.profile),thread,thread,"user",taskId).scope.files==="write",
+      "Select a direct local workspace write.");
+    check(!db.prepare(`SELECT 1 FROM turns WHERE taskId=? AND status IN ('queued','running')`).get(taskId),
+      "Finish or stop pending work first.");
+    db.prepare("DELETE FROM workspace_locks WHERE expires<=?").run(now);
+    check(!db.prepare("SELECT 1 FROM workspace_locks WHERE project=?").get(project),"Workspace operation in progress.");
+    // Bind both phases to the server's current approval, including one-off writes.
+    body.grant=activeGrant(db,thread,project,accountKey);
+    if (body.grant) checkWrite(db,thread,project,body.grant,accountKey(),
+      effective(db,JSON.parse(agent.profile),thread,thread,"user",taskId).scope);
+    if (action==="cancelWorkspaceReview") {
+      check(typeof body.decision==="string" && db.prepare(`UPDATE resident_branches SET review=NULL
+        WHERE taskId=? AND json_extract(review,'$.id')=? AND json_extract(review,'$.review.request')=?`)
+        .run(taskId,body.decision,body.request).changes,"Review the current task first.");
+      return taskId;
+    }
+    if (!body.decision) return workspaceAction(db,dataDir,body,now);
+    const saved=db.prepare("SELECT review FROM resident_branches WHERE taskId=?").get(taskId);
+    check(saved?.review && JSON.parse(saved.review).id===body.decision,"Review the current task first.");
+    // Consume before invoking Git. A lost acknowledgement never replays approval.
+    db.prepare("UPDATE resident_branches SET review=NULL WHERE taskId=?").run(taskId);
+    const expires=now+180000;
+    db.prepare("INSERT INTO workspace_locks VALUES(?,?,?)").run(project,taskId,expires);
+    return {review:saved.review,profile:agent.profile,expires};
+  }
   if (action==="decideCommand" && !cloud) return decideCommand(db,body,now);
   if (action==="limitFolder" && !cloud) {
     const {thread,project,writeGrant}=body;
@@ -369,6 +404,8 @@ function apply(db, body, now) {
       WHERE k.thread=? AND k.project=? AND t.status IN ('running','queued')`).get(thread,project),
       "Finish or stop pending turns before limiting folder access.");
     db.prepare("INSERT OR IGNORE INTO folder_limits VALUES(?)").run(writeGrant);
+    db.prepare(`UPDATE resident_branches SET review=NULL WHERE taskId IN
+      (SELECT id FROM tasks WHERE thread=? AND project=?)`).run(thread,project);
     return thread;
   }
   if (action==="revokeWrite" && !cloud) {
@@ -546,7 +583,25 @@ function apply(db, body, now) {
 export function mutate(body) {
   const db = open();
   try {
-    return transaction(db, () => apply(db,body,Date.now()));
+    const result=transaction(db, () => apply(db,body,Date.now()));
+    if (body.action!=="workspace" || !body.decision) return result;
+    try {
+      const deadline=JSON.parse(result.review).expires;
+      const recheck=()=>{
+        const now=Date.now();
+        taskForSend(db,body.thread,body.taskId,body.project);
+        authorizeSend(db,body.taskId,now,body);
+        check(activeGrant(db,body.thread,body.project,accountKey)===body.grant,"Workspace approval changed. Review again.");
+        check(now<deadline && db.prepare(`SELECT 1 FROM workspace_locks l JOIN agents a ON a.id=?
+          WHERE l.taskId=? AND l.project=? AND l.expires=? AND a.profile=?`)
+          .get(body.thread,body.taskId,body.project,result.expires,result.profile),"Workspace approval changed. Review again.");
+      };
+      workspaceAction(db,dataDir,body,Date.now(),undefined,result.review,recheck);
+      transaction(db,()=>finishCleanup(db,body.taskId,dataDir));
+      return body.taskId;
+    } finally {
+      db.prepare("DELETE FROM workspace_locks WHERE taskId=? AND expires=?").run(body.taskId,result.expires);
+    }
   } finally {
     db.close();
   }
@@ -604,7 +659,8 @@ function schedule(db, now) {
     db.prepare("UPDATE agents SET nextRun=? WHERE id=?").run(due,agent.id);
     if ((agent.dailyLimit != null && agent.runsToday >= agent.dailyLimit) || db.prepare(`SELECT 1 FROM turns WHERE agent=?
         AND source='routine' AND status IN ('queued','running')`).get(agent.id)) continue;
-    enqueue(db,agent.id,[agent.id],agent.routine,"routine",now);
+    if (!db.prepare("SELECT 1 FROM workspace_locks WHERE project=? AND expires>?").get(agent.folder,now))
+      enqueue(db,agent.id,[agent.id],agent.routine,"routine",now);
   }
 }
 
@@ -724,7 +780,7 @@ async function perform(db, work, controller, runTurn, now) {
       preparation.push(text);
     }
     if (turn.permissions.files==="write") {
-      agent.folder = prepareWorktree(db,turn.taskId,project,dataDir,notice);
+      agent.folder = prepareWorktree(db,turn.taskId,project,dataDir,notice,true);
     } else if (turn.source==="user" && getWorktree(db,turn.taskId)) {
       agent.folder = validateWorktree(db,turn.taskId,project,dataDir);
     }
@@ -739,6 +795,21 @@ async function perform(db, work, controller, runTurn, now) {
     if (turn.permissions.files==="write") {
       const dir=agent.folder;
       const base=getWorktree(db,turn.taskId).base;
+      const testing=new Map();
+      if (turn.runner==="native") input.onTest=(id,completed,passed,command)=>{
+        let tree=null;
+        if (typeof id==="string" && id && (!completed || passed)) {
+          try {
+            input.verifyLaunch();
+            const current=capture(dir,base).tree;
+            if (!completed) testing.set(id,{tree:current,command});
+            else if (testing.get(id)?.tree===current && testing.get(id).command===command) tree=current;
+          }
+          catch { notice("Unable to verify the tested change set"); }
+        }
+        if (completed) testing.delete(id);
+        db.prepare("UPDATE resident_branches SET tested=? WHERE taskId=?").run(tree,turn.taskId);
+      };
       notice("Task base "+base.slice(0,12));
       input.runtime=projectNode(dir);
       if (input.runtime) {

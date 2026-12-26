@@ -2,12 +2,13 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as sleep } from "node:timers/promises";
 import { restricted } from "./resident-permissions.mjs";
+import { runNative } from "./resident-native.mjs";
 
 const personal = {...restricted,config:"personal"};
 const writer = {...personal,files:"write"};
@@ -197,4 +198,139 @@ test("two simulated CLI turns edit and test independent task copies without chan
     assert.equal(readFileSync(join(worktree.path,"value.cjs"),"utf8"),"module.exports="+(i+1)+"\n");
   });
   assert.equal(git("status","--porcelain").toString(),"");
+});
+
+test("checkout approval is single-use, task scoped and blocked by pending turns or permission changes",async t=>{
+  const {folder,create,send,mutate,snapshot,run,edit}=await fixture(t);
+  const git=(...args)=>execFileSync("git",args,{cwd:folder,stdio:"pipe"});
+  git("init","-b","main");
+  git("-c","user.name=Test","-c","user.email=t@example.invalid","commit","--allow-empty","-m","init");
+  const thread=create(writer);
+  const task=()=>snapshot(thread).tasks[0];
+  const taskId=task().id;
+  const command={action:"workspace",request:randomUUID(),step:"apply",project:folder,thread,taskId,controlRevision:0};
+  send(thread,writer,{writeApproval:{taskId,cwd:folder,prompt:"hello"}});
+  assert.throws(()=>mutate(command),/pending/);
+  await run(async({agent})=>{
+    writeFileSync(join(agent.folder,"change.txt"),"reviewed\n");
+    return "done";
+  });
+  assert.ok(task().worktree.taskBranch.startsWith("deck/task-"));
+  mutate(command);
+  const cancelled=task().worktree.review.id;
+  mutate({...command,action:"cancelWorkspaceReview",decision:cancelled});
+  assert.equal(task().worktree.review,null);
+  assert.throws(()=>mutate({...command,decision:cancelled}),/Review/);
+  mutate(command);
+  const obsolete=task().worktree.review.id;
+  edit(thread,restricted);
+  edit(thread,writer);
+  assert.throws(()=>mutate({...command,decision:obsolete}),/Review/);
+  mutate(command);
+  const decision=task().worktree.review.id;
+  assert.throws(()=>mutate({...command,project:"/",decision}),/revoked/);
+  assert.throws(()=>mutate({...command,controlRevision:1,decision}),/Session changed/);
+  mutate({...command,decision});
+  assert.equal(readFileSync(join(folder,"change.txt"),"utf8"),"reviewed\n");
+  assert.throws(()=>mutate({...command,decision}),/Review/);
+  edit(thread,restricted);
+  assert.throws(()=>mutate(command),/workspace write/);
+});
+
+test("one-time command decisions expire on script changes while awaiting review",async t=>{
+  const {folder,create,send,mutate,snapshot,run}=await fixture(t);
+  const git=(...args)=>execFileSync("git",args,{cwd:folder,stdio:"pipe"});
+  git("init","-b","main");
+  git("-c","user.name=Test","-c","user.email=t@example.invalid","commit","--allow-empty","-m","init");
+  writeFileSync(join(process.env.HOME,"auth.json"),JSON.stringify({auth_mode:"chatgpt",tokens:{access_token:"fake",account_id:"workspace"}}));
+  const thread=create(writer,{runner:"native"});
+  const taskId=snapshot(thread).tasks[0].id;
+  send(thread,writer,{runner:"native",writeApproval:{taskId,cwd:folder,prompt:"hello"}});
+  const results=[];
+  await run(async({agent,requestCommand,signal})=>{
+    const cwd=agent.folder,command="/bin/zsh -c 'npm test'";
+    for (const change of [true,false]) {
+      const result=requestCommand({command,cwd,signal});
+      const [pending]=snapshot(thread).approvals;
+      assert.equal(pending.command,command);
+      if (change) writeFileSync(join(cwd,"package.json"),'{"scripts":{"test":"echo changed"}}\n');
+      const decision={action:"decideCommand",thread,taskId,project:folder,id:pending.id,allow:true,controlRevision:0};
+      mutate(decision);
+      assert.throws(()=>mutate(decision),/resolved/);
+      results.push(await result);
+    }
+    return "done";
+  });
+  assert.deepEqual(results,[false,true]);
+
+  const bin=process.env.HOME;
+  symlinkSync(process.execPath,join(bin,"node"));
+  symlinkSync(new URL("./fixtures/fake-app-server.mjs",import.meta.url),join(bin,"codex"));
+  writeFileSync(join(bin,"native-mode.json"),JSON.stringify({mode:"commandDisconnect",command:"/bin/zsh -c 'npm test'"}));
+  send(thread,writer,{runner:"native",writeApproval:{taskId,cwd:folder,prompt:"hello"}});
+  await run(input=>{
+    const home=input.native.home;
+    return runNative({...input,env:{HOME:home,CODEX_HOME:join(home,".codex"),PATH:bin},flags:[],prompt:"check"});
+  });
+  const state=snapshot(thread);
+  assert.equal(state.turns.at(-1).status,"failed");
+  assert.match(state.turns.at(-1).activity,/Waiting for command approval/);
+  assert.deepEqual(state.approvals,[]);
+  assert.equal(state.tasks[0].native.state,"blocked");
+  const log=readFileSync(join(bin,"native-calls.jsonl"),"utf8").trim().split("\n").map(line=>JSON.parse(line));
+  assert.equal(log.filter(e=>e.method==="turn/start").length,1);
+  assert.ok(log.every(e=>e.result?.decision!=="accept"));
+});
+
+test("folder-only worker denies host commands on resume and accepts only exact tested content",async t=>{
+  const {folder,create,send,mutate,snapshot,run}=await fixture(t);
+  const git=(...args)=>execFileSync("git",args,{cwd:folder,stdio:"pipe"});
+  git("init","-b","main");
+  git("-c","user.name=Test","-c","user.email=t@example.invalid","commit","--allow-empty","-m","init");
+  git("remote","add","origin","https://github.com/example/task.git");
+  const bin=process.env.HOME;
+  symlinkSync(process.execPath,join(bin,"node"));
+  symlinkSync(new URL("./fixtures/fake-app-server.mjs",import.meta.url),join(bin,"codex"));
+  writeFileSync(join(bin,"auth.json"),JSON.stringify({auth_mode:"chatgpt",tokens:{access_token:"fake",account_id:"workspace"}}));
+  const thread=create(writer,{runner:"native"});
+  const state=()=>snapshot(thread);
+  const taskId=state().tasks[0].id;
+  send(thread,writer,{runner:"native",writeApproval:{taskId,cwd:folder,prompt:"hello",remember:true}});
+  const {writeGrant}=state();
+  mutate({action:"stop",id:state().turns.at(-1).id});
+  mutate({action:"limitFolder",thread,project:folder,writeGrant});
+  const review={action:"workspace",step:"prepare",request:randomUUID(),thread,project:folder,taskId,controlRevision:0};
+  const command="/bin/zsh -c 'npm test'";
+  for (const config of [{mode:"testEvidence",command:command+" && git push"},
+    {mode:"command",command},{mode:"testEvidence",command},{mode:"missingProfile"}]) {
+    writeFileSync(join(bin,"native-mode.json"),JSON.stringify(config));
+    send(thread,writer,{runner:"native",writeGrant,prompt:"[fixture:write checked]"});
+    await run(input=>{
+      assert.equal(input.folderOnly,true);
+      assert.equal(input.requestCommand,undefined);
+      const home=input.native.home;
+      return runNative({...input,env:{HOME:home,CODEX_HOME:join(home,".codex"),PATH:bin},flags:[],prompt:input.turn.prompt});
+    });
+    const latest=state().turns.at(-1);
+    if (config.mode==="missingProfile") {
+      assert.equal(latest.status,"failed");
+      assert.match(latest.error,/folder isolation/);
+    } else {
+      assert.equal(latest.status,"completed",latest.error);
+      if (config.mode==="testEvidence" && config.command===command) {
+        mutate(review);
+        const tree=state().tasks[0].worktree;
+        assert.match(tree.review.review.diff,/\+checked/);
+        writeFileSync(join(tree.path,"native-edit.txt"),"changed after test\n");
+        assert.throws(()=>mutate({...review,decision:tree.review.id}),/tests/);
+      } else assert.throws(()=>mutate(review),/tests/);
+    }
+  }
+  const log=readFileSync(join(bin,"native-calls.jsonl"),"utf8").trim().split("\n").map(line=>JSON.parse(line));
+  assert.deepEqual(log.filter(e=>e.id==="cmd").map(e=>e.result.decision),["decline"]);
+  assert.equal(log.filter(e=>e.method==="turn/start").length,3);
+  for (const e of log.filter(e=>["thread/start","thread/resume","turn/start"].includes(e.method))) {
+    assert.equal(e.params.approvalPolicy,"never");
+    assert.equal(e.params.permissions,"deck");
+  }
 });

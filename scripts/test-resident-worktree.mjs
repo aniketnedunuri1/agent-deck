@@ -1,8 +1,9 @@
+import { capture, workspaceAction, finishCleanup } from "./resident-delivery.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { initWorktrees, getWorktree, prepareWorktree, validateWorktree, finishWorktree } from "./resident-worktree.mjs";
@@ -258,4 +259,302 @@ test("restart recovers only a verified, pre-recorded sync target after Git moved
   assert.equal(prepareWorktree(next,"one",cwd,root),tree);
   assert.equal(getWorktree(next,"one").base,target);
   assert.equal(next.prepare("SELECT pending FROM resident_worktree_sync").get().pending,null);
+});
+
+function managed(f) {
+  const {db,cwd,root,git}=f;
+  db.exec("CREATE TABLE native_sessions(taskId TEXT, state TEXT,revision INTEGER)");
+  git(cwd,"config","user.name","Fixture");
+  git(cwd,"config","user.email","fixture@example.invalid");
+  git(cwd,"remote","add","origin","https://github.com/example/task.git");
+  git(cwd,"branch","-M","main");
+  const dir=prepareWorktree(db,"one",cwd,root,()=>{},true);
+  const row=()=>getWorktree(db,"one");
+  const action=(step,decision,run=()=>assert.fail("Unexpected network"))=>workspaceAction(db,root,
+    {project:cwd,taskId:"one",step,decision},Date.now(),run);
+  const review=step=>{action(step);return row().review.id;};
+  return {dir,row,action,review};
+}
+
+test("managed branches isolate parallel work, reject stale direct writes and preserve unrelated checkout edits",t=>{
+  const f=fixture(t),{db,root,cwd,git}=f;
+  const {dir,row,action,review}=managed(f);
+  const other=prepareWorktree(db,"two",cwd,root,()=>{},true);
+  assert.notEqual(row().taskBranch,git(other,"branch","--show-current"));
+  assert.equal(prepareWorktree(db,"one",cwd,root),dir);
+  const file=path.join(dir,"new.txt");
+  writeFileSync(file,"first\n");
+  const old=review("apply");
+  assert.match(row().review.review.edits,/main.txt/);
+  writeFileSync(file,"second\n");
+  assert.throws(()=>action("apply",old),/changed/);
+  const id=review("apply");
+  action("apply",id);
+  assert.equal(readFileSync(path.join(cwd,"new.txt"),"utf8"),"second\n");
+  assert.equal(readFileSync(path.join(cwd,"main.txt"),"utf8"),"unstaged\n");
+  assert.throws(()=>action("apply",id),/conflict/);
+  assert.throws(()=>review("close"),/Preserve/);
+  writeFileSync(path.join(dir,".env"),"hidden");
+  assert.throws(()=>review("apply"),/sensitive/);
+});
+
+test("delivery binds passing tests, origin, push, PR and merge to independent exact decisions",t=>{
+  const f=fixture(t),{db,root,cwd,git}=f;
+  const {dir,row,action,review}=managed(f);
+  writeFileSync(path.join(dir,"new.txt"),"tested\n");
+  finishWorktree(db,"one","completed");
+  assert.throws(()=>review("prepare"),/tests/);
+  db.prepare("UPDATE resident_branches SET tested=?").run(capture(dir,row().base).tree);
+  const branch=row().taskBranch,parent=row().base;
+  action("prepare",review("prepare"));
+  assert.throws(()=>review("close"),/unmerged/);
+  const sha=row().base;
+  const repo={full_name:"example/task"};
+  const pull={head:{ref:branch,sha,repo},base:{ref:"main",sha:parent,repo},number:4,state:"open",draft:false,merged:false};
+  const calls=[];
+  const mergeSha="b".repeat(40);
+  let remoteBase=parent,remoteTask="",mergeParent=parent;
+  const run=(_,tool,args)=>{
+    calls.push(tool);
+    if (tool==="git") {
+      if (args.includes("push")) {
+        assert.equal(remoteTask,"");
+        assert.ok(args.includes("--force-with-lease=refs/heads/"+branch+":"));
+        assert.equal(args.at(-1),sha+":refs/heads/"+branch);
+        remoteTask=sha;
+        return "";
+      }
+      assert.ok(args.includes("ls-remote"));
+      const ref=args.at(-1);
+      const head=ref==="refs/heads/main" ? remoteBase : remoteTask;
+      return head ? head+"\t"+ref : "";
+    }
+    if (args.includes("PUT")) {
+      assert.ok(args.includes("sha="+sha));
+      assert.ok(args.includes("merge_method=merge"));
+      return JSON.stringify({merged:true,sha:mergeSha});
+    }
+    if (args.at(-1)==="repos/example/task/commits/"+mergeSha) {
+      return JSON.stringify({sha:mergeSha,parents:[{sha:mergeParent},{sha}]});
+    }
+    return JSON.stringify(pull);
+  };
+  const push=review("push");
+  assert.match(row().review.review.diff,/\+tested/);
+  assert.throws(()=>action("pull",push,run));
+  assert.equal(calls.length,0);
+  remoteTask=parent;
+  assert.throws(()=>action("push",push,run),/already exists/);
+  remoteTask="";
+  let probes=0;
+  assert.throws(()=>action("push",review("push"),(...args)=>{
+    const result=run(...args);
+    if (++probes===2) git(cwd,"remote","set-url","origin","https://github.com/example/other.git");
+    return result;
+  }),/changed/);
+  assert.equal(probes,2);
+  assert.equal(remoteTask,"");
+  git(cwd,"remote","set-url","origin","https://github.com/example/task.git");
+  action("push",review("push"),run);
+  assert.throws(()=>action("push",push,run));
+  remoteBase=sha;
+  assert.throws(()=>action("pull",review("pull"),run),/Remote base/);
+  assert.ok(!calls.includes("gh"));
+  remoteBase=parent;
+  action("pull",review("pull"),run);
+  assert.equal(row().delivery.number,4);
+  pull.base.sha=sha;
+  assert.throws(()=>action("merge",review("merge"),run),/changed/);
+  pull.base.sha=parent;
+  pull.draft=true;
+  assert.throws(()=>action("merge",review("merge"),run),/changed/);
+  pull.draft=false;
+  assert.equal(calls.filter(tool=>tool==="gh").length,3);
+  assert.throws(()=>action("merge",review("merge"),(...args)=>{
+    const result=run(...args);
+    if (args[1]==="gh") writeFileSync(path.join(dir,"edited"),"preserve");
+    return result;
+  }),/changed/);
+  assert.equal(calls.filter(tool=>tool==="gh").length,4);
+  assert.equal(readFileSync(path.join(dir,"edited"),"utf8"),"preserve");
+  rmSync(path.join(dir,"edited"));
+  mergeParent="c".repeat(40);
+  assert.throws(()=>action("merge",review("merge"),run),/could not be verified/);
+  finishCleanup(db,"one",root);
+  assert.ok(existsSync(dir));
+  assert.ok(!row().delivery.merged);
+  mergeParent=parent;
+  action("merge",review("merge"),run);
+  assert.ok(row().delivery.merged);
+  assert.equal(row().delivery.mergeSha,mergeSha);
+  finishCleanup(db,"one",root);
+  assert.ok(!existsSync(dir));
+  assert.equal(git(cwd,"branch","--list",branch),"");
+  assert.equal(readFileSync(path.join(cwd,"main.txt"),"utf8"),"unstaged\n");
+});
+
+test("cleanup resumes after worktree removal and never deletes a moved branch",t=>{
+  const f=fixture(t),{db,root,cwd,git}=f;
+  const {dir,row,action,review}=managed(f);
+  const {taskBranch,base}=row();
+  action("close",review("close"));
+  git(cwd,"worktree","remove",dir);
+  const head=commit(git,cwd,"main.txt");
+  git(cwd,"update-ref","refs/heads/"+taskBranch,head,base);
+  assert.throws(()=>finishCleanup(db,"one",root));
+  assert.equal(git(cwd,"rev-parse",taskBranch),head);
+  git(cwd,"update-ref","refs/heads/"+taskBranch,base,head);
+  finishCleanup(db,"one",root);
+  assert.equal(row(),null);
+});
+
+test("remote sync needs approval, fast-forwards a clean branch and holds dirty or divergent work",t=>{
+  const f=fixture(t),{cwd,git,db,root}=f;
+  const {dir,row,action,review}=managed(f);
+  const before=row().base;
+  const head=commit(git,cwd,"main.txt");
+  const calls=[];
+  const fetch=(_dir,program,args)=>{
+    assert.equal(program,"git");
+    assert.ok(args.includes("fetch"));
+    calls.push(args);
+    assert.match(args.at(-1),/^refs\/heads\/main:refs\/deck\/bases\/[a-f0-9-]{36}$/);
+    git(cwd,"update-ref",args.at(-1).split(":")[1],head);
+  };
+  const id=review("sync");
+  assert.equal(calls.length,0);
+  action("sync",id,fetch);
+  assert.equal(row().base,head);
+  assert.equal(git(dir,"branch","--show-current"),row().taskBranch);
+  assert.equal(prepareWorktree(db,"one",cwd,root),dir);
+  assert.throws(()=>action("sync",id,fetch));
+  const pending=review("sync");
+  assert.throws(()=>action("sync",pending,(_dir,_tool,args)=>{
+    git(cwd,"update-ref",args.at(-1).split(":")[1],before);
+  }),/diverged/);
+  writeFileSync(path.join(dir,"dirty.txt"),"keep");
+  assert.throws(()=>review("sync"),/clean/);
+  assert.equal(calls.length,1);
+});
+
+test("preparing delivery preserves the isolated project config without restoring it",t=>{
+  const f=fixture(t),{db,cwd,git}=f;
+  mkdirSync(path.join(cwd,".codex"));
+  writeFileSync(path.join(cwd,".codex/config.toml"),"# private config\n");
+  git(cwd,"add",".codex");
+  git(cwd,"-c","user.name=Fixture","-c","user.email=fixture@example.invalid","commit","-m","config");
+  const {dir,row,action,review}=managed(f);
+  writeFileSync(path.join(dir,"new.txt"),"tested\n");
+  finishWorktree(db,"one","completed");
+  db.prepare("UPDATE resident_branches SET tested=?").run(capture(dir,row().base).tree);
+  action("prepare",review("prepare"));
+  assert.equal(git(dir,"show","HEAD:.codex/config.toml"),"# private config");
+  assert.equal(existsSync(path.join(dir,".codex/config.toml")),false);
+  assert.equal(git(dir,"status","--porcelain"),"");
+});
+
+test("new managed tasks pin the approved feature checkout even when main exists",t=>{
+  const {db,cwd,root,git,temp}=fixture(t);
+  git(cwd,"branch","-M","main");
+  const linked=path.join(temp,"linked");
+  git(cwd,"-c","core.hooksPath=/dev/null","worktree","add","-b","feature/test",linked);
+  git(linked,"-c","user.name=Test","-c","user.email=t@example.invalid","commit","--allow-empty","-m","feature");
+  db.prepare("UPDATE tasks SET project=?").run(linked);
+  const dir=prepareWorktree(db,"one",linked,root,()=>{},true);
+  assert.equal(git(dir,"rev-parse","HEAD"),git(linked,"rev-parse","HEAD"));
+  assert.equal(db.prepare("SELECT branch FROM resident_worktree_sync").get().branch,"refs/heads/feature/test");
+});
+
+test("closing a managed task preserves ignored dependency contents outside the tree",t=>{
+  const f=fixture(t),{db,cwd,git,root}=f;
+  writeFileSync(path.join(cwd,".gitignore"),"/node_modules/\n");
+  git(cwd,"add",".gitignore");
+  git(cwd,"-c","user.name=Test","-c","user.email=t@example.invalid","commit","-m","ignore deps");
+  const {dir,action,review}=managed(f);
+  mkdirSync(path.join(dir,"node_modules"));
+  writeFileSync(path.join(dir,"node_modules","private"),"keep");
+  action("close",review("close"));
+  finishCleanup(db,"one",root);
+  assert.equal(existsSync(dir),false);
+  const parent=path.dirname(dir);
+  const retained=readdirSync(parent).find(name=>name.startsWith("retained-one-"));
+  assert.equal(readFileSync(path.join(parent,retained,"node_modules","private"),"utf8"),"keep");
+});
+test("direct deletion is explicit and preserves staged, hidden and changed checkout files",t=>{
+  const f=fixture(t),{cwd,git}=f;
+  const {dir,row,action,review}=managed(f);
+  const file=path.join(cwd,"main.txt");
+  rmSync(path.join(dir,"main.txt"));
+  assert.throws(()=>review("apply"),/conflict/);
+  git(cwd,"add","main.txt");
+  assert.throws(()=>review("apply"),/conflict/);
+  git(cwd,"restore","--staged","main.txt");
+  git(cwd,"update-index","--assume-unchanged","main.txt");
+  assert.throws(()=>review("apply"),/conflict/);
+  assert.equal(readFileSync(file,"utf8"),"unstaged\n");
+  git(cwd,"update-index","--no-assume-unchanged","main.txt");
+  writeFileSync(file,"base\n");
+  const stale=review("apply");
+  assert.deepEqual(row().review.review.deleted,["main.txt"]);
+  writeFileSync(file,"operator edit\n");
+  assert.throws(()=>action("apply",stale),/conflict/);
+  assert.equal(readFileSync(file,"utf8"),"operator edit\n");
+  writeFileSync(file,"base\n");
+  action("apply",review("apply"));
+  assert.equal(existsSync(file),false);
+  assert.equal(git(cwd,"show",":main.txt"),"base");
+});
+
+test("hidden entries, symlinks, sensitive files and dangerous push defaults stop review",t=>{
+  const f=fixture(t),{cwd,git}=f;
+  const {dir,review}=managed(f);
+  git(dir,"update-index","--assume-unchanged","main.txt");
+  assert.throws(()=>review("apply"),/Hidden/);
+  git(dir,"update-index","--no-assume-unchanged","main.txt");
+  const link=path.join(dir,"link");
+  symlinkSync("main.txt",link);
+  assert.throws(()=>review("apply"),/linked/);
+  rmSync(link);
+  for (const file of ["id_ed25519",".gitattributes","creds.key",".gitmodules"]) {
+    writeFileSync(path.join(dir,file),"private\n");
+    assert.throws(()=>review("apply"),/sensitive/);
+    rmSync(path.join(dir,file));
+  }
+  git(cwd,"config","push.pushOption","unexpected");
+  assert.throws(()=>review("sync"),/overrides/);
+});
+
+test("cleanup rechecks preservation after interruption and refuses symbolic task branches",t=>{
+  const f=fixture(t),{cwd,git,db,root}=f;
+  const original=git(cwd,"rev-parse","HEAD");
+  const later=commit(git,cwd,"main.txt");
+  const {dir,row,action,review}=managed(f);
+  action("close",review("close"));
+  git(cwd,"update-ref","refs/heads/main",original,later);
+  assert.throws(()=>finishCleanup(db,"one",root),/unmerged/);
+  assert.ok(existsSync(dir));
+  git(cwd,"update-ref","refs/heads/main",later,original);
+  git(cwd,"symbolic-ref","refs/heads/"+row().taskBranch,"refs/heads/main");
+  assert.throws(()=>finishCleanup(db,"one",root));
+  assert.ok(existsSync(dir));
+  assert.equal(git(cwd,"rev-parse","main"),later);
+});
+
+test("interrupted sync before Git moved releases the hold and unfinished Git operations block writes",t=>{
+  const f=fixture(t),{db,cwd,git,root}=f;
+  const {dir,row,action,review}=managed(f);
+  db.prepare("UPDATE resident_worktree_sync SET pending=?").run("a".repeat(40));
+  assert.throws(()=>review("close"));
+  assert.equal(prepareWorktree(db,"one",cwd,root),dir);
+  assert.equal(db.prepare("SELECT pending FROM resident_worktree_sync").get().pending,null);
+  writeFileSync(path.join(dir,"local"),"local\n");
+  const apply=review("apply");
+  writeFileSync(path.join(cwd,".git","MERGE_HEAD"),row().base+"\n");
+  assert.throws(()=>action("apply",apply),/Git operation/);
+  assert.ok(!existsSync(path.join(cwd,"local")));
+  rmSync(path.join(dir,"local"));
+  const close=review("close");
+  writeFileSync(path.join(git(dir,"rev-parse","--absolute-git-dir"),"CHERRY_PICK_HEAD"),row().base+"\n");
+  assert.throws(()=>action("close",close),/missing or changed/);
+  assert.ok(existsSync(dir));
 });

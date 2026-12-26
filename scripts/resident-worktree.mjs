@@ -10,35 +10,47 @@ export function initWorktrees(db) {
     path TEXT UNIQUE NOT NULL, admin TEXT NOT NULL, base TEXT NOT NULL,
     diff TEXT NOT NULL DEFAULT '', checks TEXT NOT NULL DEFAULT '', state TEXT NOT NULL
   );
+  CREATE TABLE IF NOT EXISTS resident_branches(
+    taskId TEXT PRIMARY KEY REFERENCES tasks(id), taskBranch TEXT UNIQUE NOT NULL, identity TEXT NOT NULL,
+    tested TEXT, delivery TEXT, review TEXT, cleaning INTEGER DEFAULT 0
+  );
+  CREATE TABLE IF NOT EXISTS workspace_locks(
+    project TEXT PRIMARY KEY, taskId TEXT UNIQUE NOT NULL, expires INTEGER NOT NULL
+  );
   CREATE TABLE IF NOT EXISTS resident_worktree_sync(
     taskId TEXT PRIMARY KEY REFERENCES resident_worktrees(taskId), branch TEXT NOT NULL, pending TEXT
   )`);
 }
 
 export function getWorktree(db,taskId) {
-  return db.prepare("SELECT path,base,diff,checks,state FROM resident_worktrees WHERE taskId=?").get(taskId) ?? null;
+  const tree=db.prepare("SELECT path,base,diff,checks,state,taskBranch,review,delivery,cleaning FROM resident_worktrees LEFT JOIN resident_branches USING(taskId) WHERE taskId=?").get(taskId) ?? null;
+  if (tree) {
+    tree.review=JSON.parse(tree.review);
+    tree.delivery=JSON.parse(tree.delivery);
+  }
+  return tree;
 }
 
 // Use Mission's detached worktree boundary. Never forward Git directory,
 // index, credential, config or service variables into repository commands.
-function git(cwd,args,index) {
+export function git(cwd,args,index,input) {
   const result = spawnSync("git",["-c","core.hooksPath=/dev/null","-c","core.fsmonitor=false",
     "-c","maintenance.auto=false","-c","gc.auto=0","-c","submodule.recurse=false","-c","core.untrackedCache=false",...args],{
-    cwd,encoding:"utf8",timeout:8000,killSignal:"SIGKILL",maxBuffer:2_000_000,
-    env:{PATH:process.env.PATH,GIT_CONFIG_NOSYSTEM:"1",GIT_CONFIG_GLOBAL:"/dev/null",
+    cwd,input,encoding:"utf8",timeout:8000,killSignal:"SIGKILL",maxBuffer:2_000_000,
+    env:{PATH:process.env.PATH,GIT_CONFIG_NOSYSTEM:"1",GIT_CONFIG_GLOBAL:"/dev/null",GIT_NO_REPLACE_OBJECTS:"1",
       GIT_TERMINAL_PROMPT:"0",GIT_ALLOW_PROTOCOL:"",GIT_NO_LAZY_FETCH:"1",GIT_OPTIONAL_LOCKS:"0",
       ...(index ? {GIT_INDEX_FILE:index} : {})}
   });
-  if (result.status === 2 && args.includes("--check")) return "Whitespace problems detected";
+  if (result.status === 2 && args[0]==="diff" && args.includes("--check")) return "Whitespace problems detected";
   if (result.status !== 0) throw Error("Git operation failed. Check the repository, committed HEAD and task worktree.");
-  return result.stdout.trimEnd();
+  return input===null ? result.stdout : result.stdout.trimEnd();
 }
 
 function canonical(dir) {
   return realpathSync(/* turbopackIgnore: true */ dir);
 }
 
-function repository(cwd) {
+export function repository(cwd) {
   const [top,common,admin,head,branch] = git(cwd,["rev-parse","--show-toplevel","--git-common-dir",
     "--absolute-git-dir","HEAD^{commit}","--symbolic-full-name","HEAD"]).split("\n");
   if (canonical(cwd)!==cwd || top!==cwd || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(head)) {
@@ -76,31 +88,42 @@ function marker(file) {
   return readFileSync(/* turbopackIgnore: true */ file,"utf8").trimEnd();
 }
 
+// Git status can be clean partway through a rebase or after resolving
+// conflicts. Leave both the index and the operation's recovery data alone.
+export function idleCheckout(admin) {
+  return !["index.lock","HEAD.lock","MERGE_HEAD","CHERRY_PICK_HEAD","REVERT_HEAD",
+    "BISECT_LOG","rebase-apply","rebase-merge","sequencer"].some(name=>
+    lstatSync(/* turbopackIgnore: true */ path.join(admin,name),{throwIfNoEntry:false}));
+}
+
 function verify(row,cwd,parent,source=repository(cwd)) {
   try {
-    // Verify *both* pointers, the detached HEAD and the common directory
+    // Verify *both* pointers, the expected HEAD and the common directory
     // before asking Git to load any configuration from the task tree.
     const {path:dir,admin,base} = row;
     const link = path.join(dir,".git");
     if (row.project===cwd && path.dirname(dir)===parent && canonical(dir)===dir &&
       path.dirname(admin)===path.join(source.common,"worktrees") && canonical(admin)===admin &&
       marker(link)==="gitdir: "+admin && marker(path.join(admin,"gitdir"))===link &&
-      marker(path.join(admin,"HEAD"))===base &&
+      marker(path.join(admin,"HEAD"))===(row.taskBranch ? "ref: refs/heads/"+row.taskBranch : base) &&
       canonical(path.resolve(admin,marker(path.join(admin,"commondir"))))===source.common &&
+      idleCheckout(admin) &&
       !lstatSync(/* turbopackIgnore: true */ path.join(admin,"config.worktree"),{throwIfNoEntry:false})) {
       const tree = repository(dir);
-      if (tree.admin===admin && tree.common===source.common && tree.head===base) return dir;
+      if (tree.admin===admin && tree.common===source.common && tree.head===base &&
+          (!row.taskBranch || tree.branch==="refs/heads/"+row.taskBranch)) return dir;
     }
   } catch { /* Never expose Git diagnostics or recreate missing edits. */ }
   throw Error("Task worktree missing or changed. Inspect the retained files before continuing.");
 }
 
 export function validateWorktree(db,taskId,cwd,root) {
-  const row = db.prepare("SELECT * FROM resident_worktrees WHERE taskId=?").get(taskId);
+  const row = db.prepare("SELECT * FROM resident_worktrees LEFT JOIN resident_branches USING(taskId) WHERE taskId=?").get(taskId);
+  if (row?.identity && row.identity!==repositoryIdentity(cwd)) throw Error("Repository identity changed.");
   return verify(row,cwd,path.join(canonical(root),"worktrees"));
 }
 
-// Omit only an unchanged, tracked project config in a verified detached
+// Omit only an unchanged, tracked project config in a verified task
 // checkout. Never load its plugins/MCP, touch the source checkout or discard
 // edits on retry. Leave other layers to the provider's fail-closed check.
 function omitProjectConfig(dir,base) {
@@ -137,23 +160,24 @@ function sameCheckout(cwd,base) {
   return false;
 }
 
-function cleanForSync(dir,target) {
+export function visibleIndex(dir) {
+  // Git status hides assume-unchanged and skip-worktree entries. Permit
+  // only the absent project config that Agent Deck isolates itself.
+  return git(dir,["ls-files","-v","-z"]).split("\0").every(entry=>
+    !entry || entry.startsWith("H ") || (entry==="S .codex/config.toml" &&
+      !lstatSync(/* turbopackIgnore: true */ path.join(dir,".codex/config.toml"),{throwIfNoEntry:false})));
+}
+
+export function cleanForSync(dir,target) {
   // Include ignored files. Only the ignored dependency directory can stay,
   // and never let a new tracked path replace it.
   const files = git(dir,["status","--porcelain","-z","--ignored=matching","--untracked-files=normal",
     "--ignore-submodules=none"]);
   if (files && (files!=="!! node_modules/\0" || git(dir,["ls-tree",target,"--","node_modules"]))) return false;
-  // Git status hides assume-unchanged and skip-worktree entries. Permit
-  // only the absent project config that Agent Deck isolates itself.
-  for (const entry of git(dir,["ls-files","-v","-z"]).split("\0")) {
-    if (!entry || entry.startsWith("H ")) continue;
-    if (entry!=="S .codex/config.toml" ||
-        lstatSync(/* turbopackIgnore: true */ path.join(dir,".codex/config.toml"),{throwIfNoEntry:false})) return false;
-  }
-  return true;
+  return visibleIndex(dir);
 }
 
-function syncWorktree(db,row,cwd,parent,source,onActivity) {
+export function syncWorktree(db,row,cwd,parent,source,onActivity) {
   const {taskId,path:dir,base,branch,pending} = row;
   const target = source.head;
   function keep(reason) {
@@ -161,18 +185,21 @@ function syncWorktree(db,row,cwd,parent,source,onActivity) {
     return base;
   }
   // A crash can leave Git at the recorded target before SQLite advances.
-  // Recover only that exact detached HEAD, with both Git pointers verified.
+  // Recover only that exact HEAD, with both Git pointers verified.
   if (pending && pending!==base) {
     try {
       verify(row,cwd,parent,source);
     } catch {
       verify({...row,base:pending},cwd,parent,source);
-      db.prepare("UPDATE resident_worktrees SET base=? WHERE taskId=?").run(pending,taskId);
+      db.prepare("UPDATE resident_worktrees SET base=?,diff='',checks='' WHERE taskId=?").run(pending,taskId);
       db.prepare("UPDATE resident_worktree_sync SET pending=NULL WHERE taskId=?").run(taskId);
       onActivity("Recovered task sync to "+pending.slice(0,8));
       return pending;
     }
   } else verify(row,cwd,parent,source);
+  // Git either never moved or SQLite already recorded the new base. A
+  // failed remote fetch/sync must not block all later operator decisions.
+  if (pending) db.prepare("UPDATE resident_worktree_sync SET pending=NULL WHERE taskId=?").run(taskId);
 
   if (!source.branch?.startsWith("refs/heads/") || (branch && branch!==source.branch)) {
     return keep("Source branch changed or unknown");
@@ -185,9 +212,10 @@ function syncWorktree(db,row,cwd,parent,source,onActivity) {
   // Any commit reachable only from the task means this would discard history.
   if (git(cwd,["rev-list","-1",target+".."+base])) return keep("Source history diverged");
   if (!cleanForSync(dir,target)) return keep("Local task changes preserved");
-  // Record intent before modifying Git. No reset, clean, merge or network.
+  // Record intent before modifying Git. Only fast-forward the verified task branch.
   db.prepare("UPDATE resident_worktree_sync SET pending=? WHERE taskId=?").run(target,taskId);
-  git(dir,["checkout","--detach","--no-overwrite-ignore",target]);
+  if (row.taskBranch) git(dir,["merge","--ff-only","--no-autostash","--no-overwrite-ignore",target]);
+  else git(dir,["checkout","--detach","--no-overwrite-ignore",target]);
   verify({...row,base:target},cwd,parent,source);
   db.prepare("UPDATE resident_worktrees SET base=?,diff='',checks='' WHERE taskId=?").run(target,taskId);
   db.prepare("UPDATE resident_worktree_sync SET pending=NULL WHERE taskId=?").run(taskId);
@@ -195,14 +223,20 @@ function syncWorktree(db,row,cwd,parent,source,onActivity) {
   return target;
 }
 
-export function prepareWorktree(db,taskId,cwd,root,onActivity=()=>{}) {
+export function prepareWorktree(db,taskId,cwd,root,onActivity=()=>{},managed=false) {
   if (!db.prepare("SELECT 1 FROM tasks WHERE id=? AND project=?").get(taskId,cwd)) {
     throw Error("Task does not belong to this repository.");
   }
   const parent = path.join(canonical(root),"worktrees");
   const source = repository(cwd);
-  const existing = db.prepare(`SELECT w.*,s.branch,s.pending FROM resident_worktrees w
+  const existing = db.prepare(`SELECT w.*,s.branch,s.pending,b.taskBranch,b.identity,b.delivery,b.cleaning FROM resident_worktrees w LEFT JOIN resident_branches b USING(taskId)
     LEFT JOIN resident_worktree_sync s USING(taskId) WHERE taskId=?`).get(taskId);
+  if (existing?.taskBranch) {
+    if (existing.identity!==repositoryIdentity(cwd) || existing.delivery || existing.cleaning) throw Error("Review the task branch before continuing.");
+    source.branch=existing.branch;
+    source.head=git(cwd,["rev-parse","--verify",existing.branch+"^{commit}"]);
+    db.prepare("UPDATE resident_branches SET tested=NULL,review=NULL WHERE taskId=?").run(taskId);
+  }
   if (existing) {
     const base = syncWorktree(db,existing,cwd,parent,source,onActivity);
     omitProjectConfig(existing.path,base);
@@ -213,16 +247,19 @@ export function prepareWorktree(db,taskId,cwd,root,onActivity=()=>{}) {
   if (parent===cwd || parent.startsWith(cwd+path.sep) || cwd.startsWith(parent+path.sep)) {
     throw Error("Keep task worktrees separate from the source repository.");
   }
+  const taskBranch=managed && source.branch.startsWith("refs/heads/") ? "deck/task-"+randomUUID() : null;
   const base = source.head;
   mkdirSync(parent,{recursive:true,mode:0o700});
   if (canonical(parent)!==parent) throw Error("Task worktree directory cannot be a symlink.");
   const dir = path.join(parent,randomUUID());
-  git(cwd,["worktree","add","--detach",dir,base]);
+  git(cwd,["worktree","add",...(taskBranch ? ["-b",taskBranch] : ["--detach"]),dir,base]);
   const admin = marker(path.join(dir,".git")).slice("gitdir: ".length);
-  verify({project:cwd,path:dir,admin,base},cwd,parent,source);
+  verify({project:cwd,path:dir,admin,base,taskBranch},cwd,parent,source);
   db.prepare(`INSERT INTO resident_worktrees(taskId,project,path,admin,base,state)
     VALUES(?,?,?,?,?,'running')`).run(taskId,cwd,dir,admin,base);
   db.prepare("INSERT INTO resident_worktree_sync(taskId,branch) VALUES(?,?)").run(taskId,source.branch);
+  if (taskBranch) db.prepare("INSERT INTO resident_branches(taskId,taskBranch,identity) VALUES(?,?,?)")
+    .run(taskId,taskBranch,repositoryIdentity(cwd));
   omitProjectConfig(dir,base);
   return dir;
 }
@@ -250,7 +287,7 @@ function review(row) {
 }
 
 export function finishWorktree(db,taskId,state,checks="") {
-  const row = db.prepare("SELECT * FROM resident_worktrees WHERE taskId=?").get(taskId);
+  const row = db.prepare("SELECT * FROM resident_worktrees LEFT JOIN resident_branches USING(taskId) WHERE taskId=?").get(taskId);
   if (!row) return;
   let result;
   try {

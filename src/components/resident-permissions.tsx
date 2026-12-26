@@ -1,6 +1,7 @@
 import { GitBranch, ShieldCheck, ShieldQuestion } from "lucide-react";
 import { canSend } from "./resident-sessions";
-import type { Action, CommandApproval, Permissions, Personal, Resident, Save, Task, WriteApproval } from "@/lib/residents";
+import * as React from "react";
+import type { Action, CommandApproval, Permissions, Personal, Resident, Save, Task, WorkspaceStep, WriteApproval } from "@/lib/residents";
 import { Button } from "./ui/button";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "./ui/dialog";
 import { Label } from "./ui/label";
@@ -52,7 +53,7 @@ export function PermissionFields({ personal, value, change }: {
       </Select>
     </div>
     {personal && <div className="space-y-1 text-xs leading-relaxed text-muted-foreground wrap-anywhere">
-      <p>Both modes keep your CLI login. Personal uses your model and effort when Agent Deck leaves them unset. Hooks and plugins stay off.</p>
+      <p>Both modes keep your CLI login. Personal uses your model and effort when Agent Deck leaves them unset. Hooks and plugins stay off. Native sessions do not import personal skills.</p>
       {value.files === "write" && <p>Approve edits and tests in an isolated Git worktree per run. Native sessions can remember your approval for each repository.</p>}
       {!personal.servers.length && <p>No eligible local MCP servers. Only approved loopback read_status actions are supported.</p>}
     </div>}
@@ -88,13 +89,13 @@ export function WriteReview({ review, busy, cancel, approve, trustAgent }: {
     <DialogContent className="max-h-[92dvh] overflow-y-auto sm:max-w-lg">
       <DialogHeader>
         <DialogTitle>Review workspace write</DialogTitle>
-        <DialogDescription>Codex can edit files and run tests in an isolated Git worktree. Commands outside the sandbox require separate approval.</DialogDescription>
+        <DialogDescription>Codex can edit or delete files and run tests in the isolated task worktree. Applying changes to your checkout and running commands outside the sandbox require separate approval.</DialogDescription>
       </DialogHeader>
       <div className="min-w-0 space-y-2 wrap-anywhere">
         <p className="font-medium">{task.title}</p>
         <p>Repository <code className="text-xs">{approval.cwd}</code></p>
         {task.worktree ? <p>Continue in <code className="text-xs">{task.worktree.path}</code></p>
-          : <p>Start from the committed revision. Uncommitted changes stay in your checkout.</p>}
+          : <p>Start from the approved checkout’s current commit. Uncommitted changes stay in your checkout.</p>}
         <p className="text-sm text-muted-foreground">
           {task.worktree && <>A clean worktree can advance from <code>{task.worktree.base.slice(0, 8)}</code> to the latest local commit on the same branch. Local edits stay in place. </>}
           Node projects use an installed runtime and prepare npm dependencies offline when available.
@@ -112,7 +113,58 @@ export function WriteReview({ review, busy, cancel, approve, trustAgent }: {
   </Dialog>;
 }
 
-export function WorktreeDetails({ task }: { task: Task }) {
+const labels: Record<WorkspaceStep,string> = {
+  sync: "Fetch and fast-forward", apply: "Apply to checkout", prepare: "Commit tested changes",
+  push: "Push new branch", pull: "Open pull request", merge: "Merge pull request", close: "Close workspace",
+};
+
+function WorkspaceActions({ task, project, save, busy }: { task: Task; project: string; save: Save; busy: boolean }) {
+  const tree = task.worktree!;
+  const { delivery, review: pending } = tree;
+  const [requested, request] = React.useState<string>();
+  const review = pending?.review;
+  const steps: WorkspaceStep[] = tree.cleaning ? [] : !delivery ? ["sync", "apply", "prepare"]
+    : delivery.merged ? [] : delivery.number ? ["merge"] : delivery.pushed ? ["pull"] : ["push"];
+  const submit = (step: WorkspaceStep, request: string, decision?: string, cancel = false) => save({ action: cancel ? "cancelWorkspaceReview" : "workspace", step, request,
+    decision, project, thread: task.thread, taskId: task.id, controlRevision: task.control?.revision });
+  return <div className="space-y-2 text-sm wrap-anywhere">
+    <p className="font-mono text-xs">{tree.taskBranch}</p>
+    {delivery && <p>{delivery.repo} · {delivery.title} {delivery.number && " · PR #" + delivery.number}
+      {delivery.merged ? " · Merged" : delivery.pushed ? " · Pushed" : " · Local commit"}</p>}
+    <div className="flex flex-wrap gap-2">
+      {[...steps, "close" as const].map(step => <Button key={step} variant="outline" size="xs" disabled={busy || !canSend(task)}
+        onClick={async () => { const id = crypto.randomUUID(); request(undefined); if (await submit(step, id)) request(id); }}>Review · {labels[step]}</Button>)}
+    </div>
+    {requested && pending && review?.request === requested && review.project === project &&
+      review.control === task.control?.revision && <div className="space-y-2 rounded-md border p-3">
+      <strong>{labels[review.step]}</strong>
+      <p>{review.repo || project} · {review.branch} · {review.base}</p>
+      {delivery && review.step !== "close" && <p>Tested against {review.target} at {delivery.parent}</p>}
+      {!!review.deleted?.length && <div className="text-destructive">
+        <strong>This patch deletes {review.deleted.length} {review.deleted.length === 1 ? "file" : "files"}.</strong>
+        <pre className="max-h-32 overflow-auto text-xs">{review.deleted.join("\n")}</pre>
+      </div>}
+      {review.step === "apply" ? <>
+        <p>Warning · The patch can change or delete files. Writes the displayed patch directly to {review.sourceBranch} at {review.checkout}. Check for conflicts with existing edits.</p>
+        <pre className="overflow-auto">{review.edits || "Clean checkout"}</pre>
+      </> : review.step === "close" ? <p>Remove the clean task worktree and its local branch. History stays available.</p>
+        : <p>Base · {review.target}. {review.step === "prepare" ? "Creates a local commit and freezes edits." :
+          "Contacts GitHub."} {review.step === "merge" && `Merge PR #${delivery?.number} and clean up the local task branch if safe.`}</p>}
+      {review.diff && <pre className="max-h-64 overflow-auto text-xs">{review.diff}</pre>}
+      <Button size="sm" variant={review.deleted?.length || review.step === "close" || review.step === "merge" ? "destructive" : "default"}
+        disabled={busy || !canSend(task)} onClick={() => {
+        request(undefined);
+        void submit(review.step, requested, pending.id);
+      }}>Approve · {labels[review.step]}{review.deleted?.length ? " including deletions" : ""}</Button>
+      <Button size="sm" variant="ghost" disabled={busy} onClick={() => {
+        request(undefined);
+        void submit(review.step, requested, pending.id, true);
+      }}>Cancel</Button>
+    </div>}
+  </div>;
+}
+
+export function WorktreeDetails({ task, project, save, busy }: { task: Task; project?: string | null; save: Save; busy: boolean }) {
   const tree = task.worktree;
   if (!tree) return null;
   return <Dialog>
@@ -125,6 +177,7 @@ export function WorktreeDetails({ task }: { task: Task }) {
         <DialogDescription className="font-mono text-xs">{tree.path}<br />Base {tree.base}</DialogDescription>
       </DialogHeader>
       <div className="min-w-0 space-y-2">
+        {tree.taskBranch && project && <WorkspaceActions task={task} project={project} save={save} busy={busy} />}
         <h3 className="font-medium">Workspace and checks</h3>
         <pre className="max-h-[20dvh] overflow-auto rounded-md bg-muted p-3 text-xs whitespace-pre-wrap wrap-anywhere">{tree.checks || "No checks recorded."}</pre>
         <h3 className="font-medium">Changes from base</h3>
@@ -148,7 +201,7 @@ export function ProjectTrust({ agent, project, folderOnly, writeGrant, busy, sav
     <DialogContent className="max-h-[92dvh] overflow-y-auto wrap-anywhere">
       <DialogHeader>
         <DialogTitle>Trusted project</DialogTitle>
-        <DialogDescription>{agent.name} can edit and test in isolated worktrees across direct tasks in this repository.</DialogDescription>
+        <DialogDescription>{agent.name} can edit, delete and test files in isolated worktrees across direct tasks in this repository. Keep separate copies of important uncommitted work.</DialogDescription>
       </DialogHeader>
       <code className="text-xs">{project}</code>
       {folderOnly ? <p>Codex commands use the task worktree and system tools. Network access and unsandboxed commands are disabled.</p>

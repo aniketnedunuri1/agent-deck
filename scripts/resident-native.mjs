@@ -57,6 +57,16 @@ function failure(error, fallback) {
   return Error(fallback);
 }
 
+// Match the complete app-server rendering. Never interpret shell syntax or
+// use the activity classifier to authorize commands or attest test runs.
+const suites=new Set(["npm test","npm run test:agents","node --test"]);
+const checks=new Set([...suites,"npm run build","npm run lint","npx tsc --noEmit"]);
+function exactCheck(command) {
+  if (typeof command!=="string" || command.length>128) return;
+  const inner=/^\/bin\/(?:zsh|bash|sh) -l?c '([^']+)'$/.exec(command)?.[1] ?? command;
+  if (checks.has(inner)) return inner;
+}
+
 // Display only a complete, local command. Never request consent for an
 // altered/redacted command, terminal input, a managed network request or a
 // different turn. Policy amendments are never sent back to the server.
@@ -69,6 +79,7 @@ function reviewable({id,params},threadId,turnId,cwd,token) {
     params.networkApprovalContext==null && params.proposedNetworkPolicyAmendments==null &&
     typeof command==="string" && command.trim() && command.length<=4096 &&
     !/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u.test(command+cwd) &&
+    exactCheck(command) &&
     !command.includes(token) && redactSecrets(command)===command &&
     !/\b(?:password|token|secret|api[_-]?key|credential)s?\b|:\/\/[^/\s]+@/i.test(command);
 }
@@ -94,22 +105,27 @@ function checkThread(result, previous, cwd, model, write, approval) {
   }
 }
 
-function itemActivity(item,completed,onActivity) {
+function itemActivity(item,completed,onActivity,onTest,cwd) {
   switch (item?.type) {
     case "contextCompaction": onActivity(completed ? "Context compacted" : "Compacting context"); break;
     case "reasoning": if (!completed) onActivity("Thinking"); break;
     case "fileChange": if (!completed) onActivity("Editing files"); break;
     case "commandExecution":
       if (commandKind(item.command)==="testing") {
+        const command=exactCheck(item.command);
+        const suite=suites.has(command) && item.cwd===cwd && (item.environmentId==null || item.environmentId==="local");
+        const passed=item.exitCode===0 && (item.status==null || item.status==="completed");
+        if (suite || (completed && !passed)) onTest?.(item.id,completed,suite && passed,item.command);
         if (completed && Number.isInteger(item.exitCode)) {
-          onActivity(`Tests ${item.exitCode===0 ? "passed" : "failed"} (exit ${item.exitCode})`);
-        } else onActivity("Checking tests");
+          onActivity(suite ? `Tests ${passed ? "passed" : "failed"} (exit ${item.exitCode})` :
+            `Check finished (exit ${item.exitCode}) · Not a delivery test`);
+        } else onActivity(suite ? "Checking tests" : "Running a check");
       } else if (!completed) onActivity("Inspecting workspace");
       break;
   }
 }
 
-export async function runNative({agent,turn,signal,onActivity,onUsage,onCheckpoint,requestCommand,folderOnly,runtime,verifyLaunch,native,env,flags,prompt}) {
+export async function runNative({agent,turn,signal,onActivity,onUsage,onTest,onCheckpoint,requestCommand,folderOnly,runtime,verifyLaunch,native,env,flags,prompt}) {
   signal.throwIfAborted();
   verifyLaunch();
   const cwd = agent.folder;
@@ -278,7 +294,7 @@ export async function runNative({agent,turn,signal,onActivity,onUsage,onCheckpoi
         case "item/started":
         case "item/completed": {
           const {item}=params;
-          itemActivity(item,method==="item/completed",onActivity);
+          itemActivity(item,method==="item/completed",onActivity,onTest,cwd);
           if (method==="item/completed" && item?.type==="agentMessage" &&
               (!item.phase || item.phase==="final_answer")) answer=item.text;
           break;

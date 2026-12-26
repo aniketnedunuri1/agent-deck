@@ -10,10 +10,11 @@ if (basename(process.argv[1])!=="codex") throw Error("Run only through the fake 
 const bin=dirname(process.argv[1]);
 const log=record=>appendFileSync(join(bin,"native-calls.jsonl"),JSON.stringify({pid:process.pid,...record})+"\n");
 const controls=join(bin,"native-mode.json");
-const {mode,checkpoint,footer,account={type:"chatgpt",email:"tester@example.invalid",planType:"plus",workspaceName:"Fixture"}}=
+const {mode,checkpoint,footer,command="npm test",account={type:"chatgpt",email:"tester@example.invalid",planType:"plus",workspaceName:"Fixture"}}=
   existsSync(controls) ? JSON.parse(readFileSync(controls,"utf8")) : {};
 const args=process.argv.slice(2);
-log({method:"spawn",args});
+log({method:"spawn",args,personalMarkers:["skills","plugins"].filter(kind=>
+  existsSync(join(process.env.CODEX_HOME,kind,"fixture","marker")) || existsSync(join(process.env.HOME,".agents",kind,"fixture","marker")))});
 if (!args.includes("app-server") || process.env.OPENAI_API_KEY || process.env.DECK_MODEL_KEY) process.exit(1);
 
 const send=message=>process.stdout.write(JSON.stringify(message)+"\n");
@@ -122,10 +123,17 @@ for await (const line of createInterface({input:process.stdin})) {
         event("item/started",{threadId,turnId,item:{type:"commandExecution",command:"git status",id:"progress"}});
         break;
       }
-      if (mode==="command" || mode==="commandDisconnect") {
+      if (mode==="testEvidence") {
+        const item={type:"commandExecution",id:"suite",cwd,command};
+        event("item/started",{threadId,turnId,item});
+        event("item/completed",{threadId,turnId,item:{...item,exitCode:0}});
+        complete();
+        break;
+      }
+      if (mode==="command" || mode==="commandDisconnect" || mode==="unsafeCommand") {
         approvals.add("cmd");
         send({method:"item/commandExecution/requestApproval",id:"cmd",
-          params:{kind:"command",threadId,turnId,itemId:"run",environmentId:"local",cwd,command:"npm test"}});
+          params:{kind:"command",threadId,turnId,itemId:"run",environmentId:"local",cwd,command:mode==="unsafeCommand" ? "npm test && git push" : command}});
         if (mode==="commandDisconnect") setTimeout(()=>process.exit(1),200);
         break;
       }

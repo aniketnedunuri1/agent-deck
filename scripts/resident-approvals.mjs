@@ -3,6 +3,7 @@
 import { randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { repositoryIdentity } from "./resident-worktree.mjs";
+import { capture } from "./resident-delivery.mjs";
 import { authorizeSend, sessionControl } from "./resident-sessions.mjs";
 import { taskForSend } from "./resident-tasks.mjs";
 
@@ -37,6 +38,9 @@ export function activeGrant(db,agent,project,accountKey) {
 export function revokeWrites(db,agent,project,expected) {
   const row=grant(db,agent,project);
   if (expected!==undefined && (!row || row.id!==expected)) throw Error("Workspace approval changed. Reload the project.");
+  // Single-turn workspaces may have pending delivery even without a grant.
+  db.prepare(`UPDATE resident_branches SET review=NULL WHERE taskId IN
+    (SELECT id FROM tasks WHERE thread=? AND project=?)`).run(agent,project);
   if (!row) return;
   db.prepare("DELETE FROM write_grants WHERE id=?").run(row.id);
   db.prepare(`UPDATE turns SET cancelled=1,activity='Workspace approval revoked',
@@ -98,6 +102,16 @@ export async function requestCommand(db,input,{command,cwd,signal},now) {
         .get(turn.id,control.state==="agent" ? null : revision);
   };
   if (cwd!==input.agent.folder || !live()) return false;
+  // A command string alone does not bind the script it invokes. Invalidate
+  // consent if the reviewable files change while the inbox is open.
+  const workspace=db.prepare("SELECT base FROM resident_worktrees WHERE taskId=? AND path=?").get(turn.taskId,cwd);
+  if (!workspace) return false;
+  function currentTree() {
+    try { return capture(cwd,workspace.base).tree; }
+    catch { input.onActivity("Command denied because workspace contents could not be verified"); }
+  }
+  const tree=currentTree();
+  if (!tree) return false;
   db.prepare("INSERT INTO command_reviews VALUES(?,?,?,?,?,?,NULL)").run(id,turn.id,command,cwd,expires,revision);
   try {
     while (!signal.aborted && now()<expires && live()) {
@@ -105,6 +119,10 @@ export async function requestCommand(db,input,{command,cwd,signal},now) {
       if (!row || row.allowed===0) return false;
       if (row.allowed===1) {
         verifyLaunch();
+        if (currentTree()!==tree) {
+          input.onActivity("Command denied because workspace contents changed");
+          return false;
+        }
         return !signal.aborted && now()<expires && !!live();
       }
       await sleep(250,undefined,{signal});

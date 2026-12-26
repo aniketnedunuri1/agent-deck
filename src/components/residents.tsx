@@ -558,7 +558,7 @@ function Conversation({ data, current, task, choose, chooseProject, edit, save, 
       active={active.filter(t => t.taskId === task.id)} busy={busy} save={save}
       awaitingApproval={data.approvals?.some(r => r.taskId === task.id)} />}
     {!activity && secondary && task.worktree && <div className="flex shrink-0 border-b px-3 py-1.5 sm:px-5">
-      <WorktreeDetails task={task} />
+      <WorktreeDetails task={task} project={data.project} save={save} busy={busy} />
     </div>}
     {!activity && agent && !secondary && <DelegationBar key={"delegate-" + task.id} data={data} task={task} agent={agent}
       busy={busy || !canSend(task)} save={save} visit={visit} />}

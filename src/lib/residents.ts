@@ -55,10 +55,16 @@ export type SessionControl = {
   mine: boolean;
   returnedAt?: number | null;
 };
+export type WorkspaceStep = "sync" | "apply" | "prepare" | "push" | "pull" | "merge" | "close";
+type Delivery = { repo: string; head: string; parent: string; title: string; pushed?: boolean; number?: number; merged?: boolean };
+type WorkspaceReview = { id: string; expires: number; review: {
+  step: WorkspaceStep; project: string; branch: string; target: string; base: string;
+  request: string; checkout: string; sourceBranch: string; control?: number; diff?: string; edits?: string; repo?: string; deleted?: string[];
+} };
 export type Task = {
   control?: SessionControl;
   native: { state: "ready" | "blocked"; revision: number } | null;
-  worktree: { path: string; base: string; diff: string; checks: string; state: string } | null;
+  worktree: { taskBranch?: string; delivery?: Delivery; review?: WorkspaceReview; cleaning?: number; path: string; base: string; diff: string; checks: string; state: string } | null;
   id: string;
   thread: string;
   title: string;
@@ -135,6 +141,8 @@ export type Snapshot = {
 type ExpectedRoute = Pick<Profile, "folder" | "provider" | "model" | "runner" | "permissions">;
 export type Action =
   | { action: "revokeWrite" | "limitFolder"; thread: string; project: string; writeGrant: string }
+  | { action: "workspace" | "cancelWorkspaceReview"; thread: string; taskId: string; project: string; controlRevision?: number;
+      step: WorkspaceStep; request: string; decision?: string }
   | { action: "decideCommand"; thread: string; project: string; taskId: string; id: string; allow: boolean; controlRevision: number }
   | { action: "intervene" | "renewControl" | "returnControl"; thread: string; taskId: string; project: string; controlRevision: number }
   | { action: "addProject"; thread: string; folder: string; expectedRoute: ExpectedRoute }

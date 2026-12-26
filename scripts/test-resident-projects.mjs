@@ -524,3 +524,16 @@ test("folder-only grants fence one project and reject escalation on resume",asyn
   }
   assert.deepEqual(calls(undefined).filter(m=>m.id==="cmd").map(m=>m.result.decision),["decline","decline"]);
 });
+
+test("revoking a project between workspace review and decision invalidates the patch",async t=>{
+  const {a,thread,mutate,state,task,send,run}=await fixture(t,{write:true});
+  const taskId=task(a).id,prompt="[fixture:write local]";
+  send(a,prompt,{writeApproval:{taskId,cwd:a,prompt,remember:true}});
+  await run();
+  const cmd={action:"workspace",thread,taskId,project:a,step:"apply",request:randomUUID(),controlRevision:0};
+  mutate(cmd);
+  const decision=task(a).worktree.review.id;
+  mutate({action:"revokeWrite",thread,project:a,writeGrant:state(a).writeGrant});
+  assert.throws(()=>mutate({...cmd,decision}));
+  assert.equal(existsSync(join(a,"native-edit.txt")),false);
+});

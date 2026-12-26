@@ -69,6 +69,22 @@ async function fixture(t, profile={}) {
   return {mutate,thread,folder,auth,mode,calls,send,edit,run,task,latest,state,root};
 }
 
+test("personal defaults leave personal skill and plugin directories out of native sessions",async t=>{
+  const {root,calls,send,run,latest}=await fixture(t,{permissions:{...restricted,config:"personal"}});
+  for (const dir of ["codex-home/skills","codex-home/plugins",".agents/skills"]) {
+    mkdirSync(join(root,dir,"fixture"),{recursive:true});
+    writeFileSync(join(root,dir,"fixture","marker"),"private");
+  }
+  send("Review the task");
+  await run();
+  assert.equal(latest().status,"completed",latest().error);
+  const [spawn]=calls("spawn");
+  assert.deepEqual(spawn.personalMarkers,[]);
+  for (const name of ["plugins","hooks","skill_mcp_dependency_install"]) {
+    assert.ok(spawn.args.some((arg,i)=>arg===name && spawn.args[i-1]==="--disable"));
+  }
+});
+
 test("native direct tasks resume after worker restart, report compaction and usage, and leave status local",async t=>{
   const {mode,calls,send,run,task,latest,state,mutate,thread,folder}=await fixture(t,{
     model:"",permissions:{...restricted,config:"personal"},
@@ -313,3 +329,30 @@ for (const modeName of ["checkpointFailed","checkpointHold"]) {
     assert.equal(task().progress,"");
   });
 }
+
+test("native delivery reports both test boundaries and refuses compound shell exceptions",async t=>{
+  const {runNative}=await import("./resident-native.mjs");
+  const root=realpathSync(mkdtempSync(join(tmpdir(),"deck-boundaries-")));
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  symlinkSync(process.execPath,join(root,"node"));
+  symlinkSync(new URL("./fixtures/fake-app-server.mjs",import.meta.url),join(root,"codex"));
+  const tests=[],reviews=[];
+  const allowed=["npm test","/bin/zsh -c 'npm test'","/bin/bash -lc 'npm test'"];
+  const denied=["/bin/zsh -c 'npm test && git push'","/bin/zsh -c 'npm test'; git push",
+    "/bin/zsh -c 'npm test' extra","/bin/zsh -c 'npm test\nrm file'","npm test > file",
+    "/bin/zsh -c 'npm test $(id)'","/other/zsh -c 'npm test'"];
+  for (const [mode,command] of [["unsafeCommand"],...[...allowed,...denied].flatMap(cmd=>[["command",cmd],["testEvidence",cmd]])]) {
+    writeFileSync(join(root,"native-mode.json"),JSON.stringify({mode,command}));
+    const activity=[];
+    await runNative({
+      agent:{folder:root,id:"a",permissions:{files:"write"}},turn:{thread:"a",source:"user"},
+      signal:AbortSignal.timeout(5000),native:{credentials:()=>({accessToken:"fake",chatgptAccountId:"workspace"}),
+        open:()=>null,bind(){}},env:{HOME:root,CODEX_HOME:root,PATH:root},flags:[],prompt:"check",
+      verifyLaunch(){},onUsage(){},onActivity:line=>activity.push(line),onTest:(...args)=>tests.push(args),
+      requestCommand:({command})=>{reviews.push(command);return false;},
+    });
+    assert.equal(activity.includes("Tests passed (exit 0)"),mode==="testEvidence" && allowed.includes(command));
+  }
+  assert.deepEqual(tests,allowed.flatMap(cmd=>[["suite",false,false,cmd],["suite",true,true,cmd]]));
+  assert.deepEqual(reviews,allowed);
+});

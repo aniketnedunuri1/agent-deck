@@ -72,7 +72,7 @@ export function DelegationBar(props: Props) {
         </DialogContent>
       </Dialog>}
     </>}
-    <WorktreeDetails task={task} />
+    <WorktreeDetails task={task} project={data.project} save={props.save} busy={busy} />
   </div>;
 }
 

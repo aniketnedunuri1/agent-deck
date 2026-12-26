@@ -11,13 +11,42 @@ Updated 2026-12-25. Aniket is the primary operator. Optimize for his existing Co
 
 ## Delivery sequence
 
-Keep all steps on [PR #11](https://github.com/aniketnedunuri1/agent-deck/pull/11) from `feature/persistent-agents` into `main`. After each step, run the checks below, update **Resume here**, commit the step’s changes, push to `origin/feature/persistent-agents` and verify the PR head matches the commit. See [AGENTS.md](../../AGENTS.md).
+Steps 1–5 are the scope of [PR #11](https://github.com/aniketnedunuri1/agent-deck/pull/11). See [next steps](#next-steps) for the follow-up roadmap and [AGENTS.md](../../AGENTS.md) for delivery instructions.
 
 1. **Runtime defaults and provider policy.** Default new installations to Codex with CLI-only enabled. Allow changing the default CLI and model per host, plus overrides per agent. Enforce restrictions in the worker for direct messages, groups, retries and schedules. Changing preferences must preserve history and never reroute queued work silently. Check the current Codex flags before assuming the user's config is honored. Explicitly distinguish an idle worker from one that cannot start.
 2. **Capacity and usage.** Allow ten independent read-only Codex tasks on a capable host, including a shared cloud checkout. Keep a per-host ceiling and resource checks, preserve one active turn per agent and ordered group replies. Keep writes isolated in Mission worktrees. Make daily limits optional with explicit opt-in. Test ten tasks under load, low memory, cancellation, pause, quota exhaustion and recovery. Never multiply workers by opening more tabs.
 3. **Task continuity and memory.** Add durable task IDs, progress, evidence, pending decisions and next actions. Retain a source for extracted facts, support correcting and deleting them, scope by project and agent, keep private notes out of groups. Verify follow-ups beyond 30 turns, interrupted jobs and changing models. Add optional task-specific CLI resume only after verifying that permissions and context remain scoped. A resumable session should always have a portable checkpoint.
 4. **Automatic routing.** Start with explicit rules, capability checks and per-task reasoning settings supported by the installed CLI. Use direct lookups for status. Show the chosen runtime, model and reason, with manual override. Evaluate on actual tasks for quality, duration and quota. Require explicit permission for provider changes and sensitive actions. Avoid adding an inference call to every message just to choose a model.
 5. **Cloud and delegation.** Supervise both services on a chosen private host with persistent disk. Add host selection, authenticated outbound workers, workspace isolation, live progress and bounded delegation. Keep approval before writes. Verify sleep, reboot, network loss, independent jobs, revoked access and duplicate delivery. A cloud preview is not a live deployment.
+
+## Next steps
+
+**Start with Step 6 on the Mac.** Steps 6–9 are planned. Keep automated tests isolated with simulated providers. Live CLI runs consume quota and require separate approval, as do deployment and any spending.
+
+### Step 6 — Validate real Codex tasks locally
+
+- [ ] Pick representative read-only tasks with verifiable answers, such as a setup review, a test coverage question and a debugging investigation. Record the expected evidence before running them.
+- [ ] With approval, use the existing Codex CLI account and a temporary data directory. Compare Auto with manual effort settings on the same tasks and model. Record quality ratings, elapsed time, reported tokens and any observable quota changes using the [routing guide](README.md#automatic-routing). Mark missing usage data as unknown.
+- [ ] Verify checkpoint continuity beyond 30 turns, after interruption and on retry. Check that helpers receive only the reviewed brief from the parent and that status lookups use no provider calls.
+- [ ] Record results and a routing recommendation here. Add regression tests for any rule changes. Keep CLI-only defaults and explicit provider selection.
+
+### Step 7 — Verify an always-on private host
+
+- [ ] Select a private host and persistent disk with the operator. After deployment approval, configure the [two supervised services](README.md#supervised-outbound-worker), private access and backups.
+- [ ] Start independent jobs, close the browser and let the Mac sleep. Check progress and review results from a phone and laptop.
+- [ ] Test a real host reboot, network loss, credential revocation and duplicate delivery. Verify saved tasks survive, uncertain runs require manual retry and no job runs twice. Record recovery evidence and remaining limitations.
+
+### Step 8 — Let a lead agent propose and coordinate work
+
+- [ ] Turn a goal into a reviewable plan with proposed specialists, briefs, dependencies, runtimes and a run budget. Show what each helper will receive before approval.
+- [ ] Run approved independent subtasks in parallel within existing limits. Persist progress, decisions and remaining budget. Test pause, cancellation and recovery without duplicate calls.
+- [ ] Consolidate reviewed results into the parent checkpoint with links to supporting replies. Account for any synthesis call in the approved budget. Keep writes in separately approved Missions.
+
+### Step 9 — Make daily operation easier
+
+- [ ] Add a host-wide dashboard for active, queued, blocked and failed work, with links to tasks and pending decisions.
+- [ ] Add opt-in completion and decision notifications, plus searchable task history and memory that respect project and privacy boundaries.
+- [ ] Show usage and reliability trends by provider, model and effort, including duration, ratings, failures, retries and quota holds. Verify desktop and mobile workflows alongside sessions, Team tasks and Missions.
 
 ## Current implementation and verification
 
@@ -30,6 +59,8 @@ Keep all steps on [PR #11](https://github.com/aniketnedunuri1/agent-deck/pull/11
 - Before editing, read AGENTS.md and relevant node_modules/next/dist/docs guides. The worktree contains previous uncommitted changes, including unrelated edits in shared files. Review git status and diffs. Do not reset, blanket-stage or overwrite them.
 
 ## Resume here
+
+**Next action** — prepare the [Step 6 validation cases](#next-steps) and expected evidence. The existing tests use simulated providers. Live quality and quota comparisons are still pending.
 
 Steps 1–5 are implemented in source. Open **Persistent agents → Runtime settings**. Fresh workspaces default to Codex and CLI only. Existing API agents retain prior access on upgrade. Server checks apply to profile saves, sends, groups, retries and schedules, with a second check at worker claim. Settings persist in SQLite. Codex skips personal config.toml.
 

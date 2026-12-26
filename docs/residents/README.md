@@ -1,5 +1,7 @@
 # Persistent agents
 
+See the [Steps 6–9 roadmap](PLAN.md#next-steps) for local Codex validation, private deployment, lead-agent coordination and daily operations.
+
 **Learning the architecture?** Start with the [one-page system map](system-map.png), then open the [interactive field guide](field-guide.html) in a browser or read the [11-page PDF](field-guide.pdf). Follow a request through the worker, try the concurrency simulator and practice six interview questions. The examples run offline without model calls.
 
 An agent keeps its profile, saved notes, work queue and replies on one host. The worker starts a model call when a turn is ready. You can close the conversation and return to the result later. For work to continue while your laptop sleeps, run the app **and** the worker on an awake private server.

@@ -71,7 +71,19 @@ export type Turn = {
   outputTokens: number | null;
   rating: number | null;
 };
+export type Delegation = {
+  available: boolean;
+  parentThread: string;
+  parentTaskId: string;
+  childThread: string;
+  childTaskId: string;
+  turnId: string;
+  status: Turn["status"];
+  activity: string;
+};
 export type Snapshot = {
+  host: { name: string; outbound: boolean; links: string[] };
+  delegations: Delegation[];
   settings: RuntimeSettings;
   capacity: { running: number; queued: number; memoryLimited: boolean };
   agents: Resident[];
@@ -94,6 +106,8 @@ export type Action =
   | ({ action: "remember" } & Pick<Fact, "thread" | "sourceTurnId" | "text">)
   | ({ action: "editFact" } & Omit<Fact, "sourceTurnId">)
   | ({ action: "forget" } & Pick<Fact, "thread" | "id" | "revision">)
+  | { action: "delegate"; thread: string; taskId: string; prompt: string; requestId: string;
+      expectedRoutes: Pick<Resident, "id" | "provider" | "model">[] }
   | { action: "send"; thread: string; taskId: string; prompt: string; requestId: string;
       expectedRoutes: Pick<Resident, "id" | "provider" | "model">[]; reasoning: Reasoning }
   | { action: "pause" | "resume" | "stop" | "retry"; id: string };

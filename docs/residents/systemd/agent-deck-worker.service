@@ -1,0 +1,30 @@
+[Unit]
+Description=Agent Deck outbound read-only runner
+After=agent-deck-web.service
+Wants=agent-deck-web.service
+RequiresMountsFor=/srv/agent-deck /srv/project
+
+[Service]
+User=deck-runner
+WorkingDirectory=/srv/agent-deck
+Environment=PATH=/usr/local/bin:/usr/bin:/bin HOME=/var/lib/agent-deck-runner
+Environment=DECK_WORKSPACE=/srv/project DECK_WORKER_URL=http://127.0.0.1:4329
+LoadCredential=worker.token:/etc/agent-deck/worker.token
+Environment=DECK_WORKER_TOKEN_FILE=%d/worker.token
+EnvironmentFile=-/etc/agent-deck/provider.env
+StateDirectory=agent-deck-runner
+StateDirectoryMode=0700
+UMask=0077
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+InaccessiblePaths=-/var/lib/agent-deck -/etc/agent-deck
+ReadOnlyPaths=/srv/project
+ExecStart=/usr/local/bin/node scripts/resident-outbound.mjs
+KillMode=control-group
+TimeoutStopSec=10
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

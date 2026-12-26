@@ -4,3 +4,4 @@ export const dataDir: string;
 export function snapshot(thread?: string): Snapshot;
 export function mutate(body: Action): string;
 export function needsWorker(options?: { reserve?: boolean }): boolean;
+export function exchangeWorker(body: unknown): unknown;

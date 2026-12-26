@@ -1,12 +1,13 @@
-// Single-host durable agents. The web server only reads and enqueues.
+// Single-host queue. Provider execution stays in the worker process.
 // Start "node scripts/residents.mjs worker" to run jobs independently.
 import { randomUUID, createHash } from "node:crypto";
-import { execFileSync } from "node:child_process";
 import { mkdirSync, realpathSync, statSync } from "node:fs";
-import { homedir, totalmem } from "node:os";
+import { homedir } from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as sleep } from "node:timers/promises";
+import { executeTurn, hostMemory } from "./resident-execution.mjs";
+import { delegate, delegationsFor, hasPendingDelegation, installDelegation, linkRetry } from "./resident-delegation.mjs";
 import { routePrompt } from "./resident-routing.mjs";
 import { changeTask, ensureGeneral, factsFor, installTasks, projectFor, taskContext, taskForSend, tasksFor } from "./resident-tasks.mjs";
 
@@ -23,6 +24,15 @@ const day = now => new Date(now).toISOString().slice(0,10);
 const turnFields = "id,thread,taskId,agent,prompt,answer,source,status,activity,error,createdAt,provider,model,effort,reason,local,durationMs,inputTokens,outputTokens,rating";
 
 function open() {
+  if (cloud && process.env.DECK_OUTBOUND_WORKER === "1") {
+    // Resolve the nearest existing ancestor before creating any directories.
+    let ancestor = dataDir;
+    while (!statSync(/* turbopackIgnore: true */ ancestor,{throwIfNoEntry:false})) ancestor=path.dirname(ancestor);
+    const resolved = realpathSync(/* turbopackIgnore: true */ ancestor);
+    if (cloud === path.parse(cloud).root || resolved.startsWith(cloud + path.sep) || resolved === cloud) {
+      throw new Error("Keep outbound queue data outside the workspace.");
+    }
+  }
   mkdirSync(dataDir, { recursive: true, mode: 0o700 });
   const db = new DatabaseSync(path.join(dataDir,"state.sqlite"));
   db.exec(`
@@ -50,6 +60,9 @@ function open() {
       singleton INTEGER PRIMARY KEY CHECK(singleton=1), maxConcurrent INTEGER DEFAULT 10 CHECK(maxConcurrent BETWEEN 1 AND 10),
       memoryLimited INTEGER DEFAULT 0, lastLaunch INTEGER DEFAULT 0
     );
+    CREATE TABLE IF NOT EXISTS outbound(
+      singleton INTEGER PRIMARY KEY CHECK(singleton=1), owner TEXT, sequence INTEGER, lastBatch INTEGER
+    );
     CREATE TABLE IF NOT EXISTS providerLimits(provider TEXT PRIMARY KEY, untilMs INTEGER NOT NULL);
   `);
   if (!db.prepare("SELECT 1 FROM pragma_table_info('turns') WHERE name='taskId'").get()) {
@@ -76,6 +89,10 @@ function open() {
         `);
       });
     } catch (error) { db.close(); throw error; }
+  }
+  if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='delegations'").get()) {
+    try { transaction(db,()=>installDelegation(db)); }
+    catch (error) { db.close(); throw error; }
   }
   return db;
 }
@@ -110,6 +127,19 @@ function resident(row, now) {
     runsToday: row.runDay === day(now) ? row.attempts : 0 };
 }
 
+// Selecting another installation only opens its own sign-in page. Never send
+// credentials, a thread identifier, or even a health probe to these origins.
+function hostInfo() {
+  const links = new Set();
+  for (const value of (process.env.DECK_RESIDENT_HOSTS || "").split(",")) {
+    const url = URL.parse(value.trim());
+    if (url?.protocol === "https:" && !url.username && !url.password && url.href === url.origin+"/" &&
+        url.host !== process.env.DECK_HOST) links.add(url.origin);
+  }
+  const name = cloud ? process.env.DECK_HOST || "Cloud preview" : "Local host";
+  return {name,links:[...links].slice(0,12),outbound:!!cloud && process.env.DECK_OUTBOUND_WORKER === "1"};
+}
+
 export function snapshot(thread) {
   const db = open();
   try {
@@ -130,7 +160,8 @@ export function snapshot(thread) {
       const counts = db.prepare(`SELECT count(*) FILTER (WHERE status='running') AS running,
         count(*) FILTER (WHERE status='queued') AS queued FROM turns WHERE status IN ('running','queued')`).get();
       const memoryLimited = online && counts.queued > 0 && !!db.prepare("SELECT memoryLimited FROM host").get()?.memoryLimited;
-      return {settings:settings(db), agents, rooms, turns, tasks, facts, online, capacity:{...counts,memoryLimited},
+      const delegations = direct ? delegationsFor(db,thread,project) : [];
+      return {host:hostInfo(), delegations, settings:settings(db), agents, rooms, turns, tasks, facts, online, capacity:{...counts,memoryLimited},
         expected: pending(db) || process.env.DECK_MANAGED_WORKER === "1"};
     }, true);
   } finally {
@@ -232,6 +263,7 @@ function enqueue(db, thread, members, prompt, source, now, request=randomUUID(),
 
 function apply(db, body, now) {
   const {action} = body ?? {};
+  if (action === "delegate") return delegate(db,body,now,{enqueue,field,check});
   if (action === "rate") {
     const id = field(body.id,"turn",64,true);
     check([1,-1,null].includes(body.rating),"Invalid rating.");
@@ -273,8 +305,8 @@ function apply(db, body, now) {
     const rooms = moved ? db.prepare(`SELECT r.id FROM rooms r,json_each(r.members) j WHERE j.value=?`).all(id) : [];
     if (moved) {
       const pending = db.prepare("SELECT 1 FROM turns WHERE thread=? AND status IN ('queued','running') LIMIT 1");
-      check(!pending.get(id) && !rooms.some(room=>pending.get(room.id)),
-        "Finish or stop pending direct and group turns before switching projects.");
+      check(!pending.get(id) && !hasPendingDelegation(db,id) && !rooms.some(room=>pending.get(room.id)),
+        "Finish or stop pending direct, delegated and group turns before switching projects.");
     }
     const due = !next.intervalMinutes ? null :
       prev && prev.intervalMinutes === next.intervalMinutes && prev.routine === next.routine
@@ -323,7 +355,9 @@ function apply(db, body, now) {
       // the original turn's Retry button silently stop working forever.
       const prefix = "retry:" + t.id + ":";
       if (!db.prepare("SELECT 1 FROM turns WHERE request GLOB ? AND status IN ('queued','running')").get(prefix+"*")) {
-        enqueue(db,t.thread,[t.agent],t.prompt,t.source,now,prefix + randomUUID(),t.taskId,{},t);
+        const request = prefix + randomUUID();
+        enqueue(db,t.thread,[t.agent],t.prompt,t.source,now,request,t.taskId,{},t);
+        linkRetry(db,t,request);
       }
     } else {
       check(["queued","running","stopped"].includes(t.status),"Turn is no longer active.");
@@ -354,6 +388,7 @@ function pending(db) {
 // Reserve startup across server processes before spawning. The worker itself
 // still needs the exclusive lease, including when started by a supervisor.
 export function needsWorker({reserve=false}={}) {
+  if (hostInfo().outbound) return false;
   const db = open();
   try {
     return transaction(db, () => {
@@ -371,17 +406,15 @@ export function needsWorker({reserve=false}={}) {
 }
 
 function acquire(db, owner, now) {
-  return transaction(db, () => {
-    if (!db.prepare(`INSERT INTO worker VALUES(1,?,?)
-        ON CONFLICT(singleton) DO UPDATE SET owner=excluded.owner,seen=excluded.seen WHERE seen<=?`)
-      .run(owner,now,now-leaseMs).changes) return false;
-    db.exec("INSERT OR IGNORE INTO host(singleton) VALUES(1); UPDATE host SET memoryLimited=0");
-    // Never automatically replay a provider call whose effects are unknown.
-    db.prepare(`UPDATE turns SET activity='',status=CASE WHEN cancelled THEN 'stopped' ELSE 'failed' END,
-      error=CASE WHEN cancelled THEN '' ELSE 'Worker interrupted. Check the workspace before retrying.' END
-      WHERE status='running'`).run();
-    return true;
-  });
+  if (!db.prepare(`INSERT INTO worker VALUES(1,?,?)
+      ON CONFLICT(singleton) DO UPDATE SET owner=excluded.owner,seen=excluded.seen WHERE seen<=?`)
+    .run(owner,now,now-leaseMs).changes) return false;
+  db.exec("INSERT OR IGNORE INTO host(singleton) VALUES(1); UPDATE host SET memoryLimited=0");
+  // Never automatically replay a provider call whose effects are unknown.
+  db.prepare(`UPDATE turns SET activity='',status=CASE WHEN cancelled THEN 'stopped' ELSE 'failed' END,
+    error=CASE WHEN cancelled THEN '' ELSE 'Worker interrupted. Check the workspace before retrying.' END
+    WHERE status='running'`).run();
+  return true;
 }
 
 function schedule(db, now) {
@@ -426,6 +459,10 @@ function claim(db, now) {
       .run(blocked || "Queued runtime changed. Review the profile before resubmitting.",row.job);
     return;
   }
+  if (cloud && agent.folder !== cloud) {
+    db.prepare("UPDATE turns SET status='failed',error='Workspace changed.' WHERE id=?").run(row.job);
+    return;
+  }
   const context = taskContext(db,row);
   if (!context) {
     db.prepare("UPDATE turns SET status='failed',error='Task unavailable in this project.' WHERE id=?").run(row.job);
@@ -434,10 +471,11 @@ function claim(db, now) {
   const turn = db.prepare(`UPDATE turns SET status='running',activity='Starting…'
     WHERE id=? RETURNING ${turnFields}`).get(row.job);
   db.prepare("UPDATE agents SET runDay=?, attempts=? WHERE id=?").run(day(now),++agent.runsToday,agent.id);
-  const history = db.prepare(`SELECT ${turnFields} FROM turns WHERE taskId=? AND status='completed' AND local=0
+  const history = db.prepare(`SELECT id,taskId,thread,agent,status,substr(prompt,1,4000) AS prompt,
+    substr(answer,1,8000) AS answer FROM turns WHERE taskId=? AND status='completed' AND local=0
     ORDER BY rowid DESC LIMIT 30`).all(turn.taskId).reverse();
-  const agentNames = Object.fromEntries(db.prepare("SELECT id,json_extract(profile,'$.name') AS name FROM agents")
-    .all().map(a=>[a.id,a.name]));
+  const agentNames = Object.fromEntries(db.prepare(`SELECT id,json_extract(profile,'$.name') AS name FROM agents
+    WHERE id IN (SELECT agent FROM turns WHERE taskId=?)`).all(turn.taskId).map(a=>[a.id,a.name]));
   if (turn.thread !== agent.id) {
     agent.memory = "";
     agent.routine = "";
@@ -446,78 +484,105 @@ function claim(db, now) {
 }
 
 async function perform(db, work, controller, runTurn, now) {
-  const {turn} = work;
-  const {signal} = controller;
-  const timer = setTimeout(()=>controller.abort(new Error("Time limit exceeded (15 min).")),15*60_000);
-  const onActivity = activity => {
-    if (!signal.aborted && typeof activity === "string") {
-      const stamp = new Date().toISOString().slice(11,19);
-      db.prepare(`UPDATE turns SET activity=substr(activity || char(10) || ?, -1500)
-        WHERE id=? AND status='running' AND cancelled=0`)
-        .run(stamp + " UTC  " + activity.slice(0,100),turn.id);
-    }
-  };
-  const started = now();
-  let inputTokens = null, outputTokens = null;
-  const onUsage = usage => {
-    if (Number.isSafeInteger(usage?.inputTokens) && usage.inputTokens >= 0) inputTokens = usage.inputTokens;
-    if (Number.isSafeInteger(usage?.outputTokens) && usage.outputTokens >= 0) outputTokens = usage.outputTokens;
-  };
-  let answer = "", error = "", limitedUntil = 0;
-  try {
-    const text = await runTurn({...work,signal,onActivity,onUsage});
-    signal.throwIfAborted();
-    check(typeof text === "string" && text.trim(),"The provider returned an empty response.");
-    answer = text;
-  } catch (cause) {
-    if (!signal.aborted && cause?.code === "PROVIDER_LIMIT") {
-      const delay = Number.isFinite(cause.retryAfterMs) ? cause.retryAfterMs : 5 * 60_000;
-      limitedUntil = now() + Math.min(7*86_400_000,Math.max(1000,delay));
-    }
-    error = String(signal.reason?.message || cause?.message || "Provider failed.").slice(0,2000);
-  } finally {
-    clearTimeout(timer);
-  }
-  transaction(db, () => {
-    const result = db.prepare(`UPDATE turns SET status=CASE WHEN cancelled THEN 'stopped' ELSE ? END,
-      answer=CASE WHEN cancelled THEN '' ELSE ? END,error=CASE WHEN cancelled THEN '' ELSE ? END,
-      durationMs=?,inputTokens=?,outputTokens=?
-      WHERE id=? AND status='running' RETURNING status`).get(error ? "failed":"completed",answer,error,Math.max(0,now()-started),inputTokens,outputTokens,turn.id);
-    // Only the first successful request may seed an empty checkpoint.
-    // A stopped prompt and a deliberately cleared objective stay out.
-    if (result?.status === "completed" && !work.task.latestTurnId) {
-      db.prepare(`UPDATE tasks SET objective=?,revision=revision+1
-        WHERE id=? AND objective='' AND checkpointEdited=0`).run(turn.prompt.slice(0,2000),turn.taskId);
-    }
-    if (limitedUntil && result?.status === "failed") {
-      db.prepare(`INSERT INTO providerLimits VALUES(?,?) ON CONFLICT(provider)
-        DO UPDATE SET untilMs=max(untilMs,excluded.untilMs)`).run(turn.provider,limitedUntil);
-    }
+  const outcome = await executeTurn(work,controller,runTurn,now,activity=>{
+    db.prepare(`UPDATE turns SET activity=substr(activity || char(10) || ?, -1500)
+      WHERE id=? AND status='running' AND cancelled=0`).run(activity,work.turn.id);
   });
+  transaction(db,()=>finish(db,work.turn,outcome,now()));
 }
 
-function hostMemory() {
-  // On macOS free pages exclude reclaimable caches. Use the pressure
-  // signal used by Missions and pace starts so the OS can react.
-  if (process.platform === "darwin") {
-    try {
-      const level = execFileSync("/usr/sbin/sysctl",["-n","kern.memorystatus_vm_pressure_level"],
-        {timeout:500,encoding:"utf8",stdio:["ignore","pipe","ignore"]}).trim();
-      if (level === "1") return totalmem();
-      if (level === "2" || level === "4") return 0;
-    } catch { /* Fall back to the process budget. */ }
+function finish(db,turn,{answer,error,durationMs,inputTokens,outputTokens,retryAfterMs},now) {
+  const result = db.prepare(`UPDATE turns SET status=CASE WHEN cancelled THEN 'stopped' ELSE ? END,
+    answer=CASE WHEN cancelled THEN '' ELSE ? END,error=CASE WHEN cancelled THEN '' ELSE ? END,
+    durationMs=?,inputTokens=?,outputTokens=?
+    WHERE id=? AND status='running' RETURNING status`).get(error ? "failed":"completed",answer,error,durationMs,inputTokens,outputTokens,turn.id);
+  // Only the first successful request may seed an empty checkpoint.
+  // A stopped prompt and a deliberately cleared objective stay out.
+  if (result?.status === "completed") {
+    db.prepare(`UPDATE tasks SET objective=?,revision=revision+1
+      WHERE id=? AND objective='' AND checkpointEdited=0
+        AND NOT EXISTS (SELECT 1 FROM turns WHERE taskId=tasks.id AND id<>? AND status='completed' AND local=0)`).run(turn.prompt.slice(0,2000),turn.taskId,turn.id);
   }
-  return process.availableMemory();
+  if (retryAfterMs != null && result?.status === "failed") {
+    const limitedUntil = now + Math.min(7*86_400_000,Math.max(1000,retryAfterMs));
+    db.prepare(`INSERT INTO providerLimits VALUES(?,?) ON CONFLICT(provider)
+      DO UPDATE SET untilMs=max(untilMs,excluded.untilMs)`).run(turn.provider,limitedUntil);
+  }
+}
+
+// A single installation owns one lease. Each outbound poll acknowledges the
+// previous batch by listing every active or completed job. Never replay an
+// unacknowledged launch, even if the previous response was lost in transit.
+export function exchangeWorker({owner,sequence,jobs,availableMemory,workspace}, now=Date.now()) {
+  if (!hostInfo().outbound || workspace !== cloud || realpathSync(process.env.DECK_WORKSPACE) !== cloud) return;
+  const db = open();
+  try {
+    return transaction(db,()=>{
+      const lease = db.prepare("SELECT * FROM worker").get();
+      const previous = db.prepare("SELECT * FROM outbound").get();
+      if (previous?.owner === owner) {
+        if (lease?.owner !== owner || lease.seen <= now-leaseMs || sequence <= previous.sequence) return;
+        db.prepare("UPDATE worker SET seen=?").run(now);
+      } else {
+        if (jobs.length || !acquire(db,owner,now)) return;
+      }
+      const reported = new Map(jobs.map(job=>[job.id,job]));
+      const cancel = [];
+      let running = 0;
+      for (const turn of db.prepare("SELECT * FROM turns WHERE status='running'").all()) {
+        const job = reported.get(turn.id);
+        if (!job) {
+          finish(db,turn,{answer:"",error:"Worker lost delivery. Check before retrying.",
+            durationMs:null,inputTokens:null,outputTokens:null});
+          continue;
+        }
+        reported.delete(turn.id);
+        if (job.activity && !turn.cancelled) {
+          db.prepare("UPDATE turns SET activity=? WHERE id=? AND activity<>?").run(job.activity,turn.id,job.activity);
+        }
+        if (job.result) {
+          finish(db,turn,job.result,now);
+        } else {
+          running++;
+          if (turn.cancelled) cancel.push(turn.id);
+        }
+      }
+      // A result repeated after a lost acknowledgement is already settled.
+      for (const job of reported.values()) if (!job.result) cancel.push(job.id);
+      schedule(db,now);
+      const free = ceiling(db)-running;
+      const ready = free>0 && !!candidate(db,now);
+      const slots = Math.min(free,memorySlots(availableMemory));
+      db.prepare("UPDATE host SET memoryLimited=?").run(Number(ready && slots===0));
+      let lastBatch = previous?.lastBatch ?? 0;
+      const work = [];
+      if (ready && slots>0 && now-lastBatch>=1000) {
+        for (let i=0; i<slots; i++) {
+          const item = claim(db,now);
+          if (!item) break;
+          work.push(item);
+        }
+        if (work.length) lastBatch=now;
+      }
+      db.prepare("INSERT OR REPLACE INTO outbound VALUES(1,?,?,?)").run(owner,sequence,lastBatch);
+      return {sequence,work,cancel};
+    });
+  } finally { db.close(); }
+}
+
+function memorySlots(bytes) {
+  return Math.min(2,Math.max(0,Math.floor((bytes/MiB-512)/256)));
 }
 
 // Injection points let tests run an actual worker against a temporary DB without paid calls.
 export async function runWorker(runTurn, {idleExit=false, signal, tickMs=1000, now=Date.now, availableMemory=hostMemory}={}) {
+  if (hostInfo().outbound) throw new Error("Outbound mode requires the supervised resident-outbound.mjs worker.");
   const db = open();
   const owner = randomUUID();
   const active = new Map();
   let lastBusy = now(), failure;
   try {
-    if (!acquire(db,owner,now())) return false;
+    if (!transaction(db,()=>acquire(db,owner,now()))) return false;
     while (!signal?.aborted && !failure) {
       const time = now();
       const alive = transaction(db, () => {
@@ -538,7 +603,7 @@ export async function runWorker(runTurn, {idleExit=false, signal, tickMs=1000, n
       // Sample outside the SQLite write lock. Leave 512 MiB headroom
       // and budget 256 MiB per new launch, at most two per heartbeat.
       const ready = active.size < ceiling(db) && !!candidate(db,time);
-      const slots = ready ? Math.min(2,Math.max(0,Math.floor((availableMemory()/MiB-512)/256))) : 0;
+      const slots = ready ? memorySlots(availableMemory()) : 0;
       const limited = Number(ready && !slots);
       db.prepare(`UPDATE host SET memoryLimited=? WHERE memoryLimited<>?
         AND EXISTS (SELECT 1 FROM worker WHERE owner=?)`).run(limited,limited,owner);

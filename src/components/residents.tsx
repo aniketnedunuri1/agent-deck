@@ -13,6 +13,7 @@ import type { Action, Profile, Provider, Resident, Room, RuntimeSettings, Save, 
 import { desktop } from "@/lib/client";
 import { cn } from "@/lib/utils";
 import { Companion } from "./party";
+import { DelegationBar, HostPicker } from "./resident-delegation";
 import { previewRoutes, providers, RateReply, RouteBar, RunDetails } from "./resident-routing";
 import { ProjectFacts, Remember, TaskBar } from "./resident-tasks";
 import { Tag } from "./tag";
@@ -43,7 +44,7 @@ const defaults: Profile = {
 const time = (ms: number) => new Date(ms).toLocaleString(undefined, {
   month: "short", day: "numeric", hour: "numeric", minute: "2-digit",
 });
-const pending = (turn: Turn) => turn.status === "running" || turn.status === "queued";
+const pending = (turn: Pick<Turn, "status">) => turn.status === "running" || turn.status === "queued";
 const describe = (error: unknown) => error instanceof Error ? error.message : "Could not reach Agent Deck.";
 
 function holdReason(agent: Resident, short = false) {
@@ -371,10 +372,11 @@ type ConversationProps = {
   data: Snapshot; current: Resident | Room; edit: (tab: Panel, jump: Jump) => void;
   task: Task; choose: (id: string) => void;
   save: Save; busy: boolean; onMission: Props["onMission"]; back: () => void;
+  visit: (thread: string, id: string) => void;
   draft: string; changeDraft: (value: string) => void;
 };
 
-function Conversation({ data, current, task, choose, edit, save, busy, onMission, back, draft, changeDraft }: ConversationProps) {
+function Conversation({ data, current, task, choose, edit, save, busy, onMission, back, visit, draft, changeDraft }: ConversationProps) {
   const [activity, setActivity] = useState(false);
   const [source, setSource] = useState<{ id: string }>();
   const body = useRef<HTMLDivElement>(null);
@@ -469,6 +471,8 @@ function Conversation({ data, current, task, choose, edit, save, busy, onMission
     {!activity && <TaskBar data={data} task={task} busy={busy} save={save} jump={jump}
       choose={id => { follow.current = true; setSource(undefined); choose(id); }} />}
 
+    {!activity && agent && <DelegationBar key={"delegate-" + task.id} data={data} task={task} agent={agent}
+      busy={busy} save={save} visit={visit} />}
     {!data.online && data.expected && active.length > 0 && <p role="status" className="px-4 pt-3 text-center text-xs text-muted-foreground">
       Waiting for the worker. If this continues, check the worker on your host.
     </p>}
@@ -541,7 +545,12 @@ function Conversation({ data, current, task, choose, edit, save, busy, onMission
 }
 
 export function Residents({ cloud, onClose, onMission }: Props) {
-  const [thread, select] = useState("");
+  const [thread, setThread] = useState("");
+  const destination = useRef<{ thread: string; id: string } | undefined>(undefined);
+  function select(thread: string, id?: string) {
+    destination.current = id ? { thread, id } : undefined;
+    setThread(thread);
+  }
   const [snapshot, update] = useState<{ thread: string; data: Snapshot }>();
   const [editor, edit] = useState<Editor>();
   const [configuring, configure] = useState(false);
@@ -565,9 +574,19 @@ export function Residents({ cloud, onClose, onMission }: Props) {
       try {
         const result = await request<Snapshot>(thread);
         if (disposed) return;
+        // A linked task belongs to the destination agent’s project. Resolve
+        // it against the fresh snapshot and keep the source selection intact.
+        const target = destination.current?.thread === thread && destination.current.id;
+        if (target) {
+          destination.current = undefined;
+          if (result.tasks.some(t => t.id === target)) {
+            const project = result.tasks[0].id;
+            setSelections(old => ({ ...old, [project]: target }));
+          } else toast.error("The linked task is unavailable in the current workspace.");
+        }
         update({ thread, data: result });
         report("");
-        if (result.turns.some(pending)) delay = 1250;
+        if (result.turns.some(pending) || result.delegations.some(pending)) delay = 1250;
       } catch (e) {
         if (!disposed) report(describe(e));
       } finally {
@@ -644,18 +663,20 @@ export function Residents({ cloud, onClose, onMission }: Props) {
             </Button>)}
           </section>}
         </div>
+        {data && <HostPicker host={data.host} />}
         <Button variant="ghost" className="mx-3 mb-2 justify-start" disabled={!data} onClick={() => configure(true)}>
           <Settings2 />Runtime settings
         </Button>
         <footer className="space-y-2 border-t p-4 text-xs text-muted-foreground">
           <div className="flex items-center gap-2">
             {cloud ? <Cloud className="size-4" /> : <Laptop className="size-4" />}
-            {cloud ? "Cloud host" : "Local host"}
-            <span className="ml-auto flex items-center gap-1.5">
+            <span className="truncate" title={data?.host.name}>{data?.host.name || (cloud ? "Cloud host" : "Local host")}</span>
+            <span className="ml-auto flex shrink-0 items-center gap-1.5">
               <span className={cn("size-1.5 rounded-full", data?.online && !error ? "bg-chart-2" : "bg-muted-foreground")} />
               {error ? "Disconnected" : !data ? "Connecting" : data.online ? "Worker online" : data.expected ? "Worker offline" : "Idle"}
             </span>
           </div>
+          {data?.host.outbound && <p>Outbound worker</p>}
           {data && !error && <div className="flex justify-between tabular-nums">
             <span>{data.capacity.running}/{data.settings.maxConcurrent} running</span>
             <span>{data.capacity.queued} queued</span>
@@ -666,7 +687,7 @@ export function Residents({ cloud, onClose, onMission }: Props) {
       {thread ? current && snapshot?.thread === thread && general && task ? <Conversation key={general.id}
         current={current} data={snapshot.data} task={task} choose={id => choose(general.id, id)}
         edit={(tab, jump) => edit({ group: false, agent: current as Resident, tab, jump })} save={save} busy={busy}
-        onMission={onMission} back={() => select("")} draft={drafts[task.id] || ""}
+        onMission={onMission} visit={select} back={() => select("")} draft={drafts[task.id] || ""}
         changeDraft={value => setDrafts(old => ({ ...old, [task.id]: value }))} />
         : <section className="p-4"><Button variant="ghost" onClick={() => select("")}><ArrowLeft />All agents</Button>
           {!error && <Skeleton className="mt-4 h-12 w-52" />}</section>

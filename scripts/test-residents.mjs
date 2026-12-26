@@ -12,6 +12,7 @@ after(()=>rmSync(temp,{force:true,recursive:true}));
 
 // Isolate each fixture, including when npm test runs on a configured cloud server.
 async function fixture(cloud=false) {
+  delete process.env.DECK_OUTBOUND_WORKER;
   if (cloud) process.env.DECK_WORKSPACE = temp;
   else delete process.env.DECK_WORKSPACE;
   process.env.DECK_RESIDENTS_DIR = path.join(temp,randomUUID());

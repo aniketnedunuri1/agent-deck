@@ -109,7 +109,7 @@ To keep routines running through web service restarts and recover from a worker 
 
 Follow the [private server instructions](../../README.md#private-server-setup) for the single-user host, loopback server and Tailscale Serve. Use persistent local disk. The cloud workspace is a checkout on that server. It does not mirror uncommitted files from your Mac.
 
-Run the web app and worker as two services under the same unprivileged account, from the same application checkout. Use matching environment settings for both. A service manager must supply its own environment and PATH, including the authenticated CLI binaries. Keep `DECK_PREVIEW` unset on the private server.
+For the original shared-database mode, run the web app and worker as two services under the same unprivileged account, from the same application checkout. Use matching environment settings for both. A service manager must supply its own environment and PATH, including the authenticated CLI binaries. Keep `DECK_PREVIEW` unset on the private server.
 
 ```sh
 # Example shared service environment. Replace the paths, login and hostname.
@@ -132,6 +132,53 @@ The private server trusts the identity header supplied by Tailscale Serve. Keep 
 ```sh
 curl -s -o /dev/null -w '%{http_code}\n' -H 'x-agent-deck: 1' http://127.0.0.1:4329/api/residents
 ```
+
+## Delegating a task
+
+In a direct conversation choose **Delegate**, write the brief and select up to three other agents with the same resolved workspace. Review each provider, model and effort before approving the runs. On desktop, separate default folders are different projects. Select the same trusted repository in the helpers’ profiles first.
+
+Each helper receives a new task containing the brief. Its own instructions, notes and project facts apply. The parent’s history, checkpoint and notes stay with the parent. Follow progress beside **Delegate**, open a helper to inspect or stop a run, then choose **Parent task** to return. Review the answer and add useful evidence to the parent checkpoint yourself. No automatic synthesis call, recursive delegation or permission to write is granted.
+
+The queue enforces one pending assignment per helper per parent task, three pending assignments total per parent task, and one level of delegation. Paused and quota-limited turns occupy a slot. Retries preserve the original route, link and limits. An independent follow-up in the child task does not replace its linked result. Changing a participant’s folder hides unrelated history and disables navigation across projects. Complete or stop outstanding delegations before switching.
+
+## Choose a host
+
+Set `DECK_RESIDENT_HOSTS` on the web process to a comma-separated list of trusted private HTTPS origins, for example `https://build.example.ts.net,https://review.example.ts.net`. Restart the app and use **Choose host** in the sidebar. The selected site opens in a separate browser tab with its own authentication. Open **Agents** there. The current host keeps its profiles, messages, drafts and queue. The picker sends no cookies from Agent Deck, task parameters or worker credential to the destination. Browser credentials for the destination still apply. Each installation has an independent capacity limit and workspace. There is no remote filesystem mount or history replication.
+
+## Supervised outbound worker
+
+The original desktop and shared-database worker modes remain available. The optional Linux systemd templates run both processes on **one private host** using separate service accounts. The [web service](systemd/agent-deck-web.service) alone opens SQLite. The [runner](systemd/agent-deck-worker.service) polls the web service over IPv4 loopback and never opens a listening port. Do not run the original worker against the same database in this mode.
+
+1. Start with the private network and login setup above. Use a trusted, dedicated machine with persistent local storage. Adapt both unit files to your Node 24 path, checkout and accounts. The examples use `deck` for the web service and existing interactive cloud terminals, and `deck-runner` for persistent jobs. Both read the app at `/srv/agent-deck` and the same project at `/srv/project`. The runner sees the project read-only, has a private temporary directory and has no access to the web service’s state directory. Keep unrelated repositories and secrets out of its readable paths. Filesystem permissions still determine what it can read.
+2. Build from the app directory with `npm ci` and `npm run build`. Copy the static assets with `cp -R public .next/standalone/` and `cp -R .next/static .next/standalone/.next/`. Repeat after each build. Keep service secrets outside the app checkout. The templates start the generated standalone server on 127.0.0.1 port 4329.
+3. Keep `/var/lib/agent-deck` on persistent disk outside the project. To retain an existing installation, use its original data root and canonical workspace, adjust the unit paths and permissions, and back up the database first. Stop old workers before migration. The runner needs its own CLI login under `HOME=/var/lib/agent-deck-runner`. Verify that its account and selected CLI can read the project. The optional root-controlled `/etc/agent-deck/provider.env` is only for explicitly configured provider settings. Leave it absent for the default CLI setup.
+4. Create `/etc/agent-deck/web.env` with `DECK_LOGIN` and `DECK_HOST` as above, one assignment per line without `export`. Leave `DECK_PREVIEW` unset. Keep the web listener on loopback behind the private identity proxy. The templates set both `DECK_MANAGED_WORKER=1` and `DECK_OUTBOUND_WORKER=1`.
+5. Generate a fresh token per installation. From a privileged setup shell with a protected `/etc/agent-deck` directory, the following creates a **new** file without printing or replacing an existing secret.
+
+```sh
+node -e 'const token = require("node:crypto").randomBytes(32).toString("base64url")
+require("node:fs").writeFileSync("/etc/agent-deck/worker.token", token, {mode: 0o600, flag: "wx"})'
+chown root:deck /etc/agent-deck/worker.token
+chmod 0640 /etc/agent-deck/worker.token
+```
+
+6. Use a systemd release supporting `LoadCredential` and the `%d` credential directory. The worker reads its private copy at startup and the server rechecks the source file on every request. Keep both token files private and outside the project. The worker accepts only `http://127.0.0.1:<port>` as `DECK_WORKER_URL` and refuses redirects. Keep Node environment proxy routing off. Install the reviewed units in `/etc/systemd/system/` and validate them on the target before enabling them.
+
+```sh
+systemd-analyze verify /etc/systemd/system/agent-deck-{web,worker}.service
+systemctl daemon-reload
+systemctl enable --now agent-deck-web.service agent-deck-worker.service
+systemctl status agent-deck-web.service agent-deck-worker.service
+```
+
+Check that the sidebar reports **Outbound worker** and **Worker online**, that an unauthenticated user request gets 403, and that the runner cannot modify the checkout. Use **Task status** to check saved state without spending quota. Verify persistence after an actual reboot on the chosen host before relying on unattended operation. A local preview cannot establish host uptime, disk durability or network policy.
+
+### Outbound recovery
+
+- The worker reports progress, usage and results roughly once per second. The server uses the existing worker lease and transactionally enforces capacity, sequencing, quotas and pauses. Multiple tabs or duplicate polls cannot multiply launches.
+- A lost acknowledgement can resend the same completion. The server settles it once. Missing assignments or uncertain attempts fail for manual review. A stop can discard a late answer but cannot undo quota use.
+- A prolonged disconnect or sleep causes the worker to abort outstanding calls after 12 seconds without acknowledgement. A replacement can take over after the 20-second lease expires. The supervisor retries startup. Pending jobs persist. The next successful takeover marks abandoned running jobs failed or stopped. Inspect provider activity before retrying.
+- To revoke access, remove the web service’s token file and stop the worker service. The next authenticated poll fails closed. For rotation, atomically replace the file with a fresh token using the same permissions and restart the runner to load it. A 403 indicates an authentication or configuration failure. A 409 can mean a competing lease, a stale poll or a different workspace. Check both services’ logs and paths before restarting.
 
 ## Turn lifecycle
 
@@ -177,6 +224,8 @@ The database contains sensitive text. Protect the directory and its backups. Use
 | Request authorization, snapshots and commands | [Route handler](../../src/app/api/residents/route.ts) and [cloud access checks](../../src/lib/server/cloud-access.ts) |
 | Task selection, checkpoints and project facts | [Task controls](../../src/components/resident-tasks.tsx) and [task storage](../../scripts/resident-tasks.mjs) |
 | Durable queue, worker lease, schedules and state transitions | [Runtime](../../scripts/residents.mjs) |
+| Delegation and host selection | [Controls](../../src/components/resident-delegation.tsx) and [task links](../../scripts/resident-delegation.mjs) |
+| Outbound polling | [Machine route](../../src/app/api/residents/worker/route.ts), [authentication](../../scripts/resident-broker.mjs), [runner](../../scripts/resident-outbound.mjs) and [shared execution](../../scripts/resident-execution.mjs) |
 | Model invocation and context assembly | [Provider adapters](../../scripts/resident-provider.mjs) |
 | Regression checks | [Runtime tests](../../scripts/test-residents.mjs), [provider tests](../../scripts/test-resident-provider.mjs), [task and memory tests](../../scripts/test-resident-tasks.mjs) and [shared-checkout load test](../../scripts/test-resident-load.mjs) |
 

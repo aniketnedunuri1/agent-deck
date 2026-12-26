@@ -18,4 +18,4 @@ Upgrade reminders emitted by this project's installed Next.js CLI during `next d
 
 ## Persistent agent delivery
 
-For work on [the persistent agent plan](docs/residents/PLAN.md), use the existing pull request from `feature/persistent-agents` into `main`. After every completed step, run the plan’s checks, update the handoff, commit only the changes for that step and push to `origin/feature/persistent-agents` before starting the next step. Verify the same open PR shows the new commit. Leave unrelated work untouched. Do not open a separate PR per step or merge the PR unless explicitly requested.
+For work on [the persistent agent plan](docs/residents/PLAN.md), use [PR #11](https://github.com/aniketnedunuri1/agent-deck/pull/11) from `feature/persistent-agents` into `main`. After every completed step, run the plan’s checks, update the handoff, commit only the changes for that step and push to `origin/feature/persistent-agents` before starting the next step. Verify the same open PR shows the new commit. Leave unrelated work untouched. Do not open a separate PR per step or merge the PR unless explicitly requested.

@@ -11,7 +11,7 @@ Updated 2026-12-25. Aniket is the primary operator. Optimize for his existing Co
 
 ## Delivery sequence
 
-Keep all steps on the same pull request from `feature/persistent-agents` into `main`. After each step, run the checks below, update **Resume here**, commit the step’s changes, push to `origin/feature/persistent-agents` and verify the PR head matches the commit. See [AGENTS.md](../../AGENTS.md).
+Keep all steps on [PR #11](https://github.com/aniketnedunuri1/agent-deck/pull/11) from `feature/persistent-agents` into `main`. After each step, run the checks below, update **Resume here**, commit the step’s changes, push to `origin/feature/persistent-agents` and verify the PR head matches the commit. See [AGENTS.md](../../AGENTS.md).
 
 1. **Runtime defaults and provider policy.** Default new installations to Codex with CLI-only enabled. Allow changing the default CLI and model per host, plus overrides per agent. Enforce restrictions in the worker for direct messages, groups, retries and schedules. Changing preferences must preserve history and never reroute queued work silently. Check the current Codex flags before assuming the user's config is honored. Explicitly distinguish an idle worker from one that cannot start.
 2. **Capacity and usage.** Allow ten independent read-only Codex tasks on a capable host, including a shared cloud checkout. Keep a per-host ceiling and resource checks, preserve one active turn per agent and ordered group replies. Keep writes isolated in Mission worktrees. Make daily limits optional with explicit opt-in. Test ten tasks under load, low memory, cancellation, pause, quota exhaustion and recovery. Never multiply workers by opening more tabs.

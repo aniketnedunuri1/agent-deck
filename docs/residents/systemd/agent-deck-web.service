@@ -1,0 +1,23 @@
+[Unit]
+Description=Agent Deck private web and queue
+After=network.target
+RequiresMountsFor=/srv/agent-deck /srv/project /var/lib/agent-deck
+
+[Service]
+User=deck
+WorkingDirectory=/srv/agent-deck
+Environment=HOSTNAME=127.0.0.1 PORT=4329 NEXT_TELEMETRY_DISABLED=1
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+Environment=DECK_WORKSPACE=/srv/project DECK_RESIDENTS_DIR=/var/lib/agent-deck
+Environment=DECK_MANAGED_WORKER=1 DECK_OUTBOUND_WORKER=1
+Environment=DECK_WORKER_TOKEN_FILE=/etc/agent-deck/worker.token
+EnvironmentFile=/etc/agent-deck/web.env
+StateDirectory=agent-deck
+StateDirectoryMode=0700
+UMask=0077
+ExecStart=/usr/local/bin/node .next/standalone/server.js
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

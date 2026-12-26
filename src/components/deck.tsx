@@ -28,6 +28,7 @@ import {
   Users,
   Map as MissionMap,
 } from "lucide-react";
+import { Residents } from "./residents";
 import { WorkflowInbox } from "./workflow-inbox";
 import { RenameChat } from "./rename-session";
 import { Missions, useMissionHistory } from "./missions";
@@ -86,6 +87,8 @@ export function Deck() {
   React.useEffect(() => {
     listPane.current?.scrollTo(0, 0);
   }, [filter, query, sort, byFolder]);
+  const [residents, showResidents] = React.useState(false);
+  const [handoff, setHandoff] = React.useState<{ objective: string; folder: string }>();
   const [missions,showMissions] = React.useState("");
   const monitor = useMissionHistory(missions,showMissions);
   const teams = useTeamHistory();
@@ -179,7 +182,7 @@ export function Deck() {
 
   React.useEffect(() => {
     const down = (e: KeyboardEvent) => {
-      if (dex || teamView || missions) return;
+      if (dex || teamView || missions || residents) return;
       const typing = (e.target as HTMLElement)?.closest("input, textarea, [contenteditable]");
       if (e.key === "k" && (e.metaKey || e.ctrlKey)) {
         e.preventDefault();
@@ -194,7 +197,7 @@ export function Deck() {
     };
     document.addEventListener("keydown", down);
     return () => document.removeEventListener("keydown", down);
-  }, [cmdOpen, newOpen, dex, teamView, missions]);
+  }, [cmdOpen, newOpen, dex, teamView, missions, residents]);
 
   const [deleting, setDeleting] = React.useState(false);
 
@@ -275,6 +278,15 @@ export function Deck() {
   const agentsShown = AGENTS.filter((a) => meta.installed.includes(a.id) || all.some((s) => s.agent === a.id));
   const statusLabel = statusNav.find((n) => n.id === filter.status)!.label;
 
+  if (residents) return (
+    <div className="h-dvh overflow-hidden bg-background">
+      <Residents cloud={false} onClose={() => showResidents(false)}
+        onMission={(objective, folder) => setHandoff({objective, folder})} />
+      {handoff && <Missions initial="new" monitor={monitor} close={() => setHandoff(undefined)}
+        installed={meta.installed} folder={handoff.folder} home={meta.home} objective={handoff.objective.slice(0, 8000)} />}
+    </div>
+  );
+
   return (
     <div className="deck party flex h-dvh overflow-hidden">
       {menu && <button aria-label="Close navigation" onClick={()=>toggle(false)} className="fixed inset-0 z-20 bg-black/25 md:hidden"/>}
@@ -291,6 +303,8 @@ export function Deck() {
         </div>
         <nav onClick={()=>toggle(false)} className="mt-5 flex-1 space-y-6 overflow-y-auto px-4">
           <div>
+            <NavRow icon={Bot} label="Persistent agents" active={false} onClick={() => showResidents(true)}
+              hint="Chat, run routines and coordinate agents across sessions" />
             <NavRow icon={MissionMap} label="Missions" active={!!missions} onClick={()=>showMissions("list")}
               count={monitor.waiting+monitor.running}
               dot={monitor.waiting?"bg-amber-400":"bg-emerald-400"} pulse={!!monitor.running&&!monitor.waiting}
@@ -479,6 +493,7 @@ export function Deck() {
         open={cmdOpen}
         onOpenChange={setCmdOpen}
         sessions={all}
+        onAgents={() => showResidents(true)}
         onSelect={openSession}
         onNew={() => setNewOpen(true)}
         onFilter={(status) => setFilter((f) => ({ ...f, status }))}

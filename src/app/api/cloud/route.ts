@@ -1,3 +1,4 @@
+import { cloudAllowed as allowed } from "@/lib/server/cloud-access";
 import { cloudPartner } from "@/lib/server/partners";
 import { sessionNames, renameSession, validName } from "@/lib/server/session-names";
 import { execFile } from "node:child_process";
@@ -8,27 +9,6 @@ import { promisify } from "node:util";
 const run = promisify(execFile);
 const session = /^(claude|codex)-[a-f0-9]{12}$/;
 const keys = ["Up", "Down", "Left", "Right", "Enter", "Escape", "Tab", "C-c"];
-
-function allowed(req: Request) {
-  if (!process.env.DECK_WORKSPACE || req.headers.get("x-agent-deck") !== "1") return false;
-  const host = req.headers.get("host") ?? "";
-  const origin = req.headers.get("origin");
-  const login = process.env.DECK_LOGIN;
-  if (login && process.env.DECK_HOST) {
-    return (
-      req.headers.get("tailscale-user-login") === login &&
-      (!origin || origin === "https://" + process.env.DECK_HOST)
-    );
-  }
-  return (
-    !login &&
-    process.env.DECK_PREVIEW === "1" &&
-    !process.env.DECK_HOST &&
-    /^(localhost|127\.0\.0\.1)(:\d+)?$/.test(host) &&
-    !req.headers.has("tailscale-user-login") &&
-    (!origin || origin === "http://" + host)
-  );
-}
 
 async function tmux(...args: string[]) {
   const { stdout } = await run("tmux", ["-L", "agent-deck", "-f", "/dev/null", ...args], {

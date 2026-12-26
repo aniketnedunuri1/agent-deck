@@ -15,3 +15,7 @@ This block is written and re-added by `next dev` — verify at `node_modules/nex
 Upgrade reminders emitted by this project's installed Next.js CLI during `next dev` or `next build` are part of the `experimental.agentUpgrade` workflow. Follow these reminders' instructions while respecting user instructions declining upgrades.
 
 <!-- END:nextjs-agent-upgrade -->
+
+## Persistent agent delivery
+
+Steps 1–5 of [the persistent agent plan](docs/residents/PLAN.md) use [PR #11](https://github.com/aniketnedunuri1/agent-deck/pull/11) from `feature/persistent-agents` into `main`. After it merges, start [Steps 6–9](docs/residents/PLAN.md#next-steps) from updated `main` and use the active follow-up branch and PR. After every completed step, run the plan’s checks, update the handoff, commit only the changes for that step and push before starting the next step. Verify the active PR shows the new commit. Leave unrelated work untouched. Do not open a separate PR per step or merge a PR unless explicitly requested.

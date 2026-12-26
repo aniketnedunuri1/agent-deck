@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { existsSync, readFileSync, rmSync } from "node:fs";
 
 // Only unwrap a single quoted shell program. Inside it, quoted arguments
@@ -46,7 +46,7 @@ function toolKind(name, input) {
 }
 
 // One decoder per process. Never forward tool payloads to mission state.
-export function agentStream(agent, {onActivity, onLimit, onResult, onUsage}) {
+export function agentStream(agent, {onActivity, onLimit, onResult, onUsage, onFailure}) {
   let pending = "";
   const seen = new Set();
   function emit(id, kind) {
@@ -72,6 +72,7 @@ export function agentStream(agent, {onActivity, onLimit, onResult, onUsage}) {
           for (const block of blocks) if (block?.type === "tool_use") emit(block.id, toolKind(block.name, block.input));
         }
       } else {
+        if (event?.type === "error" || event?.type === "turn.failed") onFailure?.(event);
         if (event?.type === "turn.completed" && event.usage) onUsage?.(event.usage);
         if (!onActivity || !["item.started","item.completed"].includes(event?.type)) continue;
         const item = event.item;
@@ -129,23 +130,99 @@ export function jobActivity(job, save, history) {
   };
 }
 
-export async function runAgent({agent, model="", review, input, cwd, last, stopped, onUsage, onLimit, onActivity}) {
+export class ProviderLimitError extends Error {
+  constructor(retryAfterMs) {
+    super("Provider quota or rate limit reached. Check usage before retrying.");
+    this.code = "PROVIDER_LIMIT";
+    if (Number.isSafeInteger(retryAfterMs) && retryAfterMs > 0) this.retryAfterMs = retryAfterMs;
+  }
+}
+
+// Only inspect failure diagnostics. Prompts, tool events and successful answers
+// may themselves discuss rate limits.
+function quotaFailure(text) {
+  if (typeof text !== "string") return false;
+  return /\b(?:insufficient_quota|quota (?:exceeded|exhausted)|exceeded your (?:current )?quota|429 Too Many Requests)\b/i.test(text)
+    || /\b(?:usage|rate)[ _-]limit[ _-](?:reached|exceeded|error)\b/i.test(text)
+    || /\b(?:hit|reached|exceeded) (?:your |the )?(?:claude |codex )?(?:usage|rate|session) limit\b/i.test(text)
+    || /\byou['’]ve hit your (?:claude |codex )?limit\b/i.test(text);
+}
+
+// Keep the CLI's own login and connectivity, without forwarding API keys,
+// worker credentials, or environment overrides for third-party providers.
+function residentEnvironment(agent) {
+  const keys = [
+    "HOME", "USER", "LOGNAME", "PATH", "SHELL", "TMPDIR", "TMP", "TEMP", "LANG", "LC_ALL", "LC_CTYPE", "TZ",
+    "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy",
+    "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR",
+    ...(agent === "codex" ? ["CODEX_HOME"] : ["CLAUDE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN"]),
+  ];
+  return Object.fromEntries(keys.filter(key => process.env[key] !== undefined).map(key => [key, process.env[key]]));
+}
+
+// Share a single local probe across simultaneous launches. No prompt or
+// provider call is needed, and a transient probe failure allows a later retry.
+let effortProbe;
+function checkCodexEffort(env) {
+  if (effortProbe && effortProbe.path === env.PATH) return effortProbe.promise;
+  const promise = new Promise((resolve, reject) => {
+    const probe = execFile("codex", ["exec", "--help"], {env, timeout:5000, killSignal:"SIGKILL"}, (error, stdout) => {
+      if (error) reject(new Error("Cannot check Codex reasoning support. Check codex exec --help on the worker."));
+      else if (!/^\s*--effort(?:\s|=|$)/m.test(stdout)) reject(new Error("Codex lacks --effort. Choose default reasoning or update the worker CLI."));
+      else resolve();
+    });
+    probe.stdin?.end();
+  });
+  effortProbe = {path:env.PATH, promise};
+  promise.catch(() => { if (effortProbe?.promise === promise) effortProbe = undefined; });
+  return promise;
+}
+
+const residentCodex = [
+  "--ephemeral", "--skip-git-repo-check", "--ignore-user-config", "--no-read-memories",
+  "--no-subagents", "--disable", "multi_agent_v2", "--web-search", "disabled",
+  "--disable", "apps", "--disable", "plugins", "--disable", "hooks",
+  "--disable", "browser_use", "--disable", "computer_use", "--disable", "image_generation",
+];
+
+export async function runAgent({agent, model="", effort="", resident=false, review, input, cwd, last, stopped, onUsage, onLimit, onActivity}) {
+  if (resident && !review) throw new Error("Persistent agents require read-only access.");
   if (stopped()) throw new Error("Stopped");
+  const env = resident ? residentEnvironment(agent) : {...process.env};
+  delete env.DECK_MODEL_KEY;
+  if (effort !== "") {
+    if (!resident || agent !== "codex" || !["low","medium","high"].includes(effort)) {
+      throw new Error("Invalid reasoning effort. Choose low, medium or high for a Codex agent.");
+    }
+    await checkCodexEffort(env);
+    if (stopped()) throw new Error("Stopped");
+  }
   rmSync(last,{force:true});
   const select=model?["--model",model]:[];
   const args = agent === "codex"
-    ? ["exec", ...select, ...(onUsage || onActivity ? ["--json"] : []), "--color", "never", "--sandbox", review ? "read-only" : "workspace-write",
+    ? ["exec", ...(resident ? residentCodex : []), ...select, ...(effort ? ["--effort",effort] : []),
+       ...(onUsage || onActivity ? ["--json"] : []), "--color", "never", "--sandbox", review ? "read-only" : "workspace-write",
        "--output-last-message", last, "-"]
-    : ["--print", ...select, "--output-format", ...(onLimit || onActivity?["stream-json","--verbose"]:["json"]), "--strict-mcp-config",
+    : ["--print", ...(resident ? ["--restricted", "--safe-mode", "--no-session-persistence", "--setting-sources", "", "--max-turns", "12"] : []), ...select, "--output-format", ...(onLimit || onActivity?["stream-json","--verbose"]:["json"]), "--strict-mcp-config",
        "--permission-mode", review ? "dontAsk" : "acceptEdits",
        "--tools", review ? "Read,Glob,Grep" : "Read,Glob,Grep,Edit,Write,Bash"];
-  const child = spawn(agent, args, {cwd, detached: true, stdio: "pipe"});
+  const child = spawn(agent, args, {cwd, env, detached: true, stdio: "pipe"});
   let output = "", errors = "", timedOut = false;
   child.stdout.setEncoding("utf8");
   child.stderr.setEncoding("utf8");
-  let streamed;
+  let streamed, failure, diagnostic, rejected;
   const decode = (agent === "claude" ? onLimit : onUsage) || onActivity
-    ? agentStream(agent, {onActivity, onLimit, onUsage, onResult:event=>{streamed=event;}})
+    ? agentStream(agent, {
+      onActivity, onUsage, onResult:event=>{streamed=event;},
+      onFailure(event) {
+        if (event.type === "turn.failed") failure = event.error;
+        else diagnostic = event.message; // May be transient. Only use it if the CLI ultimately fails.
+      },
+      onLimit(info) {
+        if (info?.status === "rejected") rejected = info;
+        onLimit?.(info);
+      },
+    })
     : undefined;
   child.stdout.on("data", text => {
     if (decode) decode(text);
@@ -172,15 +249,22 @@ export async function runAgent({agent, model="", review, input, cwd, last, stopp
       child.once("close", resolve);
     });
     decode?.("\n");
+    if (resident && streamed?.usage) onUsage?.(streamed.usage, streamed.total_cost_usd);
     if (timedOut) throw new Error("The agent reached its 30-minute limit.");
     if (stopped()) throw new Error("Stopped");
+    if (resident && (code !== 0 || failure || streamed?.is_error || (rejected && !streamed?.result))) {
+      const diagnostics = [failure?.code, failure?.message, failure, diagnostic, streamed?.is_error && streamed.result, errors];
+      if (rejected || diagnostics.some(quotaFailure)) {
+        throw new ProviderLimitError(rejected?.resetsAt * 1000 - Date.now());
+      }
+    }
     let reply;
     if (agent === "claude") {
       let response;
       try { response = streamed??JSON.parse(output); } catch { /* report invalid output below */ }
       if (response?.is_error) throw new Error(response.result || "Claude reported an error.");
       reply = response?.result;
-      if (response?.usage) onUsage?.(response.usage,response.total_cost_usd);
+      if (response?.usage && (!resident || !streamed)) onUsage?.(response.usage,response.total_cost_usd);
     }
     if (code !== 0) throw new Error(errors.trim().slice(-700) || agent + " exited without completing the task.");
     if (agent === "codex" && existsSync(last)) reply = readFileSync(last, "utf8");

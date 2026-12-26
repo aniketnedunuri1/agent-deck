@@ -1,0 +1,143 @@
+import { randomUUID } from "node:crypto";
+
+// Direct tasks belong to one agent and canonical folder. The room's scope
+// changes if any member changes folders. Keep these keys out of model context.
+export function projectFor(db, thread) {
+  const agent = db.prepare("SELECT json_extract(profile,'$.folder') AS folder FROM agents WHERE id=?").get(thread);
+  if (agent) return agent.folder;
+  const members = db.prepare(`SELECT j.value AS id,json_extract(a.profile,'$.folder') AS folder
+    FROM rooms r,json_each(r.members) j JOIN agents a ON a.id=j.value
+    WHERE r.id=? ORDER BY j.key`).all(thread);
+  if (!members.length) throw new Error("Agent or room not found.");
+  return JSON.stringify(members);
+}
+
+export function ensureGeneral(db, thread) {
+  const project = projectFor(db,thread);
+  db.prepare(`INSERT INTO tasks(id,thread,project,title,general) VALUES(?,?,?,'General',1)
+    ON CONFLICT(thread,project) WHERE general=1 DO NOTHING`).run(randomUUID(),thread,project);
+}
+
+// Called inside an immediate transaction. Recheck after acquiring the lock
+// so concurrent worker and web startups can upgrade the same installation.
+export function installTasks(db) {
+  if (db.prepare("SELECT 1 FROM pragma_table_info('turns') WHERE name='taskId'").get()) return;
+  db.exec(`
+    CREATE TABLE tasks(
+      id TEXT PRIMARY KEY, thread TEXT NOT NULL, project TEXT NOT NULL, general INTEGER NOT NULL DEFAULT 0,
+      title TEXT NOT NULL, objective TEXT NOT NULL DEFAULT '', progress TEXT NOT NULL DEFAULT '',
+      evidence TEXT NOT NULL DEFAULT '', decisions TEXT NOT NULL DEFAULT '', nextActions TEXT NOT NULL DEFAULT '',
+      revision INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE UNIQUE INDEX generalTask ON tasks(thread,project) WHERE general=1;
+    CREATE INDEX projectTasks ON tasks(thread,project);
+    ALTER TABLE turns ADD COLUMN taskId TEXT REFERENCES tasks(id);
+    CREATE INDEX taskHistory ON turns(taskId,status);
+    CREATE TABLE facts(
+      id TEXT PRIMARY KEY, sourceTurnId TEXT NOT NULL REFERENCES turns(id),
+      text TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX factSources ON facts(sourceTurnId);
+  `);
+  // Older turns recorded no folder. Preserve their conversation together
+  // under the profile(s) configured at upgrade, without rewriting answers.
+  for (const {id} of db.prepare("SELECT id FROM agents UNION ALL SELECT id FROM rooms").all()) {
+    ensureGeneral(db,id);
+  }
+  db.exec(`UPDATE turns SET taskId=(SELECT id FROM tasks WHERE thread=turns.thread AND general=1)`);
+}
+
+const taskFields = `id,thread,title,objective,progress,evidence,decisions,nextActions,revision,reasoning,
+  (SELECT t.id FROM turns t WHERE t.taskId=tasks.id AND t.status='completed' AND t.local=0
+   ORDER BY t.rowid DESC LIMIT 1) AS latestTurnId`;
+
+export function tasksFor(db, thread, project) {
+  return db.prepare(`SELECT ${taskFields} FROM tasks WHERE thread=? AND project=?
+    ORDER BY general DESC,rowid`).all(thread,project);
+}
+
+// The source turn is immutable, so a correction cannot change a fact's scope.
+export function factsFor(db, thread, project) {
+  return db.prepare(`SELECT f.id,t.thread,f.sourceTurnId,f.text,f.revision
+    FROM facts f JOIN turns t ON t.id=f.sourceTurnId JOIN tasks k ON k.id=t.taskId
+    WHERE t.thread=? AND t.agent=t.thread AND k.project=? ORDER BY f.rowid`).all(thread,project);
+}
+
+export function taskForSend(db, thread, taskId) {
+  const project = projectFor(db,thread);
+  const task = taskId === undefined
+    ? db.prepare("SELECT id FROM tasks WHERE thread=? AND project=? AND general=1").get(thread,project)
+    : db.prepare("SELECT id FROM tasks WHERE thread=? AND project=? AND id=?").get(thread,project,taskId);
+  if (!task) throw new Error("Task not found in this project.");
+  return task.id;
+}
+
+export function taskContext(db, turn) {
+  const project = projectFor(db,turn.thread);
+  const task = db.prepare(`SELECT ${taskFields} FROM tasks WHERE id=? AND thread=? AND project=?`)
+    .get(turn.taskId,turn.thread,project);
+  if (!task) return;
+  task.latestAnswer = task.latestTurnId
+    ? db.prepare("SELECT substr(answer,1,1500) AS excerpt FROM turns WHERE id=?").get(task.latestTurnId).excerpt : "";
+  return {task, facts:turn.thread===turn.agent ? factsFor(db,turn.thread,project) : []};
+}
+
+export function changeTask(db, body, field) {
+  const thread = field(body.thread,"thread",64,true);
+  const project = projectFor(db,thread);
+  if (body.action === "reasoning") {
+    const id = field(body.id,"task",64,true);
+    if (!["auto","default","low","medium","high"].includes(body.reasoning)) throw new Error("Invalid reasoning setting.");
+    if (!Number.isInteger(body.revision) || !db.prepare(`UPDATE tasks SET reasoning=?,revision=revision+1
+        WHERE id=? AND thread=? AND project=? AND revision=?`).run(body.reasoning,id,thread,project,body.revision).changes) {
+      throw new Error("Task changed or unavailable. Check the current reasoning setting.");
+    }
+    return id;
+  }
+  if (body.action === "newTask" || body.action === "checkpoint") {
+    const title = field(body.title,"title",80,true);
+    const objective = field(body.objective ?? "","objective",2000);
+    const creating = body.action === "newTask";
+    const id = creating ? randomUUID() : field(body.id,"task",64,true);
+    if (db.prepare(`SELECT 1 FROM tasks WHERE thread=? AND project=? AND title=? COLLATE NOCASE AND id<>?`)
+        .get(thread,project,title,id)) throw new Error("Choose a distinct task name.");
+    if (creating) {
+      if (body.generalId !== undefined && body.generalId !== taskForSend(db,thread)) {
+        throw new Error("The project changed. Reopen the conversation before creating a task.");
+      }
+      db.prepare("INSERT INTO tasks(id,thread,project,title,objective) VALUES(?,?,?,?,?)")
+        .run(id,thread,project,title,objective);
+      return id;
+    }
+    const fields = ["progress","evidence","decisions","nextActions"].map(key=>field(body[key],key,2000));
+    if (!Number.isInteger(body.revision) || !db.prepare(`UPDATE tasks SET title=?,objective=?,progress=?,evidence=?,
+        decisions=?,nextActions=?,checkpointEdited=1,revision=revision+1 WHERE id=? AND thread=? AND project=? AND revision=?
+        AND (general=0 OR title=?)`).run(title,objective,...fields,id,thread,project,body.revision,title).changes) {
+      throw new Error("Task changed or unavailable. Reopen the checkpoint and try again.");
+    }
+    return id;
+  }
+
+  const facts = factsFor(db,thread,project);
+  if (body.action === "remember") {
+    const source = field(body.sourceTurnId,"source",64,true);
+    const text = field(body.text,"fact",500,true);
+    if (!db.prepare(`SELECT 1 FROM turns t JOIN tasks k ON k.id=t.taskId WHERE t.id=? AND t.thread=?
+      AND t.agent=t.thread AND t.status='completed' AND t.local=0 AND k.project=?`).get(source,thread,project)) {
+      throw new Error("Select a completed direct reply in this project.");
+    }
+    if (facts.length >= 16) throw new Error("Keep up to 16 facts per agent and project. Delete one first.");
+    const id = randomUUID();
+    db.prepare("INSERT INTO facts(id,sourceTurnId,text) VALUES(?,?,?)").run(id,source,text);
+    return id;
+  }
+  const id = field(body.id,"fact",64,true);
+  if (!facts.some(f=>f.id===id && f.revision===body.revision)) {
+    throw new Error("Fact changed or unavailable. Reopen Memory and try again.");
+  }
+  if (body.action === "forget") db.prepare("DELETE FROM facts WHERE id=?").run(id);
+  else if (body.action === "editFact") {
+    db.prepare("UPDATE facts SET text=?,revision=revision+1 WHERE id=?").run(field(body.text,"fact",500,true),id);
+  } else throw new Error("Unknown action.");
+  return id;
+}

@@ -185,7 +185,7 @@ function Choice({label,value,items,change}:{label:string;value:string;items:Reco
   </div>;
 }
 
-function Launch({installed,folder,home,busy,send}:{installed:AgentId[];folder?:string;home:string;busy:boolean;send:(body:object)=>void}) {
+function Launch({installed,folder,home,busy,send,objective}:{objective?:string;installed:AgentId[];folder?:string;home:string;busy:boolean;send:(body:object)=>void}) {
   const available=teamAgents.filter(a=>installed.includes(a));
   const saved=useCrewDefaults();
   const [custom,setCustom]=useState<Crew>();
@@ -194,7 +194,7 @@ function Launch({installed,folder,home,busy,send}:{installed:AgentId[];folder?:s
   const builder=crew.builder.agent, reviewer=crew.reviewer.agent;
   const canLaunch=saved!==undefined&&Object.values(crew).every(a=>validAssignment(a)&&installed.includes(a.agent));
   const [mode,setMode]=useState("auto");
-  const [goal,setGoal]=useState("");
+  const [goal,setGoal]=useState(objective ?? "");
   const [cwd,setFolder]=useState(shortPath(folder,home));
   const [memoryBusy,setMemoryBusy]=useState(true);
   const [install,setInstall]=useState(true);
@@ -583,7 +583,7 @@ function Board({classic,setClassic,m,busy,send,role,inspect,installed,posts,upda
   </div>;
 }
 
-export function Missions({close,installed,home,folder,initial,monitor}:{initial:string;monitor:ReturnType<typeof useMissionHistory>;close:()=>void;installed:AgentId[];home:string;folder?:string}) {
+export function Missions({close,installed,home,folder,initial,monitor,objective}:{objective?:string;initial:string;monitor:ReturnType<typeof useMissionHistory>;close:()=>void;installed:AgentId[];home:string;folder?:string}) {
   const [view,setView]=useState(initial);
   const {history,waiting,running,unavailable}=monitor;
   const [mission,setMission]=useState<Mission>();
@@ -648,7 +648,7 @@ export function Missions({close,installed,home,folder,initial,monitor}:{initial:
       <Village classic={classic} setClassic={setClassic} posts={[]} inspect={inspect} showQuestion={()=>{}}/>
       <div className="min-w-0 p-5" key={view}>
         {error&&<p className="mb-3" role="alert">{error}</p>}
-        {view==="new"?<Launch {...{installed,folder,home,busy,send}}/>:view==="list"?<>
+        {view==="new"?<Launch {...{installed,folder,home,busy,send,objective}}/>:view==="list"?<>
           {unavailable&&<p role="alert">Mission history unavailable. Check your local server.</p>}
           {!!history.length&&<p className="mission-note">{waiting} need attention · {running} running</p>}
           {history.length===0&&!error&&!unavailable&&<div className="space-y-3 py-3 text-center">

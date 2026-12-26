@@ -1,0 +1,234 @@
+# Persistent agents
+
+See the [Steps 6–9 roadmap](PLAN.md#next-steps) for local Codex validation, private deployment, lead-agent coordination and daily operations.
+
+**Learning the architecture?** Start with the [one-page system map](system-map.png), then open the [interactive field guide](field-guide.html) in a browser or read the [11-page PDF](field-guide.pdf). Follow a request through the worker, try the concurrency simulator and practice six interview questions. The examples run offline without model calls.
+
+An agent keeps its profile, saved notes, work queue and replies on one host. The worker starts a model call when a turn is ready. You can close the conversation and return to the result later. For work to continue while your laptop sleeps, run the app **and** the worker on an awake private server.
+
+| Question | Preview | Editable source |
+| --- | --- | --- |
+| Where do my messages, files and credentials go? | [Host architecture](architecture.png) | [Open in Excalidraw](architecture.excalidraw) |
+| What happens if I pause an agent, send a group message or restart the server? | [Turn lifecycle](lifecycle.png) | [Open in Excalidraw](lifecycle.excalidraw) |
+
+Download either source file and use **Open** in Excalidraw. Shapes, labels and connectors are editable.
+
+## Try a single agent
+
+1. Use Node 24 and install the app dependencies with `npm ci`. Start a development instance with `npm run dev -- -H 127.0.0.1 -p 4317`. For the installed Mac app, [rebuild the desktop bundle](../../README.md#set-up-on-another-mac) after updating the source.
+2. Open **Persistent agents** on desktop or **Agents** in the cloud view and create an agent named *Reviewer*. Select an authenticated CLI on this machine or configure a compatible chat endpoint below. With a CLI, choose an existing trusted repository by absolute path. Leave the folder blank to give the agent its own empty directory.
+3. In **Memory**, save a preference such as “Put the largest risk first.” Leave **Routine** disabled for the first run. To cap usage, turn on **Daily run limit** under **Profile** and choose a small number. Send “Review the README and identify one setup risk” to a CLI agent with a repository, or ask a chat agent a question using text you supply.
+4. Reopen the conversation after completion. The response should still be there. Change the model for a subsequent request to check that the profile, notes and chat remain accessible. A fresh provider call uses selected conversation context. Provider-specific sessions, caches and tool state do not migrate.
+
+Each live request can consume provider quota. For a local verification without sending a prompt to a real model, run `npm run test:agents` from the checkout.
+
+## Tasks and memory
+
+Each agent and room starts with **General**. Use **New task** to separate a workstream such as a release review from other conversations. Give it a unique name and an optional objective. The task selector switches between histories. **Activity** shows all attempts in this project for the selected agent or room. Choose a task name there to jump to a reply. Routines use General. Retrying a stopped or failed turn keeps its original task ID.
+
+Open **Checkpoint** to record progress, evidence, pending decisions and next actions. Each field accepts up to 2,000 characters. For example, save the test command and its result under Evidence, then put the unresolved release question under Pending decisions. The first completed turn supplies its prompt as the objective if you left it blank. You can revise or clear it. The latest completed reply is linked automatically. A failure or interruption leaves that reply in place. Use **Copy checkpoint** to copy the task ID, current fields and up to 1,500 characters of the latest reply with its source ID. Review the text before sharing.
+
+Choose **Remember** under a direct reply to save a project fact. Review or replace the suggested excerpt first. Open **Memory → Project facts** to correct a fact, delete it or visit its original reply, even in another task. Each agent can keep 16 facts of up to 500 characters each per project. A correction retains the original source. Deleting the fact removes it from future saved context. It leaves the original messages, earlier answers and already running calls intact. The same text may still appear in recent history or a checkpoint.
+
+A project is the resolved workspace folder on this host. Changing folders switches your visible tasks, turns and facts. Return to the original folder to reopen them. For rooms, the combination of members and their folders defines the project. Finish or stop pending direct and room turns before switching folders. Profile instructions and saved notes follow the agent between projects. Use project facts for folder-specific information.
+
+**Upgrading an existing installation** — stop the previous worker and web server and back up the database before starting the new version. The first open assigns each old conversation to General under its current folder or room configuration. Older records lack per-turn folder information. Verify the history before continuing a conversation that previously covered multiple projects.
+
+## Runtime settings
+
+Open **Runtime settings** in the Persistent agents sidebar. New workspaces start with Codex and **CLI only** enabled. Default CLI and model changes apply to newly created profiles. Existing agents keep their settings. Codex runs skip personal config.toml, so specify a model ID here to pin a particular model. CLIs still use their own credentials and quota.
+
+CLI only blocks the direct compatible API adapter across this workspace. To use it, disable CLI only and choose OpenAI compatible on the agent. There is no automatic API fallback. Existing installations with compatible agents keep their previous API access on upgrade. Before enabling CLI only, disable API routines and stop or finish pending API turns. Existing API chats stay readable. Change those agents to a CLI before sending new messages to them or their groups.
+
+**Maximum concurrent runs** sets a ceiling of 1–10 for the host’s persistent agent queue. The default is 10. Lowering it allows current runs to finish and delays new starts until there is room. The sidebar shows active and queued counts across conversations. A queue includes paused and capped agents.
+
+Restart any previously running worker when upgrading. Each private cloud workspace has independent preferences. See the [implementation plan](PLAN.md) for upcoming phases.
+
+## Automatic routing
+
+The composer previews each member’s provider, model and reason before sending. **Profile** is the manual provider and model override. An empty model means the CLI chooses its default at execution. Pin a model ID for reproducible comparisons. Changing providers can send saved context to a different service. Check the group membership, existing notes, history and any enabled routines before saving. A compatible endpoint may charge separately. The router never tries a different provider or model on failure.
+
+Select **Task status** or send `/status` to read the selected checkpoint, latest reply excerpt and pending counts immediately. With **Auto**, exact questions such as “status?” and “where did we leave off?” do the same. “git status” and requests with extra instructions go through normal routing. Lookups produce one local record even for a room. They work while paused, cost no attempts, and stay out of future model context, saved facts and the latest provider reply.
+
+**Task reasoning** persists across restarts and applies to future sends, including General routines. Auto uses [ordered rules](../../scripts/resident-routing.mjs) without a classification call.
+
+| Example | Codex choice |
+| --- | --- |
+| Investigate a race condition | High |
+| Review the README for setup risks, or a long prompt over 2,000 characters | Medium |
+| Summarize the test log | Low |
+| Other requests | CLI default |
+
+Choose **Provider default** to skip these rules and ordinary status matching. Choose low, medium or high to pin Codex effort. Other providers keep their defaults. The worker checks local `codex exec --help` before the first effort request. A missing flag or unsupported model setting can fail a run. Review the error, select a supported setting and submit a new message. Retry preserves the original choice. Older pending turns keep their original default effort.
+
+The composer catches some obvious requests for writes or unavailable filesystem tools. Text matching is only a convenience. Resident calls use restricted tools and cannot approve changes. Review writes in Missions. CLI children receive a limited environment for login and connectivity, excluding API keys and Deck service secrets. Use current CLIs with the resident flags in [the runner](../../scripts/agent-runner.mjs). Local help was checked with Codex 0.180.0 and Claude Code 2.1.355. Verify the CLI account and its billing configuration separately.
+
+Use **Helpful** or **Needs work** on a reply to record a local rating. Click again to clear it. Compare similar tasks in **Activity** by effort, duration excluding queue time and reported input/output tokens. Missing counts mean the adapter had no corresponding usage data. Tokens do not directly measure cost, remaining quota or quality. For an aggregate comparison on your own installation, run this read-only query against a backup of state.sqlite. No prompts or answers are selected.
+
+```sql
+SELECT provider, model, effort, reason, count(*) AS completed,
+       count(rating) AS rated, sum(rating = 1) AS helpful,
+       round(avg(durationMs)) AS mean_ms, count(inputTokens) AS with_input,
+       round(avg(inputTokens)) AS mean_input, round(avg(outputTokens)) AS mean_output
+FROM turns WHERE local = 0 AND status = 'completed'
+GROUP BY provider, model, effort, reason;
+```
+
+## Host and provider boundaries
+
+![Desktop and private server paths into the authenticated route, SQLite state, background worker and provider adapters](architecture.png)
+
+| Provider | Set up on the worker host | What it can use |
+| --- | --- | --- |
+| Codex | Install and sign in to `codex` under the worker account. Choose a supported model ID or leave it blank for the CLI default. | A read-only CLI run in the selected working directory. |
+| Claude Code | Install and sign in to `claude` under the worker account. Choose a supported model ID or use the CLI default. | Read-only repository inspection through the CLI. |
+| Compatible | Set `DECK_MODEL_URL` to the trusted API base including `/v1`, and supply `DECK_MODEL_KEY` through the host environment if required. Specify the exact model ID in the profile. | Chat context. This adapter provides no filesystem or terminal tools. |
+
+The compatible endpoint is a host setting shared by all agents that use this adapter. It must accept non-streaming POST requests at `/chat/completions` relative to the base, return text in `choices[0].message.content` and use HTTPS unless it runs on loopback. Keep keys out of the URL, chat, memory and repository. If you change a worker setting, restart the worker under the updated environment. A detached process retains the environment it inherited at startup.
+
+**One trusted operator per host.** A group consists of agents controlled by this operator. Everyone with access to the application can see the stored profiles. Separate folders organize work, while operating system permissions determine what the host account can access. A CLI may send file contents to its model provider. Use repositories you trust and keep credentials outside agent-readable files.
+
+| Context | Direct chat or routine | Group |
+| --- | --- | --- |
+| Agent instructions | Included | Included |
+| Saved memory notes | Included across this agent’s projects | Omitted |
+| Saved facts with source IDs | This agent and project, across tasks | Omitted |
+| Checkpoint | Selected task, or General for routines | Shared room task only |
+| Conversation history | Recent completed turns from this task | Recent completed turns from this room task, including other members’ replies |
+| Workspace access | Depends on provider | Same provider permissions |
+
+Each fresh model invocation receives the checkpoint and up to 30 completed turns from the same task. The adapter fits them into 32,000 characters of history, trimming individual past prompts to 4,000 characters and replies to 8,000. The full conversation remains on disk. Checkpoints and facts have separate limits and remain available when the original messages fall outside the history window. Switching models keeps this context. Native CLI session resume remains disabled.
+
+Review instructions, workspaces and the providers used by every member before creating a group. Information already in a room can reach the next member’s model. Editing notes does not erase prior answers. The worker reads saved context at launch. Project facts are saved only when you choose **Remember**.
+
+## Automatic startup
+
+By default, [server startup](../../src/instrumentation.ts) and authorized agent requests check whether [a worker needs to wake](../../src/lib/server/resident-worker.ts). While the server is up, it also checks every 30 seconds, even with no open browser. Agent Deck starts a detached worker for pending work and active routines. It exits after about 60 idle seconds without eligible work or an active schedule. An idle dashboard can therefore show no live worker. Opening a chat alone does not consume a model call.
+
+To keep routines running through web service restarts and recover from a worker crash independently, supervise the worker as described below. Set `DECK_MANAGED_WORKER=1` only when you provide that separate service. It disables automatic worker startup.
+
+## Private server and restart setup
+
+Follow the [private server instructions](../../README.md#private-server-setup) for the single-user host, loopback server and Tailscale Serve. Use persistent local disk. The cloud workspace is a checkout on that server. It does not mirror uncommitted files from your Mac.
+
+For the original shared-database mode, run the web app and worker as two services under the same unprivileged account, from the same application checkout. Use matching environment settings for both. A service manager must supply its own environment and PATH, including the authenticated CLI binaries. Keep `DECK_PREVIEW` unset on the private server.
+
+```sh
+# Example shared service environment. Replace the paths, login and hostname.
+export DECK_MANAGED_WORKER=1
+export DECK_WORKSPACE="$HOME/projects/my-project"
+export DECK_LOGIN="you@example.com"
+export DECK_HOST="deck.example.ts.net"
+export DECK_RESIDENTS_DIR="$HOME/.local/share/agent-deck/my-project"
+```
+
+| Service | Start command | Responsibility |
+| --- | --- | --- |
+| Web | `npm run cloud:start` | Serves the application on loopback port 4329 and reads or updates agent state. |
+| Worker | `npm run agents:worker` | Executes jobs and checks schedules without needing an open browser. |
+
+Start both at boot. A foreground worker waits if a detached worker already owns the database. To test cloud mode locally in a clean shell without those production environment variables, run `DECK_WORKSPACE="$HOME/projects/my-project" npm run cloud:preview` with a real checkout. Keep preview on the host.
+
+The private server trusts the identity header supplied by Tailscale Serve. Keep port 4329 on loopback, restrict shell access to trusted users and avoid exposing the server through a public proxy. From the host, the following request **without a proxy identity** should return `403` on the production cloud configuration.
+
+```sh
+curl -s -o /dev/null -w '%{http_code}\n' -H 'x-agent-deck: 1' http://127.0.0.1:4329/api/residents
+```
+
+## Delegating a task
+
+In a direct conversation choose **Delegate**, write the brief and select up to three other agents with the same resolved workspace. Review each provider, model and effort before approving the runs. On desktop, separate default folders are different projects. Select the same trusted repository in the helpers’ profiles first.
+
+Each helper receives a new task containing the brief. Its own instructions, notes and project facts apply. The parent’s history, checkpoint and notes stay with the parent. Follow progress beside **Delegate**, open a helper to inspect or stop a run, then choose **Parent task** to return. Review the answer and add useful evidence to the parent checkpoint yourself. No automatic synthesis call, recursive delegation or permission to write is granted.
+
+The queue enforces one pending assignment per helper per parent task, three pending assignments total per parent task, and one level of delegation. Paused and quota-limited turns occupy a slot. Retries preserve the original route, link and limits. An independent follow-up in the child task does not replace its linked result. Changing a participant’s folder hides unrelated history and disables navigation across projects. Complete or stop outstanding delegations before switching.
+
+## Choose a host
+
+Set `DECK_RESIDENT_HOSTS` on the web process to a comma-separated list of trusted private HTTPS origins, for example `https://build.example.ts.net,https://review.example.ts.net`. Restart the app and use **Choose host** in the sidebar. The selected site opens in a separate browser tab with its own authentication. Open **Agents** there. The current host keeps its profiles, messages, drafts and queue. The picker sends no cookies from Agent Deck, task parameters or worker credential to the destination. Browser credentials for the destination still apply. Each installation has an independent capacity limit and workspace. There is no remote filesystem mount or history replication.
+
+## Supervised outbound worker
+
+The original desktop and shared-database worker modes remain available. The optional Linux systemd templates run both processes on **one private host** using separate service accounts. The [web service](systemd/agent-deck-web.service) alone opens SQLite. The [runner](systemd/agent-deck-worker.service) polls the web service over IPv4 loopback and never opens a listening port. Do not run the original worker against the same database in this mode.
+
+1. Start with the private network and login setup above. Use a trusted, dedicated machine with persistent local storage. Adapt both unit files to your Node 24 path, checkout and accounts. The examples use `deck` for the web service and existing interactive cloud terminals, and `deck-runner` for persistent jobs. Both read the app at `/srv/agent-deck` and the same project at `/srv/project`. The runner sees the project read-only, has a private temporary directory and has no access to the web service’s state directory. Keep unrelated repositories and secrets out of its readable paths. Filesystem permissions still determine what it can read.
+2. Build from the app directory with `npm ci` and `npm run build`. Copy the static assets with `cp -R public .next/standalone/` and `cp -R .next/static .next/standalone/.next/`. Repeat after each build. Keep service secrets outside the app checkout. The templates start the generated standalone server on 127.0.0.1 port 4329.
+3. Keep `/var/lib/agent-deck` on persistent disk outside the project. To retain an existing installation, use its original data root and canonical workspace, adjust the unit paths and permissions, and back up the database first. Stop old workers before migration. The runner needs its own CLI login under `HOME=/var/lib/agent-deck-runner`. Verify that its account and selected CLI can read the project. The optional root-controlled `/etc/agent-deck/provider.env` is only for explicitly configured provider settings. Leave it absent for the default CLI setup.
+4. Create `/etc/agent-deck/web.env` with `DECK_LOGIN` and `DECK_HOST` as above, one assignment per line without `export`. Leave `DECK_PREVIEW` unset. Keep the web listener on loopback behind the private identity proxy. The templates set both `DECK_MANAGED_WORKER=1` and `DECK_OUTBOUND_WORKER=1`.
+5. Generate a fresh token per installation. From a privileged setup shell with a protected `/etc/agent-deck` directory, the following creates a **new** file without printing or replacing an existing secret.
+
+```sh
+node -e 'const token = require("node:crypto").randomBytes(32).toString("base64url")
+require("node:fs").writeFileSync("/etc/agent-deck/worker.token", token, {mode: 0o600, flag: "wx"})'
+chown root:deck /etc/agent-deck/worker.token
+chmod 0640 /etc/agent-deck/worker.token
+```
+
+6. Use a systemd release supporting `LoadCredential` and the `%d` credential directory. The worker reads its private copy at startup and the server rechecks the source file on every request. Keep both token files private and outside the project. The worker accepts only `http://127.0.0.1:<port>` as `DECK_WORKER_URL` and refuses redirects. Keep Node environment proxy routing off. Install the reviewed units in `/etc/systemd/system/` and validate them on the target before enabling them.
+
+```sh
+systemd-analyze verify /etc/systemd/system/agent-deck-{web,worker}.service
+systemctl daemon-reload
+systemctl enable --now agent-deck-web.service agent-deck-worker.service
+systemctl status agent-deck-web.service agent-deck-worker.service
+```
+
+Check that the sidebar reports **Outbound worker** and **Worker online**, that an unauthenticated user request gets 403, and that the runner cannot modify the checkout. Use **Task status** to check saved state without spending quota. Verify persistence after an actual reboot on the chosen host before relying on unattended operation. A local preview cannot establish host uptime, disk durability or network policy.
+
+### Outbound recovery
+
+- The worker reports progress, usage and results roughly once per second. The server uses the existing worker lease and transactionally enforces capacity, sequencing, quotas and pauses. Multiple tabs or duplicate polls cannot multiply launches.
+- A lost acknowledgement can resend the same completion. The server settles it once. Missing assignments or uncertain attempts fail for manual review. A stop can discard a late answer but cannot undo quota use.
+- A prolonged disconnect or sleep causes the worker to abort outstanding calls after 12 seconds without acknowledgement. A replacement can take over after the 20-second lease expires. The supervisor retries startup. Pending jobs persist. The next successful takeover marks abandoned running jobs failed or stopped. Inspect provider activity before retrying.
+- To revoke access, remove the web service’s token file and stop the worker service. The next authenticated poll fails closed. For rotation, atomically replace the file with a fresh token using the same permissions and restart the runner to load it. A 403 indicates an authentication or configuration failure. A 409 can mean a competing lease, a stale poll or a different workspace. Check both services’ logs and paths before restarting.
+
+## Turn lifecycle
+
+![Direct messages, ordered group replies and interval routines flow through the worker queue to completed, failed or stopped attempts](lifecycle.png)
+
+Up to ten independent read-only turns can run together, even in a shared cloud checkout. Each agent handles one turn at a time across direct messages, rooms and routines. Replies in a thread run in order. A paused, capped or quota-limited member can hold later room replies until its turn runs or you stop it. Repository writes still require a separate Mission.
+
+Opening more tabs does not increase capacity. The web service coordinates worker startup in SQLite and a single worker holds the lease for this database. Separate installations do not share a counter. The worker admits up to two new runs per second. It holds new starts during elevated macOS memory pressure. On other hosts, or if pressure information is unavailable, it reserves 512 MiB and budgets another 256 MiB of available memory per new launch in the batch. These estimates cannot guarantee peak usage. Active turns continue during a hold, and the worker checks again automatically.
+
+The queue pins the provider, model and reasoning at submission. The worker checks them against provider policy and verifies the profile still matches the queued provider and model. Stop queued turns before changing the provider, model or working folder. A change to instructions or notes can affect pending requests.
+
+- **Direct chat** creates one turn. A repeated send carrying the same request ID and payload does not enqueue a second copy.
+- **Groups** accept 2–8 distinct agents. Each user message queues one response per member in the chosen order. Replies do not automatically start another round.
+- **Routine** schedules one prompt per agent on an interval from 15 minutes to 365 days. The first run is due one interval after saving. A 24-hour interval measures elapsed time and may shift relative to the local clock. Editing the interval or routine prompt replaces the schedule and cancels queued copies of the old routine. Missed intervals collapse into at most one run. A pending routine or exhausted budget skips that interval.
+- **Pause** holds future launches. **Resume** allows eligible work to run. Use **Stop** on a specific turn to cancel queued work or interrupt work already running. A stop cannot reverse provider usage.
+- **Daily run limit** is off for new agents. Existing profiles retain their saved limits. Opt in to allow 1–100 attempts per agent per UTC day. The counter includes direct messages, routines, group turns, retries and launches that later fail or stop. Waiting in the queue costs no attempts. Changing the limit preserves the count. Capped messages wait for the next UTC day or a change to the limit. A single attempt can consume a variable number of tokens or tool calls. Use provider controls for a monetary ceiling.
+- **Provider quota** is separate from daily attempts. When the worker recognizes a CLI quota rejection or a compatible endpoint returns HTTP 429, that attempt fails. Other queued work for the same provider waits across worker restarts. The wait defaults to five minutes. A usable HTTP Retry-After or Claude reset time sets the wait between one second and seven days. Other providers can continue independently. Unknown CLI errors may appear as ordinary failures.
+- **Retry** creates a new attempt for a failed or stopped turn with the original routing. If the provider or model has changed, review the new target and send a fresh message. Inspect the previous error and provider activity first. A process can exit after a provider accepted work but before an answer reached SQLite.
+
+The worker renews a lease in SQLite about once a second. An attempt times out after 15 minutes. A replacement worker can take over after 20 seconds without a heartbeat. It marks interrupted attempts failed and previously cancelled attempts stopped. It does not automatically replay an uncertain provider call.
+
+On desktop, choose **Draft mission** under an answer to open a mission draft with the reply as its objective. Review the objective and select a trusted Git repository before starting. An agent’s default empty folder is usually unsuitable for a mission.
+
+## State, recovery and implementation status
+
+State lives in `state.sqlite` inside the configured data directory. The default root is `~/Library/Application Support/Agent Deck/residents-v1`. Desktop uses `local`. Cloud uses `cloud-<hash>` derived from the resolved workspace path. An explicit `DECK_RESIDENTS_DIR` changes the root only. The `local` or `cloud-<hash>` suffix still applies. Use a separate absolute directory for every deployment, outside repositories. Do not point different hosts or workspaces at the same database.
+
+The database contains sensitive text. Protect the directory and its backups. Use SQLite’s online backup mechanism or shut down both services and any detached worker before copying the entire directory, including the write-ahead log and any default agent folders. Back up external repositories separately.
+
+| Symptom | Check |
+| --- | --- |
+| No agents after restarting | Verify the account, home directory, resolved workspace path and data directory in both services. A different path selects a different database. |
+| A turn stays queued | Check host capacity, memory pressure, provider wait time, worker availability, agent pause state, UTC run count and earlier pending work in the room. |
+| A turn failed after a restart | Inspect the prior attempt, verify the provider is available and retry deliberately. |
+| A model works interactively but fails under supervision | Check service PATH, CLI login, model ID, endpoint and key as the service account. |
+| A routine did not run | Check the host was awake, its worker had the right environment, and the routine was enabled and eligible under the daily cap. |
+
+### Code map
+
+| Component | Implementation |
+| --- | --- |
+| Agent profiles, room selection, history, activity and controls | [React view](../../src/components/residents.tsx) and [types](../../src/lib/residents.ts) |
+| Request authorization, snapshots and commands | [Route handler](../../src/app/api/residents/route.ts) and [cloud access checks](../../src/lib/server/cloud-access.ts) |
+| Task selection, checkpoints and project facts | [Task controls](../../src/components/resident-tasks.tsx) and [task storage](../../scripts/resident-tasks.mjs) |
+| Durable queue, worker lease, schedules and state transitions | [Runtime](../../scripts/residents.mjs) |
+| Delegation and host selection | [Controls](../../src/components/resident-delegation.tsx) and [task links](../../scripts/resident-delegation.mjs) |
+| Outbound polling | [Machine route](../../src/app/api/residents/worker/route.ts), [authentication](../../scripts/resident-broker.mjs), [runner](../../scripts/resident-outbound.mjs) and [shared execution](../../scripts/resident-execution.mjs) |
+| Model invocation and context assembly | [Provider adapters](../../scripts/resident-provider.mjs) |
+| Regression checks | [Runtime tests](../../scripts/test-residents.mjs), [provider tests](../../scripts/test-resident-provider.mjs), [task and memory tests](../../scripts/test-resident-tasks.mjs) and [shared-checkout load test](../../scripts/test-resident-load.mjs) |
+
+Repository writes remain in the existing Mission workflow. The cloud view runs on a server you supply. Provisioning virtual computers, sharing the app across human accounts, browser control and syncing agents between machines remain outside this implementation.

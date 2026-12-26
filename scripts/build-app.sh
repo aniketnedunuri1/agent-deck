@@ -12,7 +12,7 @@ rm -rf "$STAGE" && mkdir -p "$STAGE"
 cp desktop/main.cjs desktop/preload.cjs desktop/package.json "$STAGE/"
 cp -R .next/standalone "$STAGE/server"
 mkdir -p "$STAGE/server/scripts"
-cp scripts/{browser-recheck,agent-runner,mission-board,mission-capacity,mission-quota,mission-worker,team-worker,verification,qa-plan}.mjs "$STAGE/server/scripts/"
+cp scripts/{browser-recheck,residents,resident-tasks,resident-delegation,resident-execution,resident-routing,resident-provider,agent-runner,mission-board,mission-capacity,mission-quota,mission-worker,team-worker,verification,qa-plan}.mjs "$STAGE/server/scripts/"
 # The detached worker loads Playwright dynamically, outside Next's dependency trace.
 mkdir -p "$STAGE/server/node_modules/playwright-core"
 cp -R node_modules/playwright-core/. "$STAGE/server/node_modules/playwright-core/"
@@ -29,6 +29,10 @@ npx @electron/packager "$STAGE" "Agent Deck" \
   --extend-info=desktop/Info.extra.plist \
   --no-prune --asar=false
 
+if [[ "${1:-}" == "--no-install" ]]; then
+  echo "Built: $PWD/dist/Agent Deck-darwin-$ARCH/Agent Deck.app"
+  exit 0
+fi
 mkdir -p ~/Applications
 rm -rf ~/Applications/"Agent Deck.app"
 cp -R "dist/Agent Deck-darwin-$ARCH/Agent Deck.app" ~/Applications/

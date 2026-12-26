@@ -33,7 +33,13 @@ export async function POST(request: Request) {
   if (!allowed(request)) return reply({ error: "Access denied" }, 403);
   let id: string;
   try {
-    id = mutate(await request.json());
+    const command = await request.json();
+    // Reject old tabs that cannot confirm which runtime the operator saw.
+    if ((command?.action === "send" && !Array.isArray(command.expectedRoutes)) ||
+        (command?.action === "edit" && !command.expectedRoute)) {
+      return reply({ error: "Reload Agent Deck and review the current provider before continuing." }, 409);
+    }
+    id = mutate(command);
   } catch (error) {
     return reply({ error: error instanceof Error ? error.message : "Invalid request" }, 400);
   }

@@ -47,8 +47,8 @@ export function installTasks(db) {
   db.exec(`UPDATE turns SET taskId=(SELECT id FROM tasks WHERE thread=turns.thread AND general=1)`);
 }
 
-const taskFields = `id,thread,title,objective,progress,evidence,decisions,nextActions,revision,
-  (SELECT t.id FROM turns t WHERE t.taskId=tasks.id AND t.status='completed'
+const taskFields = `id,thread,title,objective,progress,evidence,decisions,nextActions,revision,reasoning,
+  (SELECT t.id FROM turns t WHERE t.taskId=tasks.id AND t.status='completed' AND t.local=0
    ORDER BY t.rowid DESC LIMIT 1) AS latestTurnId`;
 
 export function tasksFor(db, thread, project) {
@@ -85,6 +85,15 @@ export function taskContext(db, turn) {
 export function changeTask(db, body, field) {
   const thread = field(body.thread,"thread",64,true);
   const project = projectFor(db,thread);
+  if (body.action === "reasoning") {
+    const id = field(body.id,"task",64,true);
+    if (!["auto","default","low","medium","high"].includes(body.reasoning)) throw new Error("Invalid reasoning setting.");
+    if (!Number.isInteger(body.revision) || !db.prepare(`UPDATE tasks SET reasoning=?,revision=revision+1
+        WHERE id=? AND thread=? AND project=? AND revision=?`).run(body.reasoning,id,thread,project,body.revision).changes) {
+      throw new Error("Task changed or unavailable. Check the current reasoning setting.");
+    }
+    return id;
+  }
   if (body.action === "newTask" || body.action === "checkpoint") {
     const title = field(body.title,"title",80,true);
     const objective = field(body.objective ?? "","objective",2000);
@@ -102,7 +111,7 @@ export function changeTask(db, body, field) {
     }
     const fields = ["progress","evidence","decisions","nextActions"].map(key=>field(body[key],key,2000));
     if (!Number.isInteger(body.revision) || !db.prepare(`UPDATE tasks SET title=?,objective=?,progress=?,evidence=?,
-        decisions=?,nextActions=?,revision=revision+1 WHERE id=? AND thread=? AND project=? AND revision=?
+        decisions=?,nextActions=?,checkpointEdited=1,revision=revision+1 WHERE id=? AND thread=? AND project=? AND revision=?
         AND (general=0 OR title=?)`).run(title,objective,...fields,id,thread,project,body.revision,title).changes) {
       throw new Error("Task changed or unavailable. Reopen the checkpoint and try again.");
     }
@@ -114,7 +123,7 @@ export function changeTask(db, body, field) {
     const source = field(body.sourceTurnId,"source",64,true);
     const text = field(body.text,"fact",500,true);
     if (!db.prepare(`SELECT 1 FROM turns t JOIN tasks k ON k.id=t.taskId WHERE t.id=? AND t.thread=?
-      AND t.agent=t.thread AND t.status='completed' AND k.project=?`).get(source,thread,project)) {
+      AND t.agent=t.thread AND t.status='completed' AND t.local=0 AND k.project=?`).get(source,thread,project)) {
       throw new Error("Select a completed direct reply in this project.");
     }
     if (facts.length >= 16) throw new Error("Keep up to 16 facts per agent and project. Delete one first.");

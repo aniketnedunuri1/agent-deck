@@ -7,6 +7,7 @@ import { homedir, totalmem } from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as sleep } from "node:timers/promises";
+import { routePrompt } from "./resident-routing.mjs";
 import { changeTask, ensureGeneral, factsFor, installTasks, projectFor, taskContext, taskForSend, tasksFor } from "./resident-tasks.mjs";
 
 const cloud = process.env.DECK_WORKSPACE && realpathSync(process.env.DECK_WORKSPACE);
@@ -19,7 +20,7 @@ const leaseMs = 20_000;
 const maxSlots = 10;
 const MiB = 1024 ** 2;
 const day = now => new Date(now).toISOString().slice(0,10);
-const turnFields = "id,thread,taskId,agent,prompt,answer,source,status,activity,error,createdAt,provider,model";
+const turnFields = "id,thread,taskId,agent,prompt,answer,source,status,activity,error,createdAt,provider,model,effort,reason,local,durationMs,inputTokens,outputTokens,rating";
 
 function open() {
   mkdirSync(dataDir, { recursive: true, mode: 0o700 });
@@ -54,6 +55,27 @@ function open() {
   if (!db.prepare("SELECT 1 FROM pragma_table_info('turns') WHERE name='taskId'").get()) {
     try { transaction(db,()=>installTasks(db)); }
     catch (error) { db.close(); throw error; }
+  }
+  const missing = (table,column) => !db.prepare("SELECT 1 FROM pragma_table_info(?) WHERE name=?").get(table,column);
+  if (missing("tasks","reasoning") || missing("turns","effort")) {
+    try {
+      transaction(db,()=>{
+        if (missing("tasks","reasoning")) db.exec(`
+          ALTER TABLE tasks ADD COLUMN reasoning TEXT NOT NULL DEFAULT 'auto';
+          ALTER TABLE tasks ADD COLUMN checkpointEdited INTEGER NOT NULL DEFAULT 0;
+          UPDATE tasks SET checkpointEdited=1 WHERE revision>0;
+        `);
+        if (missing("turns","effort")) db.exec(`
+          ALTER TABLE turns ADD COLUMN effort TEXT NOT NULL DEFAULT '';
+          ALTER TABLE turns ADD COLUMN reason TEXT NOT NULL DEFAULT 'Original profile';
+          ALTER TABLE turns ADD COLUMN local INTEGER NOT NULL DEFAULT 0;
+          ALTER TABLE turns ADD COLUMN durationMs INTEGER;
+          ALTER TABLE turns ADD COLUMN inputTokens INTEGER;
+          ALTER TABLE turns ADD COLUMN outputTokens INTEGER;
+          ALTER TABLE turns ADD COLUMN rating INTEGER;
+        `);
+      });
+    } catch (error) { db.close(); throw error; }
   }
   return db;
 }
@@ -154,28 +176,70 @@ function profile(input, id, previousLimit=null) {
   return {name, instructions, memory, routine, intervalMinutes, provider, model, dailyLimit, folder:realpathSync(/* turbopackIgnore: true */ folder)};
 }
 
-function enqueue(db, thread, members, prompt, source, now, request=randomUUID(), requestedTask) {
+function checkRoute(profile, expected) {
+  check(expected?.provider === profile.provider && expected.model === profile.model,
+    "The provider or model changed. Review the profile before continuing.");
+}
+
+function statusText(db, thread, taskId) {
+  const {task} = taskContext(db,{thread,taskId});
+  const counts = db.prepare(`SELECT status,count(*) AS n FROM turns WHERE taskId=?
+    AND status IN ('queued','running') GROUP BY status`).all(taskId);
+  return [task.title, counts.map(c=>c.n+" "+c.status).join(" · ") || "No pending turns",
+    ...[["Objective",task.objective],["Progress",task.progress],["Evidence",task.evidence],
+      ["Pending decisions",task.decisions],["Next actions",task.nextActions],
+      ["Latest reply · "+task.latestTurnId,task.latestAnswer]]
+      .filter(([,value])=>value).map(([label,value])=>label+"\n"+value),
+    !task.latestTurnId && "No completed replies yet."].filter(Boolean).join("\n\n");
+}
+
+function enqueue(db, thread, members, prompt, source, now, request=randomUUID(), requestedTask, options={}, retry) {
   const taskId = taskForSend(db,thread,requestedTask);
   const prior = db.prepare("SELECT thread,prompt,taskId FROM turns WHERE request=?").get(request);
   if (prior) {
     check(prior.thread === thread && prior.taskId === taskId && prior.prompt === prompt,"Request ID was already used.");
     return;
   }
+  const {reasoning} = db.prepare("SELECT reasoning FROM tasks WHERE id=?").get(taskId);
+  const {expectedRoutes} = options;
+  if (expectedRoutes !== undefined) {
+    check(Array.isArray(expectedRoutes) && expectedRoutes.length === members.length && options.reasoning === reasoning,
+      "Task routing changed. Review the selection and try again.");
+  }
   const cliOnly = settings(db).cliOnly;
-  const insert = db.prepare(`INSERT INTO turns(id,thread,taskId,agent,request,prompt,source,createdAt,provider,model)
-    SELECT ?,?,?,id,?,?,?,?,json_extract(profile,'$.provider'),json_extract(profile,'$.model') FROM agents WHERE id=?`);
-  for (const agent of members) {
-    if (cliOnly) {
-      check(!db.prepare("SELECT 1 FROM agents WHERE id=? AND json_extract(profile,'$.provider')='compatible'").get(agent),
-        "CLI only is enabled. Switch the API agent to a CLI before sending.");
+  const insert = db.prepare(`INSERT INTO turns(id,thread,taskId,agent,request,prompt,source,createdAt,provider,model,
+    effort,reason,local,status,answer,error) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
+  for (const [index,agent] of members.entries()) {
+    const profile = JSON.parse(db.prepare("SELECT profile FROM agents WHERE id=?").get(agent).profile);
+    if (expectedRoutes) {
+      check(expectedRoutes[index]?.id === agent,"Group membership changed.");
+      checkRoute(profile,expectedRoutes[index]);
     }
-    check(insert.run(randomUUID(),thread,taskId,request,prompt,source,now,agent).changes === 1,"Agent not found.");
+    if (retry) checkRoute(profile,retry);
+    const route = retry || routePrompt(profile,prompt,reasoning);
+    if (route.local) {
+      // One snapshot per request, even in rooms. Never seed context or consume a run.
+      insert.run(randomUUID(),thread,taskId,agent,request,prompt,source,now,profile.provider,"",
+        "",route.reason,1,"completed",statusText(db,thread,taskId),"");
+      return;
+    }
+    check(!cliOnly || profile.provider !== "compatible","CLI only is enabled. Switch the API agent to a CLI before sending.");
+    if (route.blocked && source !== "routine") throw new Error(route.blocked);
+    insert.run(randomUUID(),thread,taskId,agent,request,prompt,source,now,profile.provider,profile.model,
+      route.effort,route.reason,0,route.blocked ? "failed":"queued","",route.blocked || "");
   }
 }
 
 function apply(db, body, now) {
   const {action} = body ?? {};
-  if (["newTask","checkpoint","remember","editFact","forget"].includes(action)) return changeTask(db,body,field);
+  if (action === "rate") {
+    const id = field(body.id,"turn",64,true);
+    check([1,-1,null].includes(body.rating),"Invalid rating.");
+    check(db.prepare("UPDATE turns SET rating=? WHERE id=? AND local=0 AND status='completed'").run(body.rating,id).changes,
+      "Choose a completed provider reply.");
+    return id;
+  }
+  if (["reasoning","newTask","checkpoint","remember","editFact","forget"].includes(action)) return changeTask(db,body,field);
   if (action === "settings") {
     const {provider,model,cliOnly,maxConcurrent=ceiling(db)} = body.settings ?? {};
     check(["codex","claude"].includes(provider) && typeof cliOnly === "boolean","Invalid CLI settings.");
@@ -197,6 +261,7 @@ function apply(db, body, now) {
     const row = db.prepare("SELECT * FROM agents WHERE id=?").get(id);
     check(action === "create" || row,"Agent not found.");
     const prev = row && resident(row,now);
+    if (prev && body.expectedRoute !== undefined) checkRoute(prev,body.expectedRoute);
     const next = profile(body.profile,id,prev?.dailyLimit);
     check(next.provider !== "compatible" || !settings(db).cliOnly,
       "CLI only is enabled. Choose Codex or Claude Code.");
@@ -241,7 +306,7 @@ function apply(db, body, now) {
     check(typeof body.requestId === "string" && /^[\w-]{8,100}$/.test(body.requestId),"Missing or invalid request ID.");
     const room = db.prepare("SELECT members FROM rooms WHERE id=?").get(thread);
     const taskId = body.taskId===undefined ? undefined : field(body.taskId,"task",64,true);
-    enqueue(db,thread,room ? JSON.parse(room.members) : [thread],prompt,room ? "group" : "user",now,body.requestId,taskId);
+    enqueue(db,thread,room ? JSON.parse(room.members) : [thread],prompt,room ? "group" : "user",now,body.requestId,taskId,body);
     return thread;
   }
   if (action === "pause" || action === "resume") {
@@ -258,7 +323,7 @@ function apply(db, body, now) {
       // the original turn's Retry button silently stop working forever.
       const prefix = "retry:" + t.id + ":";
       if (!db.prepare("SELECT 1 FROM turns WHERE request GLOB ? AND status IN ('queued','running')").get(prefix+"*")) {
-        enqueue(db,t.thread,[t.agent],t.prompt,t.source,now,prefix + randomUUID(),t.taskId);
+        enqueue(db,t.thread,[t.agent],t.prompt,t.source,now,prefix + randomUUID(),t.taskId,{},t);
       }
     } else {
       check(["queued","running","stopped"].includes(t.status),"Turn is no longer active.");
@@ -335,7 +400,7 @@ function schedule(db, now) {
 // All resident adapters are read-only or chat-only. The checkout isn't a
 // lock. Agent and thread ordering apply across every source of work.
 function candidate(db, now) {
-  return db.prepare(`SELECT t.id AS job,t.taskId,t.thread,t.agent,a.* FROM turns t JOIN agents a ON t.agent=a.id
+  return db.prepare(`SELECT t.id AS job,t.taskId,t.thread,t.agent,t.provider,t.model,t.prompt,a.* FROM turns t JOIN agents a ON t.agent=a.id
     WHERE t.status='queued' AND a.paused=0
     AND (a.runDay IS NOT ? OR json_extract(a.profile,'$.dailyLimit') IS NULL
       OR a.attempts < json_extract(a.profile,'$.dailyLimit'))
@@ -355,15 +420,21 @@ function claim(db, now) {
     db.prepare("UPDATE turns SET status='failed',error='API blocked by CLI only policy.' WHERE id=?").run(row.job);
     return;
   }
+  const {blocked} = routePrompt(agent,row.prompt,"default");
+  if (agent.provider !== row.provider || agent.model !== row.model || blocked) {
+    db.prepare("UPDATE turns SET status='failed',error=? WHERE id=?")
+      .run(blocked || "Queued runtime changed. Review the profile before resubmitting.",row.job);
+    return;
+  }
   const context = taskContext(db,row);
   if (!context) {
     db.prepare("UPDATE turns SET status='failed',error='Task unavailable in this project.' WHERE id=?").run(row.job);
     return;
   }
-  const turn = db.prepare(`UPDATE turns SET status='running',activity='Starting…',provider=?,model=?
-    WHERE id=? RETURNING ${turnFields}`).get(agent.provider,agent.model,row.job);
+  const turn = db.prepare(`UPDATE turns SET status='running',activity='Starting…'
+    WHERE id=? RETURNING ${turnFields}`).get(row.job);
   db.prepare("UPDATE agents SET runDay=?, attempts=? WHERE id=?").run(day(now),++agent.runsToday,agent.id);
-  const history = db.prepare(`SELECT ${turnFields} FROM turns WHERE taskId=? AND status='completed'
+  const history = db.prepare(`SELECT ${turnFields} FROM turns WHERE taskId=? AND status='completed' AND local=0
     ORDER BY rowid DESC LIMIT 30`).all(turn.taskId).reverse();
   const agentNames = Object.fromEntries(db.prepare("SELECT id,json_extract(profile,'$.name') AS name FROM agents")
     .all().map(a=>[a.id,a.name]));
@@ -386,9 +457,15 @@ async function perform(db, work, controller, runTurn, now) {
         .run(stamp + " UTC  " + activity.slice(0,100),turn.id);
     }
   };
+  const started = now();
+  let inputTokens = null, outputTokens = null;
+  const onUsage = usage => {
+    if (Number.isSafeInteger(usage?.inputTokens) && usage.inputTokens >= 0) inputTokens = usage.inputTokens;
+    if (Number.isSafeInteger(usage?.outputTokens) && usage.outputTokens >= 0) outputTokens = usage.outputTokens;
+  };
   let answer = "", error = "", limitedUntil = 0;
   try {
-    const text = await runTurn({...work,signal,onActivity});
+    const text = await runTurn({...work,signal,onActivity,onUsage});
     signal.throwIfAborted();
     check(typeof text === "string" && text.trim(),"The provider returned an empty response.");
     answer = text;
@@ -403,13 +480,14 @@ async function perform(db, work, controller, runTurn, now) {
   }
   transaction(db, () => {
     const result = db.prepare(`UPDATE turns SET status=CASE WHEN cancelled THEN 'stopped' ELSE ? END,
-      answer=CASE WHEN cancelled THEN '' ELSE ? END,error=CASE WHEN cancelled THEN '' ELSE ? END
-      WHERE id=? AND status='running' RETURNING status`).get(error ? "failed":"completed",answer,error,turn.id);
+      answer=CASE WHEN cancelled THEN '' ELSE ? END,error=CASE WHEN cancelled THEN '' ELSE ? END,
+      durationMs=?,inputTokens=?,outputTokens=?
+      WHERE id=? AND status='running' RETURNING status`).get(error ? "failed":"completed",answer,error,Math.max(0,now()-started),inputTokens,outputTokens,turn.id);
     // Only the first successful request may seed an empty checkpoint.
     // A stopped prompt and a deliberately cleared objective stay out.
     if (result?.status === "completed" && !work.task.latestTurnId) {
       db.prepare(`UPDATE tasks SET objective=?,revision=revision+1
-        WHERE id=? AND objective='' AND revision=0`).run(turn.prompt.slice(0,2000),turn.taskId);
+        WHERE id=? AND objective='' AND checkpointEdited=0`).run(turn.prompt.slice(0,2000),turn.taskId);
     }
     if (limitedUntil && result?.status === "failed") {
       db.prepare(`INSERT INTO providerLimits VALUES(?,?) ON CONFLICT(provider)

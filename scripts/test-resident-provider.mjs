@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
 import { runTurn } from "./resident-provider.mjs";
@@ -28,27 +28,39 @@ test("compatible endpoint gets bounded, thread-specific context and the selected
     requests.push({url:req.url, authorization:req.headers.authorization, ...JSON.parse(body)});
     if (requests.length === 3) { res.writeHead(401).end("secret token"); return; }
     if (requests.length === 4) { res.writeHead(429, {"Retry-After":"120"}).end("secret token"); return; }
-    res.end(JSON.stringify({choices:[{message:{content:"OK"}}]}));
+    const usage = requests.length === 1 ? {prompt_tokens:12, completion_tokens:0} : {prompt_tokens:-1, completion_tokens:"42"};
+    res.end(JSON.stringify({choices:[{message:{content:"OK"}}], usage}));
   });
   await new Promise(resolve => server.listen(0,"127.0.0.1",resolve));
   const before = process.env;
   process.env = {...before, DECK_MODEL_URL:"http://127.0.0.1:"+server.address().port+"/v1/", DECK_MODEL_KEY:"example-key"};
   t.after(() => { server.close(); process.env=before; });
   const data = input();
+  const counts = [];
+  data.onUsage = usage => counts.push(usage);
+  data.turn.effort = "low";
+  await assert.rejects(runTurn(data), /requires Codex/);
+  data.turn.effort = "";
+  data.turn.local = 1;
+  await assert.rejects(runTurn(data), /Local lookups/);
+  data.turn.local = 0;
+  data.history.push({...data.history[0], local:1, answer:"local only"});
   assert.equal(await runTurn(data),"OK");
+  assert.deepEqual(counts,[{inputTokens:12, outputTokens:0}]);
   const [request] = requests;
   assert.equal(request.url,"/v1/chat/completions");
   assert.equal(request.authorization,"Bearer example-key");
   assert.equal(request.model,"example-v1");
   assert.match(request.messages[0].content,/private notes/);
   assert.match(JSON.stringify(request.messages),/private context/);
-  assert.doesNotMatch(JSON.stringify(request.messages),/shared answer/);
+  assert.doesNotMatch(JSON.stringify(request.messages),/shared answer|local only/);
   data.turn.thread = "team";
   data.turn.taskId = "room-task";
   data.task = {id:"room-task",thread:"team",objective:"Review together",folder:"/private/path"};
   data.history[1].taskId = "room-task";
   data.facts = [{thread:"team",sourceTurnId:"source",text:"private fact"}];
   await runTurn(data);
+  assert.equal(counts.length,1);
   assert.doesNotMatch(JSON.stringify(requests[1]),/private/);
   assert.match(JSON.stringify(requests[1]),/Forge: shared answer/);
   assert.match(requests[1].messages[0].content,/Review together/);
@@ -130,33 +142,76 @@ test("CLI quota failures are sanitized and ordinary tool output cannot trigger a
   assert.equal(await run("claude",{type:"result",result:"Rate limit exceeded"}, "", 0),"Rate limit exceeded");
 });
 
-test("CLI providers use restricted tools, no saved chat and isolated reply files", async t => {
+test("CLI providers restrict tools and credentials, use isolated reply files and report token counts", async t => {
   const tmp = await mkdtemp(path.join(os.tmpdir(),"test-provider-"));
   const before = process.env;
-  process.env = {...before, PATH:tmp+":"+process.env.PATH, DECK_MODEL_KEY:"should not reach CLI"};
+  const keys = ["DECK_MODEL_KEY", "DECK_WORKER_TOKEN", "CODEX_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK"];
+  process.env = {...before, PATH:tmp, ...Object.fromEntries(keys.map(key => [key,"secret"]))};
   t.after(async () => { process.env=before; await rm(tmp,{recursive:true,force:true}); });
   for (const id of ["codex","claude"]) {
     const exe = path.join(tmp,id);
-    await writeFile(exe, `#!/usr/bin/env node
+    await writeFile(exe, `#!${process.execPath}
       let input = "";
       process.stdin.on("data", chunk => input+=chunk);
       process.stdin.on("end", () => {
-        if (process.env.DECK_MODEL_KEY || !input.includes("private notes")) process.exit(1);
+        if (${JSON.stringify(keys)}.some(key => process.env[key]) || !input.includes("private notes")) process.exit(1);
         const args=process.argv.slice(2);
         const result=JSON.stringify(args);
-        if(args[0]==="exec") require("node:fs").writeFileSync(args[args.indexOf("--output-last-message")+1],result);
-        else console.log(JSON.stringify({type:"result", result}));
+        const usage={input_tokens:22, output_tokens:31};
+        if(args[0]==="exec") {
+          require("node:fs").writeFileSync(args[args.indexOf("--output-last-message")+1],result);
+          console.log(JSON.stringify({type:"turn.completed", usage}));
+        } else console.log(JSON.stringify({type:"result", result, usage}));
       });
-    `);
-    await chmod(exe,0o700);
-    const args = JSON.parse(await runTurn(input(id)));
+    `, {mode:0o700});
+    const counts = [];
+    const args = JSON.parse(await runTurn({...input(id), onUsage:usage => counts.push(usage)}));
+    assert.deepEqual(counts,[{inputTokens:22, outputTokens:31}]);
     assert.ok(args.includes("example-v1"));
+    assert.ok(!args.includes("--effort"));
     if (id==="codex") {
       assert.ok(args.includes("read-only") && args.includes("--ephemeral"));
+      assert.ok(args.includes("--no-subagents") && args.includes("--ignore-user-config"));
+      assert.equal(args[args.indexOf("--web-search")+1],"disabled");
+      assert.ok(args.some((flag, i) => flag==="--disable" && args[i+1]==="multi_agent_v2"));
     } else {
       assert.ok(args.includes("Read,Glob,Grep") && args.includes("--no-session-persistence"));
+      assert.ok(args.includes("--restricted") && args.includes("--safe-mode"));
     }
   }
+});
+
+test("Codex effort uses one cached local capability check and never falls back", async t => {
+  const tmp = await mkdtemp(path.join(os.tmpdir(),"test-effort-"));
+  const before = process.env;
+  process.env = {PATH:tmp};
+  t.after(async () => { process.env=before; await rm(tmp,{recursive:true,force:true}); });
+  const stub = help => writeFile(path.join(tmp,"codex"), `#!${process.execPath}
+    const fs = require("node:fs");
+    const args = process.argv.slice(2);
+    if (args.join(" ") === "exec --help") {
+      fs.appendFileSync(__dirname+"/log","probe ");
+      console.log(${JSON.stringify(help)});
+    } else {
+      fs.appendFileSync(__dirname+"/log","turn ");
+      fs.writeFileSync(args[args.indexOf("--output-last-message")+1],args[args.indexOf("--effort")+1]);
+    }
+  `,{mode:0o700});
+  const run = (effort, id="codex") => {
+    const data = input(id);
+    data.turn.effort = effort;
+    return runTurn(data);
+  };
+  await stub("Old CLI. See --effort in newer versions.\n  --effort-summary <choice>");
+  await assert.rejects(run("max"), /Invalid reasoning effort/);
+  await assert.rejects(run("high","claude"), /requires Codex/);
+  await assert.rejects(run("medium"), /lacks --effort/);
+  assert.equal(await readFile(path.join(tmp,"log"),"utf8"),"probe ");
+  await stub("      --effort <LEVEL>");
+  const levels=["low","medium","high"];
+  assert.deepEqual(await Promise.all(levels.map(level => run(level))), levels);
+  assert.equal(await readFile(path.join(tmp,"log"),"utf8"),"probe probe turn turn turn ");
 });
 
 test("private cloud only accepts the configured login and origin, preview only loopback", t => {

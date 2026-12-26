@@ -1,4 +1,5 @@
 export type Provider = "codex" | "claude" | "compatible";
+export type Reasoning = "auto" | "default" | "low" | "medium" | "high";
 
 export type RuntimeSettings = {
   provider: "codex" | "claude";
@@ -37,6 +38,7 @@ export type Task = {
   evidence: string;
   decisions: string;
   nextActions: string;
+  reasoning: Reasoning;
   revision: number;
   latestTurnId: string | null;
 };
@@ -61,6 +63,13 @@ export type Turn = {
   createdAt: number;
   provider: Provider;
   model: string;
+  effort: string;
+  reason: string;
+  local: number;
+  durationMs: number | null;
+  inputTokens: number | null;
+  outputTokens: number | null;
+  rating: number | null;
 };
 export type Snapshot = {
   settings: RuntimeSettings;
@@ -76,14 +85,17 @@ export type Snapshot = {
 export type Action =
   | { action: "settings"; settings: RuntimeSettings }
   | { action: "create"; profile: Profile }
-  | { action: "edit"; id: string; profile: Profile }
+  | { action: "edit"; id: string; profile: Profile; expectedRoute: Pick<Profile, "provider" | "model"> }
   | { action: "group"; name: string; members: string[] }
   | { action: "newTask"; thread: string; generalId: string; title: string; objective: string }
-  | ({ action: "checkpoint" } & Omit<Task, "latestTurnId">)
+  | ({ action: "checkpoint" } & Omit<Task, "latestTurnId" | "reasoning">)
+  | ({ action: "reasoning" } & Pick<Task, "id" | "thread" | "reasoning" | "revision">)
+  | ({ action: "rate" } & Pick<Turn, "id" | "rating">)
   | ({ action: "remember" } & Pick<Fact, "thread" | "sourceTurnId" | "text">)
   | ({ action: "editFact" } & Omit<Fact, "sourceTurnId">)
   | ({ action: "forget" } & Pick<Fact, "thread" | "id" | "revision">)
-  | { action: "send"; thread: string; taskId: string; prompt: string; requestId: string }
+  | { action: "send"; thread: string; taskId: string; prompt: string; requestId: string;
+      expectedRoutes: Pick<Resident, "id" | "provider" | "model">[]; reasoning: Reasoning }
   | { action: "pause" | "resume" | "stop" | "retry"; id: string };
 
 export type Save = (operation: Action) => Promise<boolean>;

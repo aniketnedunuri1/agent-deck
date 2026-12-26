@@ -53,7 +53,7 @@ export function TaskBar({ data, task, choose, jump, busy, save }: Controls & Nav
     </Select>
     <Button variant="ghost" size="sm" disabled={busy} onClick={() => edit({
       id: "", thread: task.thread, revision: 0, title: "", objective: "", progress: "",
-      evidence: "", decisions: "", nextActions: "", latestTurnId: null,
+      evidence: "", decisions: "", nextActions: "", latestTurnId: null, reasoning: "auto",
     })}><Plus />New task</Button>
     <Button variant="ghost" size="sm" disabled={busy} onClick={() => edit(task)}><Flag />Checkpoint</Button>
     {editing && <Dialog open onOpenChange={open => { if (!busy && !open) edit(undefined); }}>

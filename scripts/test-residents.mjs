@@ -391,3 +391,119 @@ test("workspace CLI policy covers profiles, groups, schedules, retries and worke
   assert.equal(calls,0);
   assert.equal(snapshot(api).agents[0].runsToday,0);
 });
+
+test("status reads the selected checkpoint once while paused and never enters context, attempts or facts",async()=>{
+  const {create,send,mutate,snapshot,run,needsWorker}=await fixture();
+  const thread=create({memory:"private note"}), peer=create();
+  const room=mutate({action:"group",name:"Release",members:[thread,peer]});
+  mutate({action:"pause",id:thread});
+  const id=mutate({action:"newTask",thread,title:"Audit",objective:"Inspect changes"});
+  mutate({action:"checkpoint",...snapshot(thread).tasks[1],progress:"Tests passed",nextActions:"Review diff"});
+  const lookup={action:"send",thread,taskId:id,prompt:"Where did we leave off?",requestId:randomUUID()};
+  mutate(lookup);
+  mutate(lookup);
+  send(room,"/status");
+  assert.equal(needsWorker(),false);
+  const state=snapshot(thread), group=snapshot(room);
+  assert.equal(state.turns.length,1);
+  assert.equal(group.turns.length,1);
+  assert.doesNotMatch(group.turns[0].answer,/private note|Tests passed/);
+  assert.match(state.turns[0].answer,/Tests passed[\s\S]*Review diff/);
+  assert.equal(state.turns[0].local,1);
+  assert.equal(state.agents[0].runsToday,0);
+  assert.equal(state.tasks[1].latestTurnId,null);
+  assert.throws(()=>mutate({action:"rate",id:state.turns[0].id,rating:1}));
+  assert.throws(()=>mutate({action:"remember",thread,sourceTurnId:state.turns[0].id,text:"skip"}));
+  mutate({action:"resume",id:thread});
+  mutate({...lookup,prompt:"git status",requestId:randomUUID()});
+  const calls=[];
+  await run(async work=>{calls.push(work);return "clean";},async()=>{
+    await waitFor(()=>snapshot(thread).turns.at(-1).status==="completed");
+  });
+  assert.deepEqual(calls.map(c=>c.history),[[]]);
+  mutate({...lookup,requestId:randomUUID()});
+  assert.match(snapshot(thread).turns.at(-1).answer,/clean/);
+  assert.equal(snapshot(thread).tasks[1].latestTurnId,calls[0].turn.id);
+});
+
+test("Codex task rules, frozen retries, usage and operator feedback survive worker restarts",async()=>{
+  const {create,send,mutate,snapshot,run,base}=await fixture();
+  const thread=create({model:"reviewer"});
+  const current=()=>snapshot(thread).tasks[0], turns=()=>snapshot(thread).turns;
+  const set=reasoning=>mutate({action:"reasoning",...current(),reasoning});
+  assert.throws(()=>set("expensive"));
+  send(thread,"Summarize the test log");
+  send(thread,"Review the README and identify one setup risk");
+  send(thread,"Investigate the root cause of a race condition");
+  const stale=current();
+  set("low");
+  assert.throws(()=>mutate({action:"reasoning",...stale,reasoning:"default"}));
+  send(thread,"Review the diff");
+  set("default");
+  send(thread,"status");
+  const calls=[];
+  await run(async ({turn,onUsage})=>{
+    calls.push(turn.effort);
+    onUsage({inputTokens:120,outputTokens:8});
+    if (turn.effort==="high") throw Error("CLI unavailable");
+    return "result";
+  },async()=>{await waitFor(()=>turns().at(-1).status==="completed");});
+  assert.deepEqual(calls,["low","medium","high","low",""]);
+  assert.equal(current().objective,turns()[0].prompt);
+  assert.ok(turns().every(t=>t.model==="reviewer" && t.reason && t.durationMs>=0 && t.inputTokens===120 && t.outputTokens===8));
+  const rate=rating=>mutate({action:"rate",id:turns()[1].id,rating});
+  rate(1);
+  assert.equal(turns()[1].rating,1);
+  assert.throws(()=>rate(2));
+  rate(null);
+  assert.equal(turns()[1].rating,null);
+  const retry={action:"retry",id:turns()[2].id};
+  mutate(retry);
+  assert.equal(turns().at(-1).effort,"high");
+  mutate({action:"stop",id:turns().at(-1).id});
+  mutate({action:"edit",id:thread,profile:{...base,provider:"claude"}});
+  assert.throws(()=>mutate(retry),/changed/);
+  send(thread,"Review this log");
+  assert.equal(turns().at(-1).effort,"");
+});
+
+test("stale routes and incompatible requests cannot spill work into a paid adapter",async()=>{
+  const {create,send,mutate,snapshot,base}=await fixture();
+  const id=create();
+  const expectedRoutes=snapshot().agents;
+  mutate({action:"settings",settings:{...snapshot().settings,cliOnly:false}});
+  mutate({action:"edit",id,profile:{...base,provider:"compatible",model:"chat"}});
+  assert.throws(()=>mutate({action:"edit",id,profile:base,expectedRoute:expectedRoutes[0]}),/changed/);
+  assert.throws(()=>mutate({action:"send",thread:id,prompt:"hi",requestId:randomUUID(),expectedRoutes,reasoning:"auto"}),/changed/);
+  const cli=create();
+  const room=mutate({action:"group",name:"Mixed",members:[cli,id]});
+  assert.throws(()=>send(room,"Inspect the repository"),/no workspace/);
+  assert.throws(()=>send(cli,"Please deploy to production"),/Read-only/);
+  assert.equal(snapshot().capacity.queued,0);
+  send(room,"Compare these two excerpts");
+  assert.deepEqual(snapshot(room).turns.map(t=>[t.provider,t.effort]),[["codex","medium"],["compatible",""]]);
+});
+
+test("step 3 upgrades preserve queued work without reinterpretation and reject runtime drift",async()=>{
+  const {create,send,snapshot,run,dataDir}=await fixture();
+  const id=create();
+  send(id,"Review the summary");
+  send(id,"status");
+  const old=new DatabaseSync(path.join(dataDir,"state.sqlite"));
+  for (const column of ["effort","reason","local","inputTokens","outputTokens","durationMs","rating"]) {
+    old.exec("ALTER TABLE turns DROP COLUMN "+column);
+  }
+  old.exec(`ALTER TABLE tasks DROP COLUMN reasoning; ALTER TABLE tasks DROP COLUMN checkpointEdited;
+    UPDATE turns SET model='other',status='queued',answer='' WHERE prompt='status';`);
+  old.close();
+  const turns=()=>snapshot(id).turns;
+  assert.equal(turns()[0].effort,"");
+  assert.equal(turns()[1].local,0);
+  const calls=[];
+  await run(async({turn})=>{calls.push(turn.prompt);return "reply";},async()=>{
+    await waitFor(()=>turns()[1].status==="failed");
+  });
+  assert.match(turns()[1].error,/runtime changed/);
+  assert.deepEqual(calls,["Review the summary"]);
+  assert.equal(snapshot(id).agents[0].runsToday,1);
+});

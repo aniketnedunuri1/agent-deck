@@ -3,7 +3,7 @@
 import { memo, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import {
   Activity, ArrowLeft, ArrowUp, BookOpen, Bot, CalendarClock, ChevronLeft,
-  ChevronsRight, Cloud, Copy, Cpu, Folder, Laptop, LoaderCircle, Map as MissionIcon, MessageSquare,
+  ChevronsRight, Cloud, Copy, Cpu, Folder, Laptop, ListChecks, LoaderCircle, Map as MissionIcon, MessageSquare,
   Pause, Play, Plus, RotateCcw, Settings2, Square, Users,
 } from "lucide-react";
 import ReactMarkdown from "react-markdown";
@@ -13,6 +13,7 @@ import type { Action, Profile, Provider, Resident, Room, RuntimeSettings, Save, 
 import { desktop } from "@/lib/client";
 import { cn } from "@/lib/utils";
 import { Companion } from "./party";
+import { previewRoutes, providers, RateReply, RouteBar, RunDetails } from "./resident-routing";
 import { ProjectFacts, Remember, TaskBar } from "./resident-tasks";
 import { Tag } from "./tag";
 import { Button } from "./ui/button";
@@ -35,9 +36,6 @@ type Panel = "profile" | "memory" | "routine";
 type Jump = (turn: Turn) => void;
 type Editor = { group: true } | { group: false; agent?: Resident; tab: Panel; jump?: Jump };
 
-const providers: Record<Provider, string> = {
-  codex: "Codex", claude: "Claude Code", compatible: "OpenAI compatible",
-};
 const defaults: Profile = {
   name: "", instructions: "", provider: "codex", folder: "", model: "",
   memory: "", routine: "", intervalMinutes: 0, dailyLimit: null,
@@ -148,7 +146,8 @@ function AgentForm({ agent, initial, cloud, save, busy, settings, facts }: {
   return <form className="grid min-w-0 gap-4" onSubmit={e => {
     e.preventDefault();
     if (invalid) return setTab(invalid);
-    void save(agent ? { action: "edit", id: agent.id, profile } : { action: "create", profile });
+    void save(agent ? { action: "edit", id: agent.id, profile,
+      expectedRoute: { provider: agent.provider, model: agent.model } } : { action: "create", profile });
   }}>
     <DialogHeader>
       <DialogTitle>{agent ? "Agent settings" : "New agent"}</DialogTitle>
@@ -197,7 +196,7 @@ function AgentForm({ agent, initial, cloud, save, busy, settings, facts }: {
         </p>}
         {settings.cliOnly && <p className="text-xs text-muted-foreground">CLI only is enabled in Runtime settings.</p>}
         {compatible ? <p className="text-xs leading-relaxed text-muted-foreground">
-          Chat only. Set <code>DECK_MODEL_URL</code> to the API base URL, including /v1, on the host.
+          Chat only. API calls may be billed separately. Set <code>DECK_MODEL_URL</code> to the API base URL, including /v1, on the host.
           Set <code>DECK_MODEL_KEY</code> there if required.
         </p> : cloud ? <p className="text-xs text-muted-foreground">
           Runs read-only in the configured server workspace. Sign in to the CLI on that host.
@@ -328,10 +327,11 @@ function ResponseRow({ turn, agent, save, busy, onMission, activity }: {
   const waiting = holdReason(agent) || "Queued";
   return <div id={"turn-" + turn.id} tabIndex={-1}
     className="flex scroll-mt-4 gap-2.5 rounded-lg focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-ring">
-    <div className="shrink-0 [&_.buddy]:size-9"><Companion id={agent.id} active={running} /></div>
+    <div className="shrink-0 [&_.buddy]:size-9">{turn.local
+      ? <ListChecks className="m-2 size-5 text-muted-foreground" /> : <Companion id={agent.id} active={running} />}</div>
     <div className="min-w-0 flex-1 space-y-2">
       <div className="flex min-h-7 flex-wrap items-center gap-2">
-        <span className="max-w-full truncate font-medium">{agent.name}</span>
+        <span className="max-w-full truncate font-medium">{turn.local ? "Task status" : agent.name}</span>
         {running && <LoaderCircle className="size-3.5 animate-spin text-primary"/>}
         {(activity || turn.status !== "completed") &&
           <Tag className="h-auto min-h-5 whitespace-normal" color={running ? "blue" : turn.status === "completed" ? "green" : turn.status === "failed" ? "red" : "gray"}>
@@ -343,23 +343,24 @@ function ResponseRow({ turn, agent, save, busy, onMission, activity }: {
           {open ? <><Square />Stop</> : <><RotateCcw />Retry</>}
         </Button>}
       </div>
-      {activity && <p className="text-xs text-muted-foreground wrap-anywhere">
-        {providers[turn.provider]} · {turn.model || "CLI default"} · {turn.source === "user" ? "Direct message" : turn.source === "routine" ? "Routine" : "Group message"}
-      </p>}
+      <RunDetails turn={turn} activity={activity} />
       {activity && <p className="line-clamp-3 wrap-anywhere">{turn.prompt}</p>}
       {(activity || running) && turn.activity && <pre className="max-h-52 overflow-y-auto rounded-md bg-muted p-3 text-xs whitespace-pre-wrap wrap-anywhere">{activity ? turn.activity : turn.activity.split("\n").at(-1)}</pre>}
       {turn.error && <p className="text-sm whitespace-pre-wrap text-destructive wrap-anywhere">{turn.error}</p>}
       {!activity && turn.answer && <>
-        <Answer text={turn.answer} />
+        {turn.local ? <p className="whitespace-pre-wrap wrap-anywhere">{turn.answer}</p> : <Answer text={turn.answer} />}
         <div className="flex flex-wrap items-center gap-1 text-muted-foreground">
           <Button variant="ghost" size="xs" onClick={async () => {
             try { await navigator.clipboard.writeText(turn.answer); toast.success("Reply copied"); }
             catch { toast.error("Clipboard unavailable. Select the reply to copy it."); }
           }}><Copy />Copy</Button>
-          {turn.status === "completed" && turn.thread === agent.id && <Remember turn={turn} save={save} busy={busy} />}
-          {onMission && <Button size="xs" variant="ghost" onClick={() => onMission(turn.answer, agent.folder)}>
-            <MissionIcon />Draft mission
-          </Button>}
+          {!turn.local && turn.status === "completed" && <>
+            {turn.thread === agent.id && <Remember turn={turn} save={save} busy={busy} />}
+            {onMission && <Button size="xs" variant="ghost" onClick={() => onMission(turn.answer, agent.folder)}>
+              <MissionIcon />Draft mission
+            </Button>}
+            <RateReply turn={turn} busy={busy} save={save} />
+          </>}
         </div>
       </>}
     </div>
@@ -383,6 +384,7 @@ function Conversation({ data, current, task, choose, edit, save, busy, onMission
   const room = "members" in current ? current : undefined;
   const agent = "provider" in current ? current : undefined;
   const members = room?.members.map(id => byId.get(id)!) ?? [agent!];
+  const preview = previewRoutes(members, draft, task.reasoning, data.settings.cliOnly);
   const held = new Map<string, string[]>();
   for (const member of members) {
     const reason = holdReason(member);
@@ -408,15 +410,27 @@ function Conversation({ data, current, task, choose, edit, save, busy, onMission
     const el = body.current;
     if (el && follow.current && !activity) el.scrollTop = el.scrollHeight;
   }, [activity, task.id, last?.id, last?.status, last?.answer, last?.activity, active.length]);
+  useLayoutEffect(() => {
+    const el = body.current;
+    if (!el || activity) return;
+    // A longer route explanation can shrink the transcript while composing.
+    const observer = new ResizeObserver(() => {
+      if (follow.current) el.scrollTop = el.scrollHeight;
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [activity, task.id]);
 
-  async function send() {
-    const prompt = draft.trim();
-    if (busy || !prompt) return;
-    if (attempt.current?.prompt !== prompt || attempt.current.taskId !== task.id) {
-      attempt.current = { taskId: task.id, prompt, requestId: crypto.randomUUID() };
-    }
+  async function send(lookup = false) {
+    const prompt = lookup ? "/status" : draft.trim();
+    if (busy || !prompt || (!lookup && preview.warning)) return;
+    const taskId = task.id;
+    const requestId = !lookup && attempt.current?.prompt === prompt && attempt.current.taskId === taskId
+      ? attempt.current.requestId : crypto.randomUUID();
+    if (!lookup) attempt.current = { taskId, prompt, requestId };
+    const expectedRoutes = members.map(({ id, provider, model }) => ({ id, provider, model }));
     follow.current = true;
-    if (await save({ action: "send", thread: current.id, ...attempt.current })) {
+    if (await save({ action: "send", thread: current.id, taskId, prompt, requestId, expectedRoutes, reasoning: task.reasoning }) && !lookup) {
       attempt.current = null;
       changeDraft("");
     }
@@ -493,10 +507,12 @@ function Conversation({ data, current, task, choose, edit, save, busy, onMission
       </div>
     </div>
 
-    {!activity && <div className="mx-auto w-full max-w-3xl shrink-0 px-3 pb-4 md:px-7">
-      {!!held.size && <p role="status" className="mb-2 max-h-[16dvh] overflow-y-auto text-xs text-muted-foreground wrap-anywhere">
+    {!activity && <div className="mx-auto max-h-[48dvh] w-full max-w-3xl shrink-0 overflow-y-auto px-3 pb-4 md:px-7">
+      {!preview.local && !preview.warning && !!held.size && <p role="status" className="mb-2 max-h-[12dvh] overflow-y-auto text-xs text-muted-foreground wrap-anywhere">
         {Array.from(held, ([reason, names]) => names.join(", ") + " (" + reason + ")").join(". ")}. New messages will queue.
       </p>}
+      <RouteBar task={task} codex={members.some(member => member.provider === "codex")} preview={preview}
+        save={save} busy={busy} lookup={() => void send(true)} />
       <form className="rounded-lg border focus-within:border-ring" onSubmit={e => { e.preventDefault(); void send(); }}>
         <Textarea aria-label="Message" maxLength={16000} readOnly={busy} value={draft}
           onChange={e => changeDraft(e.target.value)} placeholder={"Message " + current.name + "…"}
@@ -507,7 +523,7 @@ function Conversation({ data, current, task, choose, edit, save, busy, onMission
             }
           }} />
         <div className="flex min-w-0 items-center gap-2 px-2.5 pb-2 text-xs text-muted-foreground">
-          {agent ? <>
+          {preview.local ? <span className="mr-auto">No model call</span> : agent ? <>
             {agent.provider === "compatible" ? <><Cpu className="size-3.5" />Chat only</> :
               <span title={agent.folder} className="flex min-w-0 items-center gap-1">
                 <Folder className="size-3.5 shrink-0" /><span className="truncate">{agent.folder.endsWith(agent.id) ? "Agent workspace" : agent.folder.split("/").pop() || "/"}</span>
@@ -517,7 +533,7 @@ function Conversation({ data, current, task, choose, edit, save, busy, onMission
               {agent.runsToday}{agent.dailyLimit === null ? (agent.runsToday === 1 ? " run" : " runs") : "/" + agent.dailyLimit} today
             </span>
           </> : <span className="mr-auto flex min-w-0 items-center gap-1 truncate"><ChevronsRight className="size-4" />{members.length} replies per message</span>}
-          <Button type="submit" aria-label="Send message" title="Send message" size="icon" disabled={busy || !draft.trim()}><ArrowUp /></Button>
+          <Button type="submit" aria-label="Send message" title="Send message" size="icon" disabled={busy || !draft.trim() || !!preview.warning}><ArrowUp /></Button>
         </div>
       </form>
     </div>}

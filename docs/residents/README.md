@@ -42,6 +42,36 @@ CLI only blocks the direct compatible API adapter across this workspace. To use 
 
 Restart any previously running worker when upgrading. Each private cloud workspace has independent preferences. See the [implementation plan](PLAN.md) for upcoming phases.
 
+## Automatic routing
+
+The composer previews each member’s provider, model and reason before sending. **Profile** is the manual provider and model override. An empty model means the CLI chooses its default at execution. Pin a model ID for reproducible comparisons. Changing providers can send saved context to a different service. Check the group membership, existing notes, history and any enabled routines before saving. A compatible endpoint may charge separately. The router never tries a different provider or model on failure.
+
+Select **Task status** or send `/status` to read the selected checkpoint, latest reply excerpt and pending counts immediately. With **Auto**, exact questions such as “status?” and “where did we leave off?” do the same. “git status” and requests with extra instructions go through normal routing. Lookups produce one local record even for a room. They work while paused, cost no attempts, and stay out of future model context, saved facts and the latest provider reply.
+
+**Task reasoning** persists across restarts and applies to future sends, including General routines. Auto uses [ordered rules](../../scripts/resident-routing.mjs) without a classification call.
+
+| Example | Codex choice |
+| --- | --- |
+| Investigate a race condition | High |
+| Review the README for setup risks, or a long prompt over 2,000 characters | Medium |
+| Summarize the test log | Low |
+| Other requests | CLI default |
+
+Choose **Provider default** to skip these rules and ordinary status matching. Choose low, medium or high to pin Codex effort. Other providers keep their defaults. The worker checks local `codex exec --help` before the first effort request. A missing flag or unsupported model setting can fail a run. Review the error, select a supported setting and submit a new message. Retry preserves the original choice. Older pending turns keep their original default effort.
+
+The composer catches some obvious requests for writes or unavailable filesystem tools. Text matching is only a convenience. Resident calls use restricted tools and cannot approve changes. Review writes in Missions. CLI children receive a limited environment for login and connectivity, excluding API keys and Deck service secrets. Use current CLIs with the resident flags in [the runner](../../scripts/agent-runner.mjs). Local help was checked with Codex 0.180.0 and Claude Code 2.1.355. Verify the CLI account and its billing configuration separately.
+
+Use **Helpful** or **Needs work** on a reply to record a local rating. Click again to clear it. Compare similar tasks in **Activity** by effort, duration excluding queue time and reported input/output tokens. Missing counts mean the adapter had no corresponding usage data. Tokens do not directly measure cost, remaining quota or quality. For an aggregate comparison on your own installation, run this read-only query against a backup of state.sqlite. No prompts or answers are selected.
+
+```sql
+SELECT provider, model, effort, reason, count(*) AS completed,
+       count(rating) AS rated, sum(rating = 1) AS helpful,
+       round(avg(durationMs)) AS mean_ms, count(inputTokens) AS with_input,
+       round(avg(inputTokens)) AS mean_input, round(avg(outputTokens)) AS mean_output
+FROM turns WHERE local = 0 AND status = 'completed'
+GROUP BY provider, model, effort, reason;
+```
+
 ## Host and provider boundaries
 
 ![Desktop and private server paths into the authenticated route, SQLite state, background worker and provider adapters](architecture.png)
@@ -111,7 +141,7 @@ Up to ten independent read-only turns can run together, even in a shared cloud c
 
 Opening more tabs does not increase capacity. The web service coordinates worker startup in SQLite and a single worker holds the lease for this database. Separate installations do not share a counter. The worker admits up to two new runs per second. It holds new starts during elevated macOS memory pressure. On other hosts, or if pressure information is unavailable, it reserves 512 MiB and budgets another 256 MiB of available memory per new launch in the batch. These estimates cannot guarantee peak usage. Active turns continue during a hold, and the worker checks again automatically.
 
-The worker reads the current provider, model and profile when it claims a turn. Stop queued turns before changing the provider, model or working folder. A change to instructions or notes can affect pending requests.
+The queue pins the provider, model and reasoning at submission. The worker checks them against provider policy and verifies the profile still matches the queued provider and model. Stop queued turns before changing the provider, model or working folder. A change to instructions or notes can affect pending requests.
 
 - **Direct chat** creates one turn. A repeated send carrying the same request ID and payload does not enqueue a second copy.
 - **Groups** accept 2–8 distinct agents. Each user message queues one response per member in the chosen order. Replies do not automatically start another round.
@@ -119,7 +149,7 @@ The worker reads the current provider, model and profile when it claims a turn. 
 - **Pause** holds future launches. **Resume** allows eligible work to run. Use **Stop** on a specific turn to cancel queued work or interrupt work already running. A stop cannot reverse provider usage.
 - **Daily run limit** is off for new agents. Existing profiles retain their saved limits. Opt in to allow 1–100 attempts per agent per UTC day. The counter includes direct messages, routines, group turns, retries and launches that later fail or stop. Waiting in the queue costs no attempts. Changing the limit preserves the count. Capped messages wait for the next UTC day or a change to the limit. A single attempt can consume a variable number of tokens or tool calls. Use provider controls for a monetary ceiling.
 - **Provider quota** is separate from daily attempts. When the worker recognizes a CLI quota rejection or a compatible endpoint returns HTTP 429, that attempt fails. Other queued work for the same provider waits across worker restarts. The wait defaults to five minutes. A usable HTTP Retry-After or Claude reset time sets the wait between one second and seven days. Other providers can continue independently. Unknown CLI errors may appear as ordinary failures.
-- **Retry** creates a new attempt for a failed or stopped turn. Inspect the previous error and provider activity first. A process can exit after a provider accepted work but before an answer reached SQLite.
+- **Retry** creates a new attempt for a failed or stopped turn with the original routing. If the provider or model has changed, review the new target and send a fresh message. Inspect the previous error and provider activity first. A process can exit after a provider accepted work but before an answer reached SQLite.
 
 The worker renews a lease in SQLite about once a second. An attempt times out after 15 minutes. A replacement worker can take over after 20 seconds without a heartbeat. It marks interrupted attempts failed and previously cancelled attempts stopped. It does not automatically replay an uncertain provider call.
 

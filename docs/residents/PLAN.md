@@ -31,7 +31,7 @@ Keep all steps on [PR #11](https://github.com/aniketnedunuri1/agent-deck/pull/11
 
 ## Resume here
 
-Steps 1–3 are implemented in source. Open **Persistent agents → Runtime settings**. Fresh workspaces default to Codex and CLI only. Existing API agents retain prior access on upgrade. Server checks apply to profile saves, sends, groups, retries and schedules, with a second check at worker claim. Settings persist in SQLite. Codex skips personal config.toml.
+Steps 1–4 are implemented in source. Open **Persistent agents → Runtime settings**. Fresh workspaces default to Codex and CLI only. Existing API agents retain prior access on upgrade. Server checks apply to profile saves, sends, groups, retries and schedules, with a second check at worker claim. Settings persist in SQLite. Codex skips personal config.toml.
 
 The worker checks memory before each batch and starts at most two runs per second. A shared SQLite startup reservation and worker lease prevent extra tabs from increasing capacity. Agents handle one turn at a time and rooms preserve reply order. Recognized quota failures hold queued work for that provider across restarts. The failed attempt still requires manual retry. The ceiling applies to one installation’s database. See the [operations guide](README.md#turn-lifecycle) for thresholds and recovery.
 
@@ -41,4 +41,8 @@ Step 3 adds [project-scoped tasks and memory](README.md#tasks-and-memory). Each 
 
 Task tests cover a 31-turn gap, changing models, interrupted work, retries, migration, stale edits, project changes and room privacy. Desktop and mobile cloud-preview checks used temporary databases, mock Codex and simulated memory availability. The installed Codex resume help did not establish equivalent read-only sandbox and memory isolation. Keep fresh CLI calls until those guarantees can be verified for a specific task, workspace, provider and permission set.
 
-Next up is **step 4, automatic routing**. Start with explicit, explainable rules and per-task reasoning controls. Keep provider changes opt-in and preserve the queued runtime. Use the saved checkpoint for status lookups without a model call. Update this section as each step lands. Keep the user informed of trade-offs. The user prefers a working implementation over a broad rewrite.
+Step 4 adds [automatic routing](README.md#automatic-routing) and per-task Codex reasoning. The same deterministic rules drive the composer preview and server decision. Queued work and retries retain their runtime. Local checkpoint lookups never invoke a provider or become the latest answer. Provider changes require manual profile selection. Use the guide’s aggregate query and local ratings for real quality, duration and token comparisons when live use is authorized. Simulated tests cannot establish actual quota savings or quality.
+
+Next up is **step 5, cloud and delegation**. Keep the single-operator, single-workspace trust boundary. Verify with isolated loopback services and simulated providers. No private host has been supplied or provisioned.
+
+Step 4 verification used Node 24.13.1, temporary SQLite databases, CLI stubs and loopback HTTP. All 29 agent tests, npm test, TypeScript, targeted ESLint and production build passed. Chrome checks at 1200×870 and 375×700 covered direct and mixed rooms, local status, preserving drafts, reasoning overrides, ratings and blocked writes. Turbopack still warns about filesystem tracing in upload and ship. Restart the web service and worker together and reload old tabs after upgrading.

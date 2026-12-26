@@ -7,6 +7,8 @@ import { redactSecrets } from "./resident-codex.mjs";
 
 const disconnected = "Codex App Server disconnected. Review the task before retrying.";
 const login = "Native Codex requires an active ChatGPT CLI login. Renew it on the worker.";
+const loginProtocol = "Codex rejected the native ChatGPT sign-in request. Check App Server compatibility. No prompt was sent.";
+const accountCheck = "Codex could not verify the ChatGPT workspace. Check the worker’s connection and account. No prompt was sent.";
 const malformed = "Unexpected Codex App Server response. Check CLI compatibility.";
 
 // Never propagate stderr, JSON parse diagnostics or RPC error messages.
@@ -154,15 +156,23 @@ export async function runNative({agent,turn,signal,onActivity,onUsage,verifyLaun
   }
 
   try {
-    const init=await request("initialize",{clientInfo:{name:"agent_deck",title:"Agent Deck",version:"1"}});
+    // Codex 0.180 requires this capability for chatgptAuthTokens. It does
+    // not grant tool permissions. All server requests still pass through deny().
+    const init=await request("initialize",{
+      clientInfo:{name:"agent_deck",title:"Agent Deck",version:"1"},
+      capabilities:{experimentalApi:true},
+    });
     if (init.codexHome!==home && init.codexHome!==env.CODEX_HOME) throw Error("Unexpected Codex home.");
     send({method:"initialized",params:{}});
     verifyLaunch();
     const credentials=native.credentials();
-    const auth=await request("account/login/start",{type:"chatgptAuthTokens",...credentials},login);
-    if (auth.type!=="chatgptAuthTokens") throw Error(login);
-    const {account,userId}=await request("account/read",{refreshToken:false},login);
+    const auth=await request("account/login/start",{type:"chatgptAuthTokens",...credentials},loginProtocol);
+    if (auth.type!=="chatgptAuthTokens") throw Error(loginProtocol);
+    const {account,userId,workspaceRouting}=await request("account/read",{refreshToken:false},accountCheck);
     if (account?.type!=="chatgpt") throw Error(login);
+    if (workspaceRouting && workspaceRouting.chatgptAccountId!==credentials.chatgptAccountId) {
+      throw Error("Codex workspace differs from the approved ChatGPT account. No prompt was sent.");
+    }
     const previous=native.open({email:account.email,workspaceName:account.workspaceName,userId});
     const options={cwd,approvalPolicy:"never",sandbox:write?"workspace-write":"read-only",
       modelProvider:"openai",model:turn.model || undefined};

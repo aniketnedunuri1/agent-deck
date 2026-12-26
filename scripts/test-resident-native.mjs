@@ -80,6 +80,7 @@ test("native direct tasks resume after worker restart, report compaction and usa
   await run();
   assert.equal(latest().answer,"Simulated response",latest().error);
   assert.equal(latest().runner,"native");
+  assert.equal(calls("initialize")[0].params.capabilities.experimentalApi,true);
   assert.match(latest().activity,/compact/i);
   assert.equal(latest().inputTokens,31);
   assert.equal(latest().outputTokens,8);
@@ -215,5 +216,27 @@ test("quota rejection holds the provider across worker restarts without a second
   assert.equal(latest().status,"failed");
   assert.ok(state().agents[0].providerLimitedUntil>Date.now());
   await run();
+  assert.equal(calls("turn/start").length,1);
+});
+
+test("native sign-in distinguishes protocol, workspace and login failures before retry",async t=>{
+  const {mode,run,send,calls,mutate,latest}=await fixture(t);
+  for (const [failure,expected] of [
+    [{mode:"unsupportedLogin"},/App Server compatibility/],
+    [{mode:"accountUnavailable"},/could not verify the ChatGPT workspace/],
+    [{mode:"wrongWorkspace"},/differs from the approved/],
+    [{account:null},/active ChatGPT CLI login/],
+  ]) {
+    mode(failure);
+    send("inspect");
+    await run();
+    assert.match(latest().error,expected);
+    assert.equal(calls("thread/start").length,0);
+    assert.equal(calls("turn/start").length,0);
+  }
+  mode({});
+  mutate({action:"retry",id:latest().id,runner:"native",permissions:restricted});
+  await run();
+  assert.equal(latest().status,"completed",latest().error);
   assert.equal(calls("turn/start").length,1);
 });

@@ -22,7 +22,7 @@ const event=(method,params)=>send({method,params});
 const fail=id=>send({id,error:{code:-32600,message:"thread not found: PRIVATE_FIXTURE_DATA"}});
 const turnId=randomUUID();
 const tokens={inputTokens:31,outputTokens:8,totalTokens:39,reasoningOutputTokens:1,cachedInputTokens:0,cacheWriteInputTokens:0};
-let threadId,cwd,sandbox;
+let threadId,cwd,sandbox,experimentalApi;
 const approvals=new Set();
 function complete() {
   const item={type:"agentMessage",id:"answer",text:"Simulated response",phase:"final_answer"};
@@ -42,16 +42,24 @@ for await (const line of createInterface({input:process.stdin})) {
   }
   switch (method) {
     case "initialize":
+      experimentalApi=params.capabilities?.experimentalApi===true;
       result(id,{userAgent:"codex/0.180.0 (fixture)",codexHome:process.env.CODEX_HOME});
       break;
     case "initialized": break;
     case "account/login/start":
+      if (!experimentalApi || mode==="unsupportedLogin") {
+        send({id,error:{code:-32600,message:"account/login/start.chatgptAuthTokens requires experimentalApi capability"}});
+        break;
+      }
       if (params.type==="chatgptAuthTokens" && params.accessToken && params.chatgptAccountId) {
         result(id,{type:"chatgptAuthTokens"});
       } else fail(id);
       break;
     case "account/read":
-      result(id,{account,requiresOpenaiAuth:true});
+      if (mode==="accountUnavailable") { fail(id); break; }
+      result(id,{account,requiresOpenaiAuth:true,workspaceRouting:{
+        chatgptAccountId:mode==="wrongWorkspace" ? "other" : "workspace",
+      }});
       break;
     case "thread/start":
     case "thread/resume":

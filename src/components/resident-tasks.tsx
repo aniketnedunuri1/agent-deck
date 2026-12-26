@@ -179,7 +179,7 @@ export function Remember({ turn, busy, save }: Controls & { turn: Turn }) {
           <DialogHeader>
             <DialogTitle>Remember a project fact</DialogTitle>
             <DialogDescription>
-              Edit the excerpt before saving. Only this agent’s direct chats and routines in this project use it.
+              Edit the excerpt before saving. Only this agent’s direct chats in this project and any routines here use it.
             </DialogDescription>
           </DialogHeader>
           <div className="grid min-w-0 gap-1.5">
@@ -200,8 +200,9 @@ export function ProjectFacts({ data, jump, save, busy }: Controls & Navigation) 
   const [deleting, confirm] = useState<Fact>();
   return <section className="mt-5 min-w-0 space-y-2 border-t pt-4">
     <h3 className="font-medium">Project facts · {data.facts.length}/16</h3>
+    <p className="font-mono text-xs text-muted-foreground wrap-anywhere">{data.project}</p>
     <p className="text-xs leading-relaxed text-muted-foreground">
-      Choose Remember under a reply to save a fact for this agent’s direct chats and routines in this project.
+      Choose Remember under a reply to save a fact for this agent’s direct chats in this project and any routines here.
       Changes leave the original messages intact.
     </p>
     {data.facts.map(fact => {

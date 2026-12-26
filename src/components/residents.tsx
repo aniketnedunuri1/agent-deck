@@ -14,7 +14,8 @@ import { desktop } from "@/lib/client";
 import { cn } from "@/lib/utils";
 import { Companion } from "./party";
 import { DelegationBar, HostPicker } from "./resident-delegation";
-import { PermissionFields, restricted, WriteReview, type Review } from "./resident-permissions";
+import { ProjectBar } from "./resident-projects";
+import { PermissionFields, restricted, WorktreeDetails, WriteReview, type Review } from "./resident-permissions";
 import { describeRoute, previewRoutes, providers, RateReply, RouteBar, RunDetails } from "./resident-routing";
 import { NativeSession, ProjectFacts, Remember, TaskBar } from "./resident-tasks";
 import { Tag } from "./tag";
@@ -36,7 +37,7 @@ type Props = {
 };
 type Panel = "profile" | "memory" | "routine";
 type Jump = (turn: Turn) => void;
-type Editor = { group: true } | { group: false; agent?: Resident; tab: Panel; jump?: Jump };
+type Editor = { group: true } | { group: false; agent?: Resident; project?: string | null; tab: Panel; jump?: Jump };
 
 const defaults: Profile = {
   permissions: restricted, runner: "exec",
@@ -57,8 +58,10 @@ function holdReason(agent: Resident, short = false) {
   return "";
 }
 
-async function request<T>(thread: string, operation?: Action): Promise<T> {
-  const res = await fetch("/api/residents?thread=" + encodeURIComponent(thread), {
+async function request<T>(thread: string, operation?: Action, project?: string): Promise<T> {
+  const query = new URLSearchParams({ thread });
+  if (project) query.set("project", project);
+  const res = await fetch("/api/residents?" + query, {
     headers: { "x-agent-deck": "1", "content-type": "application/json" },
     cache: "no-store",
     ...(operation && { method: "POST", body: JSON.stringify(operation) }),
@@ -126,7 +129,8 @@ function RuntimeForm({ settings, save, busy }: { settings: RuntimeSettings; save
   </form>;
 }
 
-function AgentForm({ personal, agent, initial, cloud, save, busy, settings, facts }: {
+function AgentForm({ personal, agent, initial, cloud, save, busy, settings, facts, secondary }: {
+  secondary: boolean;
   settings: RuntimeSettings;
   personal: Snapshot["personal"];
   facts?: ReactNode;
@@ -154,7 +158,7 @@ function AgentForm({ personal, agent, initial, cloud, save, busy, settings, fact
     e.preventDefault();
     if (invalid) return setTab(invalid);
     void save(agent ? { action: "edit", id: agent.id, profile,
-      expectedRoute: { provider: agent.provider, model: agent.model, runner: agent.runner, permissions: agent.permissions } } : { action: "create", profile });
+      expectedRoute: { folder: agent.folder, provider: agent.provider, model: agent.model, runner: agent.runner, permissions: agent.permissions } } : { action: "create", profile });
   }}>
     <DialogHeader>
       <DialogTitle>{agent ? "Agent settings" : "New agent"}</DialogTitle>
@@ -166,14 +170,14 @@ function AgentForm({ personal, agent, initial, cloud, save, busy, settings, fact
       <TabsList className="w-full" aria-label="Agent settings">
         <TabsTrigger value="profile">Profile</TabsTrigger>
         <TabsTrigger value="memory">Memory</TabsTrigger>
-        <TabsTrigger value="routine">Routine</TabsTrigger>
+        {!secondary && <TabsTrigger value="routine">Routine</TabsTrigger>}
       </TabsList>
       <TabsContent value="profile" className="min-w-0 space-y-4">
         <Field name="agent-name" title="Name">
           <Input id="agent-name" placeholder="Atlas" required maxLength={64} value={profile.name}
             onChange={e => change({ name: e.target.value })} />
         </Field>
-        <Field name="agent-role" title="Instructions" hint="These instructions apply in direct chats and groups.">
+        <Field name="agent-role" title="Instructions" hint="These instructions apply across all projects and groups.">
           <Textarea id="agent-role" className="max-h-48" maxLength={16000}
             placeholder="Review changes, flag risks and suggest tests. Keep summaries short."
             value={profile.instructions} onChange={e => change({ instructions: e.target.value })} />
@@ -199,8 +203,8 @@ function AgentForm({ personal, agent, initial, cloud, save, busy, settings, fact
         {profile.provider === "codex" && <Field name="agent-runner" title="Codex sessions"
           hint={!personal ? "Native sessions are available for local direct tasks only."
             : profile.runner === "native"
-              ? "Codex App Server keeps a separate thread for each local direct task. It requires a file-based ChatGPT login and denies requests for extra access. Groups, helpers and routines use Fresh CLI."
-              : "Start a fresh CLI process with the saved checkpoint and recent task history each turn."}>
+              ? "Codex App Server can run local direct tasks in parallel, each with its own thread. It requires a file-based ChatGPT login and denies requests for extra access. Groups, helpers and routines use Fresh CLI."
+              : "Run one turn at a time with a fresh CLI process, the saved checkpoint and recent task history."}>
           <Select value={profile.runner} disabled={!personal} onValueChange={value => change({ runner: value as Profile["runner"] })}>
             <SelectTrigger id="agent-runner" className="w-full"><SelectValue /></SelectTrigger>
             <SelectContent position="popper">
@@ -211,9 +215,10 @@ function AgentForm({ personal, agent, initial, cloud, save, busy, settings, fact
         </Field>}
         {agent && profile.provider !== agent.provider && <p className="text-xs leading-relaxed text-muted-foreground">
           Future runs will send saved notes, project facts and recent task context to the new provider.
+          {agent.projects.length > 1 && " Changing provider removes access to additional projects."}
         </p>}
         {agent && agent.folder !== profile.folder && <p className="text-xs leading-relaxed text-muted-foreground">
-          Switch back to the original folder to reopen its tasks, messages and facts. Saved notes follow this agent across projects.
+          Changing the primary folder removes access to additional projects. Saved notes follow the new primary. Switch back to reopen the original tasks, messages and facts.
         </p>}
         {settings.cliOnly && <p className="text-xs text-muted-foreground">CLI only is enabled in Runtime settings.</p>}
         {compatible ? <p className="text-xs leading-relaxed text-muted-foreground">
@@ -222,7 +227,7 @@ function AgentForm({ personal, agent, initial, cloud, save, busy, settings, fact
         </p> : cloud ? <p className="text-xs text-muted-foreground">
           Runs read-only in the configured server workspace. Sign in to the CLI on that host.
         </p> : <Field name="agent-folder" title="Trusted workspace"
-          hint="Leave blank for a dedicated folder. Sign in to the CLI on this host.">
+          hint="This is the primary project. Leave blank for a dedicated folder. Sign in to the CLI on this host.">
           <div className="flex gap-2">
             <Input id="agent-folder" spellCheck={false} placeholder="Absolute path (optional)"
               value={profile.folder} onChange={e => change({ folder: e.target.value })} />
@@ -251,11 +256,12 @@ function AgentForm({ personal, agent, initial, cloud, save, busy, settings, fact
         </div>
       </TabsContent>
       <TabsContent value="memory" className="min-w-0">
-        <Field name="agent-memory" title="Saved notes" hint="This agent uses these notes across projects in direct chats and routines. Keep secrets out. Group chats omit notes and facts.">
+        {secondary ? <p className="text-xs text-muted-foreground">Saved notes and routines apply only to the primary project.</p> :
+        <Field name="agent-memory" title="Saved notes" hint="These notes apply to direct chats and routines in the primary project. Keep secrets out. Group chats omit notes and facts.">
           <Textarea id="agent-memory" className="min-h-48 max-h-80" maxLength={16000}
             placeholder="Preferences, project decisions and details to remember across runs…"
             value={profile.memory} onChange={e => change({ memory: e.target.value })} />
-        </Field>
+        </Field>}
         {facts}
       </TabsContent>
       <TabsContent value="routine" className="min-w-0 space-y-4">
@@ -392,13 +398,13 @@ function ResponseRow({ turn, agent, helper, retry, save, busy, onMission, activi
 
 type ConversationProps = {
   data: Snapshot; current: Resident | Room; edit: (tab: Panel, jump: Jump) => void;
-  task: Task; choose: (id: string) => void;
+  task: Task; choose: (id: string) => void; chooseProject: (folder: string) => void;
   save: Save; busy: boolean; onMission: Props["onMission"]; back: () => void;
   visit: (thread: string, id: string) => void;
   draft: string; changeDraft: (value: string) => void;
 };
 
-function Conversation({ data, current, task, choose, edit, save, busy, onMission, back, visit, draft, changeDraft }: ConversationProps) {
+function Conversation({ data, current, task, choose, chooseProject, edit, save, busy, onMission, back, visit, draft, changeDraft }: ConversationProps) {
   const [review, setReview] = useState<Review>();
   const [activity, setActivity] = useState(false);
   const [source, setSource] = useState<{ id: string }>();
@@ -408,6 +414,7 @@ function Conversation({ data, current, task, choose, edit, save, busy, onMission
   const byId = new Map(data.agents.map(a => [a.id, a]));
   const room = "members" in current ? current : undefined;
   const agent = "provider" in current ? current : undefined;
+  const secondary = !!data.project && data.project !== agent?.folder;
   const members = room?.members.map(id => byId.get(id)!) ?? [agent!];
   const helpers = new Set(data.delegations.map(d => d.childTaskId));
   const directCodex = agent?.provider === "codex" && data.personal && !helpers.has(task.id) ? agent : undefined;
@@ -462,7 +469,7 @@ function Conversation({ data, current, task, choose, edit, save, busy, onMission
     const operation = { action: "retry" as const, id: turn.id, runner: turn.runner, permissions: turn.permissions };
     if (turn.permissions.files !== "write") return void save(operation);
     if (!target || !agent) return;
-    const writeApproval = { taskId: target.id, cwd: agent.folder, prompt: turn.prompt };
+    const writeApproval = { taskId: target.id, cwd: data.project ?? agent.folder, prompt: turn.prompt };
     setReview({ operation: { ...operation, writeApproval }, task: target, route: describeRoute(turn, turn.effort, turn.reason) });
   }
 
@@ -488,7 +495,7 @@ function Conversation({ data, current, task, choose, edit, save, busy, onMission
       runner, reasoning: task.reasoning, permissions: local ? restricted : permissions,
       expectedPersonal: !local && personal ? { model: personal.model, effort: personal.effort } : undefined };
     if (!local && agent && permissions.files === "write") {
-      const writeApproval = { taskId, cwd: agent.folder, prompt };
+      const writeApproval = { taskId, cwd: data.project ?? agent.folder, prompt };
       return setReview({ operation: { ...operation, writeApproval }, task, route: preview.labels[0] });
     }
     await submit(operation, lookup);
@@ -520,14 +527,20 @@ function Conversation({ data, current, task, choose, edit, save, busy, onMission
         onClick={() => setActivity(true)}><Activity />Activity{active.length > 0 && <Tag color="blue">{active.length}</Tag>}</Button>
       {agent && <>
         <Button variant="ghost" size="sm" className="ml-auto" onClick={() => edit("memory", jump)}><BookOpen />Memory</Button>
-        <Button variant="ghost" size="sm" title={agent.nextRun ? "Next run " + time(agent.nextRun) : "Set up a routine"}
-          onClick={() => edit("routine", jump)}><CalendarClock />Routine{agent.nextRun && <span className="size-1.5 rounded-full bg-chart-2" />}</Button>
+        {!secondary && <Button variant="ghost" size="sm" title={agent.nextRun ? "Next run " + time(agent.nextRun) : "Set up a routine"}
+          onClick={() => edit("routine", jump)}><CalendarClock />Routine{agent.nextRun && <span className="size-1.5 rounded-full bg-chart-2" />}</Button>}
       </>}
     </div>
+    {agent?.provider === "codex" && data.personal && data.project &&
+      <ProjectBar key={JSON.stringify([agent.folder, agent.model, agent.permissions, agent.runner])}
+        agent={agent} project={data.project} choose={chooseProject} save={save} busy={busy} />}
     {!activity && <TaskBar data={data} task={task} busy={busy} save={save} jump={jump}
       choose={id => { follow.current = true; setSource(undefined); choose(id); }} />}
 
-    {!activity && agent && <DelegationBar key={"delegate-" + task.id} data={data} task={task} agent={agent}
+    {!activity && secondary && task.worktree && <div className="flex shrink-0 border-b px-3 py-1.5 sm:px-5">
+      <WorktreeDetails task={task} />
+    </div>}
+    {!activity && agent && !secondary && <DelegationBar key={"delegate-" + task.id} data={data} task={task} agent={agent}
       busy={busy} save={save} visit={visit} />}
     {!data.online && data.expected && active.length > 0 && <p role="status" className="px-4 pt-3 text-center text-xs text-muted-foreground">
       Waiting for the worker. If this continues, check the worker on your host.
@@ -588,8 +601,8 @@ function Conversation({ data, current, task, choose, edit, save, busy, onMission
         <div className="flex min-w-0 items-center gap-2 px-2.5 pb-2 text-xs text-muted-foreground">
           {preview.local ? <span className="mr-auto">No model call</span> : agent ? <>
             {agent.provider === "compatible" ? <><Cpu className="size-3.5" />Chat only</> :
-              <span title={task.worktree?.path ?? agent.folder} className="flex min-w-0 items-center gap-1">
-                <Folder className="size-3.5 shrink-0" /><span className="truncate">{task.worktree ? "Task worktree" : agent.folder.endsWith(agent.id) ? "Agent workspace" : agent.folder.split("/").pop() || "/"}</span>
+              <span title={task.worktree?.path ?? data.project ?? agent.folder} className="flex min-w-0 items-center gap-1">
+                <Folder className="size-3.5 shrink-0" /><span className="truncate">{task.worktree ? "Worktree · " + task.worktree.path.split("/").pop() : !secondary && agent.folder.endsWith(agent.id) ? "Agent workspace" : (data.project ?? agent.folder).split("/").pop() || "/"}</span>
                 <span className="shrink-0">{permissions.files === "write" ? "· Review first" : "· Read only"}</span>
               </span>}
             <span className="ml-auto shrink-0 font-mono" title={agent.dailyLimit === null ? "Runs today (UTC) · No daily limit" : "Runs used today (UTC)"}>
@@ -607,12 +620,14 @@ function Conversation({ data, current, task, choose, edit, save, busy, onMission
 
 export function Residents({ cloud, onClose, onMission }: Props) {
   const [thread, setThread] = useState("");
+  const [project, setProject] = useState<string>();
   const destination = useRef<{ thread: string; id: string } | undefined>(undefined);
   function select(thread: string, id?: string) {
     destination.current = id ? { thread, id } : undefined;
+    setProject(undefined);
     setThread(thread);
   }
-  const [snapshot, update] = useState<{ thread: string; data: Snapshot }>();
+  const [snapshot, update] = useState<{ thread: string; project?: string; data: Snapshot }>();
   const [editor, edit] = useState<Editor>();
   const [configuring, configure] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -633,7 +648,7 @@ export function Residents({ cloud, onClose, onMission }: Props) {
     async function poll() {
       let delay = 5000;
       try {
-        const result = await request<Snapshot>(thread);
+        const result = await request<Snapshot>(thread, undefined, project);
         if (disposed) return;
         // A linked task belongs to the destination agent’s project. Resolve
         // it against the fresh snapshot and keep the source selection intact.
@@ -645,7 +660,12 @@ export function Residents({ cloud, onClose, onMission }: Props) {
             setSelections(old => ({ ...old, [project]: target }));
           } else toast.error("The linked task is unavailable in the current workspace.");
         }
-        update({ thread, data: result });
+        // The host canonicalizes newly approved paths and falls back to the
+        // primary project if a grant was revoked in another window.
+        const resolved = project ? result.project ?? undefined : undefined;
+        if (resolved !== project) setProject(resolved);
+        edit(old => old && !old.group && old.agent && old.project !== result.project ? undefined : old);
+        update({ thread, project: resolved, data: result });
         report("");
         if (result.turns.some(pending) || result.delegations.some(pending)) delay = 1250;
       } catch (e) {
@@ -656,13 +676,16 @@ export function Residents({ cloud, onClose, onMission }: Props) {
     }
     void poll();
     return () => { disposed = true; clearTimeout(timer); };
-  }, [thread, refresh]);
+  }, [thread, project, refresh]);
 
   const save: Save = async operation => {
     if (busy) return false;
     setBusy(true);
     try {
-      const result = await request<{ id: string }>(thread, operation);
+      const scoped = data?.project && [
+        "send", "retry", "newTask", "checkpoint", "reasoning", "resetNative", "remember", "editFact", "forget", "rate",
+      ].includes(operation.action) ? { ...operation, project: data.project } : operation;
+      const result = await request<{ id: string }>(thread, scoped);
       if (operation.action === "create" || operation.action === "group") select(result.id);
       if (operation.action === "newTask") choose(operation.generalId, result.id);
       if (operation.action === "settings") {
@@ -745,10 +768,10 @@ export function Residents({ cloud, onClose, onMission }: Props) {
           {data?.online && !error && data.capacity.memoryLimited && <p role="status">Low memory may delay new runs.</p>}
         </footer>
       </aside>
-      {thread ? current && snapshot?.thread === thread && general && task ? <Conversation key={general.id}
-        current={current} data={snapshot.data} task={task} choose={id => choose(general.id, id)}
-        edit={(tab, jump) => edit({ group: false, agent: current as Resident, tab, jump })} save={save} busy={busy}
-        onMission={onMission} visit={select} back={() => select("")} draft={drafts[task.id] || ""}
+      {thread ? current && snapshot?.thread === thread && snapshot.project === project && general && task ? <Conversation key={general.id}
+        current={current} chooseProject={setProject} data={snapshot.data} task={task} choose={id => choose(general.id, id)}
+        edit={(tab, jump) => edit({ group: false, agent: current as Resident, project: snapshot.data.project, tab, jump })} save={save} busy={busy}
+        onMission={onMission && ((text, folder) => onMission(text, snapshot.data.project ?? folder))} visit={select} back={() => select("")} draft={drafts[task.id] || ""}
         changeDraft={value => setDrafts(old => ({ ...old, [task.id]: value }))} />
         : <section className="p-4"><Button variant="ghost" onClick={() => select("")}><ArrowLeft />All agents</Button>
           {!error && <Skeleton className="mt-4 h-12 w-52" />}</section>
@@ -773,6 +796,7 @@ export function Residents({ cloud, onClose, onMission }: Props) {
       <DialogContent className="max-h-[94dvh] overflow-y-auto sm:max-w-lg">
         {editor.group ? <GroupForm agents={data.agents} save={save} busy={busy} /> :
           <AgentForm personal={data.personal} settings={data.settings} agent={editor.agent} initial={editor.tab} cloud={cloud} save={save} busy={busy}
+            secondary={!!editor.project && editor.project !== editor.agent?.folder}
             facts={editor.agent && editor.agent.id === thread && editor.agent.folder === data.agents.find(a => a.id === thread)?.folder &&
               <ProjectFacts data={data} busy={busy} save={save} jump={turn => { edit(undefined); editor.jump?.(turn); }} />} />}
       </DialogContent>

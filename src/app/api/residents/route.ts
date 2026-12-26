@@ -18,9 +18,9 @@ function reply(data: unknown, status = 200) {
 
 export async function GET(request: Request) {
   if (!allowed(request)) return reply({ error: "Access denied" }, 403);
-  const thread = new URL(request.url).searchParams.get("thread") || undefined;
+  const params = new URL(request.url).searchParams;
   try {
-    const state = snapshot(thread);
+    const state = snapshot(params.get("thread") || undefined, params.get("project") || undefined);
     if (!state.online) await wakeResidents();
     return reply(state);
   } catch (error) {
@@ -37,7 +37,7 @@ export async function POST(request: Request) {
     // Reject old tabs that cannot confirm which runtime the operator saw.
     if ((command?.action === "send" && !Array.isArray(command.expectedRoutes)) ||
         (["send", "retry"].includes(command?.action) && !command.permissions) ||
-        (command?.action === "edit" && !command.expectedRoute?.permissions)) {
+        ((command?.action === "edit" || command?.action === "addProject") && !command.expectedRoute?.permissions)) {
       return reply({ error: "Reload Agent Deck and review the provider and permissions before continuing." }, 409);
     }
     id = mutate(command);

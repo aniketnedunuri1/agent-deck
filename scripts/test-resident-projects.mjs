@@ -1,0 +1,275 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
+import { restricted } from "./resident-permissions.mjs";
+import { runTurn } from "./resident-provider.mjs";
+
+function repo(folder, label) {
+  mkdirSync(folder);
+  const git=(...args)=>execFileSync("git",args,{cwd:folder,stdio:"pipe"});
+  git("init","-q");
+  writeFileSync(join(folder,"README"),label+"\n");
+  git("add","README");
+  git("-c","user.name=Fixture","-c","user.email=test@example.invalid","commit","-qm","initial");
+  writeFileSync(join(folder,"README"),"uncommitted "+label+"\n");
+}
+
+async function fixture(t,{write=false,dailyLimit=null}={}) {
+  const root=realpathSync(mkdtempSync(join(tmpdir(),"deck-projects-")));
+  const before=process.env;
+  t.after(()=>{process.env=before;rmSync(root,{recursive:true,force:true});});
+  const a=join(root,"project A"), b=join(root,"project B");
+  symlinkSync(process.execPath,join(root,"node"));
+  symlinkSync(new URL("./fixtures/fake-app-server.mjs",import.meta.url),join(root,"codex"));
+  symlinkSync(execFileSync("which",["git"],{encoding:"utf8"}).trim(),join(root,"git"));
+  process.env={HOME:root,CODEX_HOME:root,PATH:root,DECK_RESIDENTS_DIR:join(root,"data")};
+  writeFileSync(join(root,"auth.json"),JSON.stringify({
+    auth_mode:"chatgpt",tokens:{access_token:"fake",account_id:"workspace"},
+  }));
+  if (write) { repo(a,"A"); repo(b,"B"); }
+  else { mkdirSync(a); mkdirSync(b); }
+  const mode=value=>writeFileSync(join(root,"native-mode.json"),JSON.stringify({mode:value}));
+  const log=join(root,"native-calls.jsonl");
+  const calls=method=>existsSync(log)?readFileSync(log,"utf8").trim().split("\n")
+    .map(line=>JSON.parse(line)).filter(call=>call.method===method).map(call=>call.params):[];
+  const {mutate,snapshot,runWorker}=await import("./residents.mjs?"+randomUUID());
+  const permissions=write?{...restricted,files:"write"}:restricted;
+  const thread=mutate({action:"create",profile:{
+    name:"Forge",instructions:"shared role",memory:"primary private notes",folder:a,runner:"native",permissions,
+    model:"mock-model",provider:"codex",dailyLimit,intervalMinutes:0,routine:"",
+  }});
+  const state=project=>snapshot(thread,project);
+  const task=project=>state(project).tasks[0];
+  const last=project=>state(project).turns.at(-1);
+  const send=(project,prompt,extra={})=>{
+    const taskId=extra.taskId ?? task(project).id;
+    return mutate({action:"send",thread,project,taskId,prompt,requestId:randomUUID(),permissions,runner:"native",
+      ...(write && {writeApproval:{taskId,cwd:project,prompt}}),...extra});
+  };
+  const add=folder=>mutate({action:"addProject",thread,folder});
+  const revoke=folder=>mutate({action:"revokeProject",thread,folder});
+  const reset=project=>mutate({action:"resetNative",thread,project,taskId:task(project).id,revision:task(project).native.revision});
+  const run=async during=>{
+    const stop=new AbortController();
+    const worker=runWorker(runTurn,{signal:stop.signal,tickMs:10,availableMemory:()=>2**32});
+    const until=async condition=>{
+      const deadline=Date.now()+18000;
+      while (!condition()) {
+        if (Date.now()>deadline) assert.fail("Workers did not settle. "+JSON.stringify([state(a).turns,state(b).turns]));
+        await sleep(20);
+      }
+    };
+    try {
+      if (during) await during(until);
+      else await until(()=>!state().capacity.running && !state().capacity.queued);
+    } finally {
+      stop.abort();
+      await worker;
+    }
+  };
+  return {a,b,thread,mutate,mode,calls,state,task,last,send,add,revoke,reset,run};
+}
+
+test("one Forge edits two repositories concurrently, retains stopped edits and resumes the right thread after restart",async t=>{
+  const {a,b,thread,mutate,send,run,task,last,add,calls,mode,reset,state}=await fixture(t,{write:true});
+  assert.deepEqual(state().agents[0].projects,[a]);
+  add(b);
+  assert.deepEqual(state(b).agents[0].projects,[a,b]);
+  assert.equal(state(b).project,b);
+  assert.notEqual(task(a).id,task(b).id);
+  const prompt="[fixture:write beta]";
+  assert.throws(()=>send(b,prompt,{writeApproval:{taskId:task(b).id,cwd:a,prompt}}));
+  send(a,"[fixture:write alpha] [fixture:hold]");
+  send(b,prompt);
+  await run(async until=>{
+    await until(()=>last(a).activity.includes("Inspecting workspace") && last(b).status==="completed");
+    assert.equal(last(a).status,"running");
+    mutate({action:"stop",id:last(a).id});
+    await until(()=>last(a).status==="stopped");
+  });
+
+  const alpha=task(a).worktree, beta=task(b).worktree;
+  assert.notEqual(alpha.path,beta.path);
+  assert.equal(alpha.state,"stopped");
+  assert.match(alpha.diff,/\+alpha/);
+  assert.match(beta.diff,/\+beta/);
+  assert.doesNotMatch(alpha.diff,/beta/);
+  assert.doesNotMatch(beta.diff,/alpha/);
+  for (const [folder,label,tree] of [[a,"A",alpha],[b,"B",beta]]) {
+    assert.equal(readFileSync(join(folder,"README"),"utf8"),"uncommitted "+label+"\n");
+    assert.equal(readFileSync(join(tree.path,"README"),"utf8"),label+"\n");
+    assert.ok(!existsSync(join(folder,"native-edit.txt")));
+  }
+  const turnA=calls("turn/start").find(c=>c.cwd===alpha.path);
+  const turnB=calls("turn/start").find(c=>c.cwd===beta.path);
+  assert.notEqual(turnA.threadId,turnB.threadId);
+  assert.match(JSON.stringify(turnA.input),/primary private notes/);
+  assert.match(JSON.stringify(turnB.input),/shared role/);
+  assert.doesNotMatch(JSON.stringify(turnB.input),/primary private notes|alpha/);
+
+  mutate({action:"remember",thread,project:b,sourceTurnId:last(b).id,text:"beta fact"});
+  mutate({...task(b),action:"checkpoint",thread,project:b,progress:"beta progress",evidence:"beta evidence",
+    decisions:"beta decision",nextActions:"beta action"});
+  assert.deepEqual(state(a).facts,[]);
+  send(b,"continue beta");
+  await run();
+  assert.equal(last(b).status,"completed",last(b).error);
+  const resumed=calls("turn/start").at(-1);
+  assert.equal(resumed.threadId,turnB.threadId);
+  assert.equal(resumed.cwd,beta.path);
+  assert.match(JSON.stringify(resumed.input),/beta fact/);
+
+  mode("contextWindowExceeded");
+  send(b,"exhausted request");
+  await run();
+  assert.equal(task(b).native.state,"blocked");
+  reset(b);
+  mode(null);
+  send(b,"fresh request");
+  reset(a);
+  send(a,"inspect alpha");
+  await run();
+  const starts=calls("turn/start");
+  assert.equal(starts.length,6);
+  const handoff=starts.findLast(c=>c.cwd===beta.path);
+  assert.notEqual(handoff.threadId,turnB.threadId);
+  for (const field of ["progress","evidence","decision","action","fact"]) {
+    assert.ok(JSON.stringify(handoff.input).includes("beta "+field));
+  }
+  assert.doesNotMatch(JSON.stringify(handoff.input),/exhausted request|primary private notes|alpha/);
+  assert.doesNotMatch(JSON.stringify(starts.findLast(c=>c.cwd===alpha.path).input),/beta/);
+  assert.equal(task(a).worktree.diff,alpha.diff);
+  assert.equal(task(b).worktree.diff,beta.diff);
+});
+
+test("revoking an extra project stops only its running and queued jobs and blocks old thread reuse",async t=>{
+  const {a,b,add,revoke,send,run,state,task,last,mutate,calls}=await fixture(t);
+  assert.throws(()=>revoke(a));
+  assert.throws(()=>send(b,"unapproved"));
+  add(b);
+  const general=task(b).id;
+  send(a,"primary [fixture:hold]");
+  send(b,"secondary [fixture:hold]");
+  send(b,"queued secondary");
+  await run(async until=>{
+    await until(()=>state().capacity.running===2 && last(a).activity.includes("Inspecting workspace") &&
+      state(b).turns[0].activity.includes("Inspecting workspace"));
+    assert.equal(last(b).status,"queued");
+    revoke(b);
+    await until(()=>state().capacity.running===1 && !state().capacity.queued);
+    assert.equal(last(a).status,"running");
+    assert.equal(state(b).project,a);
+    assert.deepEqual(state(b).turns,state(a).turns);
+    assert.throws(()=>send(b,"stale tab",{taskId:general}));
+    mutate({action:"stop",id:last(a).id});
+    await until(()=>last(a).status==="stopped");
+  });
+  add(b);
+  assert.equal(task(b).id,general);
+  assert.equal(task(b).native.state,"blocked");
+  assert.deepEqual(state(b).turns.map(t=>t.status),["stopped","stopped"]);
+  assert.throws(()=>send(b,"no silent reuse"));
+  assert.equal(calls("turn/start").length,2);
+});
+
+test("project selection binds tasks, facts, status and retries to the approved repository",async t=>{
+  const {a,b,thread,add,send,run,task,last,state,mutate,calls}=await fixture(t);
+  add(b);
+  const general=task(b);
+  assert.throws(()=>send(b,"foreign task",{taskId:task(a).id}));
+  assert.throws(()=>mutate({action:"newTask",thread,project:b,title:"wrong",generalId:task(a).id}));
+  const taskId=mutate({action:"newTask",thread,project:b,title:"local",generalId:general.id});
+  send(b,"secondary question",{taskId});
+  await run();
+  const sourceTurnId=last(b).id;
+  assert.throws(()=>mutate({action:"remember",thread,project:a,sourceTurnId,text:"cross-project"}));
+  const id=mutate({action:"remember",thread,project:b,sourceTurnId,text:"correct"});
+  assert.throws(()=>mutate({action:"forget",thread,project:a,id,revision:0}));
+  mutate({action:"editFact",thread,project:b,id,revision:0,text:"corrected"});
+  assert.equal(state(b).facts[0].text,"corrected");
+  mutate({action:"forget",thread,project:b,id,revision:1});
+  send(b,"/status",{taskId});
+  assert.match(last(b).answer,/secondary question/);
+  assert.equal(calls("turn/start").length,1);
+  send(b,"retry this");
+  mutate({action:"stop",id:last(b).id});
+  const retry={action:"retry",id:last(b).id,runner:"native",permissions:restricted};
+  assert.throws(()=>mutate({...retry,project:a}));
+  mutate({...retry,project:b});
+  await run();
+  assert.equal(last(b).status,"completed",last(b).error);
+  assert.equal(calls("turn/start").at(-1).cwd,b);
+  assert.deepEqual(state(a).turns,[]);
+});
+
+test("parallel projects share the host ceiling and one daily budget",async t=>{
+  const {a,b,add,send,run,state,last,mutate,calls}=await fixture(t,{dailyLimit:2});
+  add(b);
+  mutate({action:"settings",settings:{...state().settings,maxConcurrent:1}});
+  send(a,"primary [fixture:hold]");
+  send(b,"secondary");
+  send(a,"over budget");
+  await run(async until=>{
+    await until(()=>state(a).turns[0].activity.includes("Inspecting workspace"));
+    assert.equal(last(b).status,"queued");
+    assert.equal(state().capacity.running,1);
+    mutate({action:"stop",id:state(a).turns[0].id});
+    await until(()=>last(b).status==="completed");
+    assert.equal(state().agents[0].runsToday,2);
+    assert.equal(last(a).status,"queued");
+  });
+  assert.equal(calls("turn/start").length,2);
+});
+
+test("project grants canonicalize aliases and a replaced folder cannot redirect a queued turn",async t=>{
+  const {a,b,add,revoke,state,send,run,last,calls}=await fixture(t);
+  const alias=b+" alias";
+  symlinkSync(b,alias);
+  for (const folder of [a,"relative",b+" missing",process.env.DECK_RESIDENTS_DIR,process.env.HOME]) {
+    assert.throws(()=>add(folder));
+  }
+  add(alias);
+  add(b);
+  assert.deepEqual(state(alias).agents[0].projects,[a,b]);
+  assert.equal(state(alias).project,b);
+  send(b,"inspect secondary");
+  rmSync(b,{recursive:true});
+  symlinkSync(a,b);
+  await run();
+  assert.equal(last(b).status,"failed");
+  assert.deepEqual(calls("turn/start"),[]);
+  revoke(b);
+  assert.deepEqual(state().agents[0].projects,[a]);
+});
+
+test("a queued follow-up waits for its native task while another task in that project can finish",async t=>{
+  const {a,thread,send,run,state,task,last,mutate,calls}=await fixture(t);
+  const taskId=mutate({action:"newTask",thread,project:a,title:"independent",generalId:task(a).id});
+  send(a,"first [fixture:hold]");
+  send(a,"ordered follow-up");
+  send(a,"independent",{taskId});
+  await run(async until=>{
+    await until(()=>state(a).turns[0].activity.includes("Inspecting workspace") && last(a).status==="completed");
+    assert.deepEqual(state(a).turns.map(turn=>turn.status),["running","queued","completed"]);
+    assert.equal(calls("turn/start").length,2);
+    for (const turn of state(a).turns.slice(0,2)) mutate({action:"stop",id:turn.id});
+    await until(()=>!state().capacity.running);
+  });
+});
+
+test("a stale approval cannot grant access under changed settings",async t=>{
+  const {a,b,thread,mutate,state}=await fixture(t);
+  const current=state().agents[0];
+  const approve=changes=>mutate({action:"addProject",thread,folder:b,expectedRoute:{...current,...changes}});
+  assert.throws(()=>approve({folder:b}),/settings changed/);
+  assert.throws(()=>approve({runner:"exec"}),/settings changed/);
+  assert.throws(()=>approve({permissions:{...restricted,files:"write"}}),/Permissions changed/);
+  assert.deepEqual(state().agents[0].projects,[a]);
+  approve({});
+  assert.deepEqual(state().agents[0].projects,[a,b]);
+});

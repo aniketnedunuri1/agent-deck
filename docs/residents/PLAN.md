@@ -4,7 +4,7 @@ Updated 2026-12-25. Aniket is the primary operator. Optimize for his existing Co
 
 ## Decisions
 
-- Agent Deck owns identity, notes, task state and history. Default to fresh CLI invocations with bounded context. Later, reuse a native session only for a continuation of the same task, provider, permissions and workspace.
+- Agent Deck owns identity, notes, task state and history. Default to fresh CLI invocations with bounded context. With Native session, reuse a native session only for a continuation of the same task, provider, permissions and workspace.
 - Prefer Codex CLI. Allow explicit Claude Code or a direct compatible API. Automatic routing must honor provider, data and cost constraints. No silent fallback to a separately billed endpoint. CLI usage still consumes provider quota.
 - Support one trusted user per installation first. Local and private cloud are separate hosts today. No shared human accounts or cross-host replication until there are access boundaries.
 - Keep iMessage, Blooio and GHL out of this work. Leave the client line and workflows untouched. No cloud provisioning, subscriptions or external communications authorized by this plan.
@@ -21,7 +21,7 @@ Steps 1–5 are the scope of [PR #11](https://github.com/aniketnedunuri1/agent-d
 
 ## Next steps
 
-**Step 5.5 is implemented. Next up is the first Step 5.6 milestone.** Keep automated tests isolated with simulated providers. Live CLI runs consume quota and require separate approval, as do deployment and any spending.
+**Steps 5.5, 5.6.1 and 5.6.2 are implemented. Next up is 5.6.3.** Keep automated tests isolated with simulated providers. Live CLI runs consume quota and require separate approval, as do deployment and any spending.
 
 ### Step 5.5 — Personal Codex integration and agent permissions
 
@@ -47,8 +47,8 @@ Implemented on `feature/resident-permissions` from `a200706` after PR #11. See t
 
 #### 5.6.2 — Multiple projects per agent
 
-- [ ] Migrate the existing folder into an approved project list. Show the selected repository and worktree before sending. Bind each task to a canonical project. Share agent identity and explicitly global preferences only. Keep facts, drafts, history, approvals and checkpoints scoped to their project and task.
-- [ ] Allow parallel turns on independent tasks within host capacity, agent budgets and quota limits. Serialize turns within each task and preserve room ordering. Reject competing writes to the same checkout. Revoking one project must stop its work without disturbing another.
+- [x] Migrate the existing folder into an approved project list. Show the selected repository and worktree before sending. Bind each task to a canonical project. Share agent identity and explicitly global preferences only. Keep facts, drafts, history, approvals and checkpoints scoped to their project and task.
+- [x] Allow parallel turns on independent tasks within host capacity, agent budgets and quota limits. Serialize turns within each task and preserve room ordering. Reject competing writes to the same checkout. Revoking one project must stop its work without disturbing another.
 
 **Milestone demonstration** — use a fake App Server, temporary homes, a disposable database and two temporary Git repositories. Run two Forge tasks concurrently, interrupt one and let the other finish. Restart, resume the correct thread and force a checkpoint handoff after context exhaustion. Verify independent diffs, no cross-project context, no duplicate calls and no visible terminal. Repeat regression checks with the native option off. Reserve live validation for Step 6.
 
@@ -107,7 +107,9 @@ Implemented on `feature/resident-permissions` from `a200706` after PR #11. See t
 
 ## Resume here
 
-**Next action** — implement 5.6.2 on `feature/resident-permissions` and [PR #12](https://github.com/aniketnedunuri1/agent-deck/pull/12). Keep the PR open and reserve real provider validation for Step 6.
+**Next action** — implement 5.6.3 on `feature/resident-permissions` and [PR #12](https://github.com/aniketnedunuri1/agent-deck/pull/12). Keep the PR open and reserve real provider validation for Step 6.
+
+**5.6.2 handoff** — [Multiple projects](README.md#multiple-projects) uses the existing canonical profile folder as primary and stores additional grants in [resident_projects](../../scripts/resident-projects.mjs). Only direct local Native session tasks can run in parallel on one agent. [Project tests](../../scripts/test-resident-projects.mjs) use a fake App Server and disposable Git repositories for concurrent writes, interruption, restart, checkpoint recovery, isolation, stale settings, revoked grants and capacity. Chrome at 1280×810 and 375×810 verified switching, separate drafts and simulated replies. Desktop added a project and mobile revoked it. The temporary worker used simulated memory capacity. Node 24.13.1 passed 72 agent tests, full npm test, typecheck, targeted ESLint and production build. The installed app was left unchanged.
 
 **5.6.1 handoff** — the opt-in [Native session runner](README.md#codex-sessions) uses [stdio](../../scripts/resident-native.mjs) and [per-task bindings](../../scripts/resident-threads.mjs). Existing tasks and clients default to Fresh CLI. Codex 0.180.0 schema, initialization and sandbox responses were inspected with temporary homes, denied network and no model turn. File-backed login and turn execution were simulated. Native supports no automatic credential refresh, keychain login or interactive approval yet. The [fixture](../../scripts/fixtures/fake-app-server.mjs) exercises account drift, quota holds, cancellation, compaction and explicit checkpoint recovery. Node 24 checks covered 65 agent tests, npm test, TypeScript, targeted lint and production build. Desktop and mobile Chrome verified native creation, resume and checkpoint reset using a fake CLI and simulated memory availability.
 
@@ -119,7 +121,7 @@ Implemented on `feature/resident-permissions` from `a200706` after PR #11. See t
 
 Steps 1–5 are implemented in source. Open **Persistent agents → Runtime settings**. Fresh workspaces default to Codex and CLI only. Existing API agents retain prior access on upgrade. Server checks apply to profile saves, sends, groups, retries and schedules, with a second check at worker claim. Settings persist in SQLite. Step 5.5 adds the supported personal defaults described above.
 
-The worker checks memory before each batch and starts at most two runs per second. A shared SQLite startup reservation and worker lease prevent extra tabs from increasing capacity. Agents handle one turn at a time and rooms preserve reply order. Recognized quota failures hold queued work for that provider across restarts. The failed attempt still requires manual retry. The ceiling applies to one installation’s database. See the [operations guide](README.md#turn-lifecycle) for thresholds and recovery.
+The worker checks memory before each batch and starts at most two runs per second. A shared SQLite startup reservation and worker lease prevent extra tabs from increasing capacity. Local native tasks can run concurrently. Other runs keep the agent-wide lock and rooms preserve reply order. Recognized quota failures hold queued work for that provider across restarts. The failed attempt still requires manual retry. The ceiling applies to one installation’s database. See the [operations guide](README.md#turn-lifecycle) for thresholds and recovery.
 
 Step 2 verification used isolated data and simulated providers. The [load test](../../scripts/test-resident-load.mjs) held ten fake Codex processes in a single cloud checkout, cancelled one and admitted an eleventh. Runtime tests cover low memory, pauses, retries, daily limits, provider recovery, upgrade compatibility and worker contention. The full test suite, TypeScript, targeted ESLint, production build and desktop and mobile cloud-preview browser checks passed. No paid calls, live deployment or Mac app replacement. Restart older workers when upgrading.
 

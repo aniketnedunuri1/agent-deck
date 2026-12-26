@@ -33,6 +33,7 @@ export type Profile = {
 };
 
 export type Resident = Profile & {
+  projects: string[];
   id: string;
   paused: boolean;
   nextRun: number | null;
@@ -98,6 +99,7 @@ export type Delegation = {
   activity: string;
 };
 export type Snapshot = {
+  project: string | null;
   personal: Personal | null;
   host: { name: string; outbound: boolean; links: string[] };
   delegations: Delegation[];
@@ -111,10 +113,13 @@ export type Snapshot = {
   online: boolean;
   expected: boolean;
 };
+type ExpectedRoute = Pick<Profile, "folder" | "provider" | "model" | "runner" | "permissions">;
 export type Action =
+  | { action: "addProject"; thread: string; folder: string; expectedRoute: ExpectedRoute }
+  | { action: "revokeProject"; thread: string; folder: string }
   | { action: "settings"; settings: RuntimeSettings }
   | { action: "create"; profile: Profile }
-  | { action: "edit"; id: string; profile: Profile; expectedRoute: Pick<Profile, "provider" | "model" | "runner" | "permissions"> }
+  | { action: "edit"; id: string; profile: Profile; expectedRoute: ExpectedRoute }
   | { action: "group"; name: string; members: string[] }
   | { action: "newTask"; thread: string; generalId: string; title: string; objective: string }
   | ({ action: "checkpoint" } & Omit<Task, "native" | "worktree" | "latestTurnId" | "reasoning">)

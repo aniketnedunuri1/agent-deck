@@ -8,6 +8,7 @@ import { DatabaseSync } from "node:sqlite";
 import { setTimeout as sleep } from "node:timers/promises";
 import { executeTurn, hostMemory } from "./resident-execution.mjs";
 import { delegate, delegationsFor, hasPendingDelegation, installDelegation, linkRetry } from "./resident-delegation.mjs";
+import { installProjects, grantProject, revokeProject, projectsFor, selectedProject } from "./resident-projects.mjs";
 import { installThreads, accountKey, checkNative, nativeSession, nativeState, resetNative, blockNative } from "./resident-threads.mjs";
 import { restricted, permissions, verifyPermissions } from "./resident-permissions.mjs";
 import { personalDefaults } from "./resident-codex.mjs";
@@ -105,6 +106,7 @@ function open() {
     `);
   });
   if (missing("turns","runner")) transaction(db,()=>installThreads(db));
+  installProjects(db);
   initWorktrees(db);
   return db;
 }
@@ -152,7 +154,7 @@ function hostInfo() {
   return {name,links:[...links].slice(0,12),outbound:!!cloud && process.env.DECK_OUTBOUND_WORKER === "1"};
 }
 
-export function snapshot(thread) {
+export function snapshot(thread,requestedProject) {
   const db = open();
   try {
     return transaction(db, () => {
@@ -161,8 +163,10 @@ export function snapshot(thread) {
         ON json_extract(a.profile,'$.provider')=l.provider AND l.untilMs>? ORDER BY a.rowid`).all(now)
         .map(row=>({...resident(row,now),providerLimitedUntil:row.untilMs}));
       const rooms = db.prepare("SELECT * FROM rooms ORDER BY rowid").all().map(r=>({...r,members:JSON.parse(r.members)}));
-      const direct = agents.some(a=>a.id===thread);
-      const project = direct || rooms.some(r=>r.id===thread) ? projectFor(db,thread) : null;
+      for (const agent of agents) agent.projects = projectsFor(db,agent);
+      const direct = agents.find(a=>a.id===thread);
+      const project = direct ? selectedProject(direct,requestedProject)
+        : rooms.some(r=>r.id===thread) ? projectFor(db,thread) : null;
       const tasks = project ? tasksFor(db,thread,project) : [];
       for (const task of tasks) {
         task.worktree = getWorktree(db,task.id);
@@ -178,7 +182,7 @@ export function snapshot(thread) {
       const memoryLimited = online && counts.queued > 0 && !!db.prepare("SELECT memoryLimited FROM host").get()?.memoryLimited;
       const delegations = direct ? delegationsFor(db,thread,project) : [];
       for (const turn of turns) turn.permissions = savedScope(turn);
-      return {personal:cloud ? null : personalDefaults(), host:hostInfo(), delegations, settings:settings(db), agents, rooms, turns, tasks, facts, online, capacity:{...counts,memoryLimited},
+      return {project:direct ? project : null,personal:cloud ? null : personalDefaults(), host:hostInfo(), delegations, settings:settings(db), agents, rooms, turns, tasks, facts, online, capacity:{...counts,memoryLimited},
         expected: pending(db) || process.env.DECK_MANAGED_WORKER === "1"};
     }, true);
   } finally {
@@ -252,8 +256,8 @@ function checkRoute(profile, expected) {
     "The provider or model changed. Review the profile before continuing.");
 }
 
-function statusText(db, thread, taskId) {
-  const {task} = taskContext(db,{thread,taskId});
+function statusText(db, thread, taskId, project) {
+  const {task} = taskContext(db,{thread,taskId,project});
   const counts = db.prepare(`SELECT status,count(*) AS n FROM turns WHERE taskId=?
     AND status IN ('queued','running') GROUP BY status`).all(taskId);
   return [task.title, counts.map(c=>c.n+" "+c.status).join(" · ") || "No pending turns",
@@ -265,7 +269,7 @@ function statusText(db, thread, taskId) {
 }
 
 function enqueue(db, thread, members, prompt, source, now, request=randomUUID(), requestedTask, options={}, retry) {
-  const taskId = taskForSend(db,thread,requestedTask);
+  const taskId = taskForSend(db,thread,requestedTask,options.project);
   const prior = db.prepare("SELECT thread,prompt,taskId FROM turns WHERE request=?").get(request);
   if (prior) {
     check(prior.thread === thread && prior.taskId === taskId && prior.prompt === prompt,"Request ID was already used.");
@@ -293,7 +297,7 @@ function enqueue(db, thread, members, prompt, source, now, request=randomUUID(),
     if (route.local) {
       // One snapshot per request, even in rooms. Never seed context or consume a run.
       insert.run(randomUUID(),thread,taskId,agent,request,prompt,source,now,profile.provider,"",
-        "",route.reason,1,"completed",statusText(db,thread,taskId),"",null,profile.model,"exec",null);
+        "",route.reason,1,"completed",statusText(db,thread,taskId,options.project),"",null,profile.model,"exec",null);
       return;
     }
     check(!cliOnly || profile.provider !== "compatible","CLI only is enabled. Switch the API agent to a CLI before sending.");
@@ -307,7 +311,7 @@ function enqueue(db, thread, members, prompt, source, now, request=randomUUID(),
     checkServers(scope);
     if (scope.files==="write") {
       const approval = options.writeApproval;
-      check(approval?.taskId===taskId && approval.cwd===profile.folder && approval.prompt===prompt,
+      check(approval?.taskId===taskId && approval.cwd===(options.project ?? profile.folder) && approval.prompt===prompt,
         "Review and approve the repository, task and exact message for this workspace write.");
     }
     let model = retry?.model ?? profile.model;
@@ -326,9 +330,27 @@ function enqueue(db, thread, members, prompt, source, now, request=randomUUID(),
 
 function apply(db, body, now) {
   const {action} = body ?? {};
+  if (action==="addProject" || action==="revokeProject") {
+    const thread = field(body.thread,"agent",64,true);
+    const row = db.prepare("SELECT * FROM agents WHERE id=?").get(thread);
+    check(row && !cloud && JSON.parse(row.profile).provider==="codex","Projects require a local Codex agent.");
+    const folder = field(body.folder,"project",4096,true);
+    if (action==="addProject") {
+      const agent = resident(row,now);
+      if (body.expectedRoute !== undefined) {
+        checkRoute(agent,body.expectedRoute);
+        verifyPermissions(agent.permissions,body.expectedRoute.permissions);
+        check(agent.runner===body.expectedRoute.runner && agent.folder===body.expectedRoute.folder,
+          "Project settings changed. Review the profile before approving.");
+      }
+      const project = grantProject(db,agent,folder,dataDir);
+      ensureGeneral(db,thread,project);
+    } else revokeProject(db,thread,folder);
+    return thread;
+  }
   if (action === "resetNative") {
     const thread = field(body.thread,"agent",64,true);
-    const taskId = taskForSend(db,thread,field(body.taskId,"task",64,true));
+    const taskId = taskForSend(db,thread,field(body.taskId,"task",64,true),body.project);
     resetNative(db,taskId,body.revision);
     return taskId;
   }
@@ -365,6 +387,9 @@ function apply(db, body, now) {
     if (prev && body.expectedRoute !== undefined) checkRoute(prev,body.expectedRoute);
     const next = profile(body.profile,id,prev?.dailyLimit);
     if (prev) {
+      if (body.expectedRoute?.folder !== undefined) {
+        check(prev.folder===body.expectedRoute.folder,"Primary project changed. Reload the profile.");
+      }
       verifyPermissions(prev.permissions,body.expectedRoute?.permissions);
       check((body.expectedRoute?.runner ?? "exec")===prev.runner,"Session runner changed. Reload the profile.");
       if (prev.runner!==next.runner || JSON.stringify(prev.permissions)!==JSON.stringify(next.permissions)) {
@@ -390,6 +415,11 @@ function apply(db, body, now) {
       const pending = db.prepare("SELECT 1 FROM turns WHERE thread=? AND status IN ('queued','running') LIMIT 1");
       check(!pending.get(id) && !hasPendingDelegation(db,id) && !rooms.some(room=>pending.get(room.id)),
         "Finish or stop pending direct, delegated and group turns before switching projects.");
+    }
+    if (prev && (moved || prev.provider!==next.provider)) {
+      for (const extra of projectsFor(db,prev).slice(1)) revokeProject(db,id,extra);
+      db.prepare(`UPDATE native_sessions SET state='blocked',revision=revision+1 WHERE state='ready'
+        AND taskId IN (SELECT id FROM tasks WHERE thread=?)`).run(id);
     }
     const due = !next.intervalMinutes ? null :
       prev && prev.intervalMinutes === next.intervalMinutes && prev.routine === next.routine
@@ -518,20 +548,37 @@ function schedule(db, now) {
 }
 
 // Approved edits use independent task trees. The shared checkout is never a
-// lock. Agent and thread ordering apply across every source of work.
+// lock. Parallelism is opt-in via Native direct tasks. A room, routine,
+// delegated job or classic CLI turn still uses the original agent-wide lock.
 function candidate(db, now) {
   return db.prepare(`SELECT t.id AS job,t.taskId,t.thread,t.agent,t.provider,t.model,t.prompt,t.source,t.permissions,t.profileModel,t.runner,t.accountKey,a.* FROM turns t JOIN agents a ON t.agent=a.id
     WHERE t.status='queued' AND a.paused=0
     AND (a.runDay IS NOT ? OR json_extract(a.profile,'$.dailyLimit') IS NULL
       OR a.attempts < json_extract(a.profile,'$.dailyLimit'))
     AND NOT EXISTS (SELECT 1 FROM providerLimits l WHERE l.provider=t.provider AND l.untilMs>?)
-    AND NOT EXISTS (SELECT 1 FROM turns r WHERE r.status='running' AND r.agent=t.agent)
+    AND NOT EXISTS (SELECT 1 FROM turns r WHERE r.status='running' AND r.agent=t.agent
+      AND (r.runner!='native' OR t.runner!='native' OR r.taskId=t.taskId))
     AND NOT EXISTS (SELECT 1 FROM turns p WHERE p.thread=t.thread AND p.rowid<t.rowid
-                    AND p.status IN ('queued','running'))
+                    AND p.status IN ('queued','running')
+                    AND (p.runner!='native' OR t.runner!='native' OR p.taskId=t.taskId))
     ORDER BY t.rowid LIMIT 1`).get(day(now),now);
 }
 
+function bindProject(db,agent,row) {
+  if (row.thread!==row.agent) return;
+  const task = db.prepare("SELECT project FROM tasks WHERE id=? AND thread=?").get(row.taskId,row.thread);
+  check(task,"Task unavailable in this project.");
+  row.project = projectFor(db,row.thread,task.project);
+  if (row.project!==agent.folder) {
+    check(!cloud && agent.provider==="codex" && row.source==="user","Project requires direct local Codex access.");
+    agent.folder = row.project;
+    agent.memory = "";
+    agent.routine = "";
+  }
+}
+
 function verifyLaunch(db,agent,row) {
+  bindProject(db,agent,row);
   const scope = savedScope(row);
   const expected = effective(db,agent,row.thread,row.agent,row.source,row.taskId);
   verifyPermissions(scope,expected.scope);

@@ -1,6 +1,6 @@
 # Persistent agents
 
-[Step 5.5](STEP-5.5.md) adds [Tools & Permissions](#tools--permissions) for local Codex agents. Next on the [roadmap](PLAN.md#step-56--native-codex-sessions-and-multi-project-agents) is Step 5.6, which proposes native Codex sessions and multiple projects per agent. The current release still uses one workspace and one active turn per agent.
+A local Codex agent can now work across [approved projects](#multiple-projects) with separate tasks and history. Choose [Native session](#codex-sessions) for parallel tasks and resumable Codex threads. Fresh CLI remains the default. See [Tools & Permissions](#tools--permissions) for the limits of personal configuration and MCP access.
 
 **Learning the architecture?** Start with the [one-page system map](system-map.png), then open the [interactive field guide](field-guide.html) in a browser or read the [11-page PDF](field-guide.pdf). Follow a request through the worker, try the concurrency simulator and practice six interview questions. The examples run offline without model calls.
 
@@ -30,7 +30,15 @@ Open **Checkpoint** to record progress, evidence, pending decisions and next act
 
 Choose **Remember** under a direct reply to save a project fact. Review or replace the suggested excerpt first. Open **Memory → Project facts** to correct a fact, delete it or visit its original reply, even in another task. Each agent can keep 16 facts of up to 500 characters each per project. A correction retains the original source. Deleting the fact removes it from future saved context. It leaves the original messages, earlier answers and already running calls intact. The same text may still appear in recent history or a checkpoint.
 
-A project is the resolved workspace folder on this host. Changing folders switches your visible tasks, turns and facts. Return to the original folder to reopen them. For rooms, the combination of members and their folders defines the project. Finish or stop pending direct and room turns before switching folders. Profile instructions and saved notes follow the agent between projects. Use project facts for folder-specific information.
+## Multiple projects
+
+Open a local Codex agent such as Forge. Its existing folder is **Primary**. Choose **Add project**, select or enter a trusted absolute folder, review the permissions and choose **Approve project**. Use the **Project** menu to switch repositories without stopping work. Each project has its own General task. Check the folder and task above the message field before sending. The composer identifies an existing worktree. The first approved write creates one from committed HEAD.
+
+The agent shares its name, instructions, provider preferences, permissions and daily budget across projects. Keep repository details in project facts. Saved notes and routines apply only to the primary folder. Groups and delegation use primary folders. History, checkpoints, native threads and worktrees belong to individual tasks. Unsent drafts stay with the task in the open view. Switching projects does not save drafts to disk.
+
+**Revoke** removes an additional folder, stops queued work there and requests cancellation of active turns. Inspect any partial edits. Files and history remain on disk. Reapproving the same resolved path restores its tasks. Review and reset blocked native threads before continuing. Folder approval controls dispatch. It does not restrict every file the operating system allows a CLI to read.
+
+Changing the primary folder in the profile moves saved notes with the profile. Finish or stop outstanding work first. Changing the primary folder or provider revokes additional projects. Each room uses its members and their primary folders to identify its own history.
 
 **Upgrading an existing installation** — stop the previous worker and web server and back up the database before starting the new version. The first open assigns each old conversation to General under its current folder or room configuration. Older records lack per-turn folder information. Verify the history before continuing a conversation that previously covered multiple projects.
 
@@ -144,7 +152,7 @@ The compatible endpoint is a host setting shared by all agents that use this ada
 | Context | Direct chat or routine | Group |
 | --- | --- | --- |
 | Agent instructions | Included | Included |
-| Saved memory notes | Included across this agent’s projects | Omitted |
+| Saved memory notes | Primary project only | Omitted |
 | Saved facts with source IDs | This agent and project, across tasks | Omitted |
 | Checkpoint | Selected task, or General for routines | Shared room task only |
 | Conversation history | Recent completed turns from this task | Recent completed turns from this room task, including other members’ replies |
@@ -239,7 +247,7 @@ Check that the sidebar reports **Outbound worker** and **Worker online**, that a
 
 ![Direct messages, ordered group replies and interval routines flow through the worker queue to completed, failed or stopped attempts](lifecycle.png)
 
-Up to ten independent read-only turns can run together, even in a shared cloud checkout. Each agent handles one turn at a time across direct messages, rooms and routines. Replies in a thread run in order. A paused, capped or quota-limited member can hold later room replies until its turn runs or you stop it. Approved local Codex edits run in task-specific worktrees within the same host limits.
+Up to ten independent read-only turns can run together, even in a shared cloud checkout. Independent Native session tasks can run in parallel for one agent, even in the same project. Each task runs in order. Fresh CLI, groups, delegated work and routines still occupy the whole agent for each turn. A paused, capped or quota-limited member can hold later room replies until its turn runs or you stop it. Approved local Codex edits run in task-specific worktrees within the same host limits.
 
 Opening more tabs does not increase capacity. The web service coordinates worker startup in SQLite and a single worker holds the lease for this database. Separate installations do not share a counter. The worker admits up to two new runs per second. It holds new starts during elevated macOS memory pressure. On other hosts, or if pressure information is unavailable, it reserves 512 MiB and budgets another 256 MiB of available memory per new launch in the batch. These estimates cannot guarantee peak usage. Active turns continue during a hold, and the worker checks again automatically.
 

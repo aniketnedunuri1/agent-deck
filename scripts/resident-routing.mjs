@@ -1,6 +1,6 @@
 // Shared by the composer and the server. Only the server's decision is persisted.
-// These hints avoid wasted calls. The read-only adapters enforce permissions.
-export function routePrompt({ provider }, prompt, reasoning = "auto") {
+// These hints avoid wasted calls. The provider adapters enforce permissions.
+export function routePrompt({ provider, permissions }, prompt, reasoning = "auto") {
   const text = prompt.trim();
   const result = (reason, effort = "") => ({ reason, effort, local: false });
   if (/^\/status$/i.test(text) || (reasoning === "auto" &&
@@ -8,8 +8,10 @@ export function routePrompt({ provider }, prompt, reasoning = "auto") {
     return { reason: "Saved checkpoint · no model call", effort: "", local: true };
   }
   const action = text.replace(/^(?:(?:can|could|would) you |please )+/i, "");
-  if (/^(?:git (?:push|commit|reset|clean)|deploy\b|publish\b|push to\b|send (?:an? |the )?(?:email|message)|(?:delete|modify|edit|overwrite|remove) (?:the )?(?:file|folder|directory|repository|repo|branch|database)\b)/i.test(action)) {
-    const blocked = "Read-only agent. Ask for a plan and review any changes separately in Missions.";
+  const write = provider === "codex" && permissions?.files === "write";
+  if (/^(?:git (?:push|commit|reset|clean)|deploy\b|publish\b|push to\b|send (?:an? |the )?(?:email|message))/i.test(action) ||
+      (!write && /^(?:delete|modify|edit|overwrite|remove) (?:the )?(?:file|folder|directory|repository|repo|branch|database)\b/i.test(action))) {
+    const blocked = write ? "Delivery and external actions require separate approval." : "Read-only agent. Ask for a plan and review any changes separately in Missions.";
     return { ...result(blocked), blocked };
   }
   if (provider === "compatible") {

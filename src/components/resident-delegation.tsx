@@ -2,6 +2,7 @@ import { useRef, useState } from "react";
 import { ArrowUpLeft, ExternalLink, GitFork, LoaderCircle, Server } from "lucide-react";
 import { toast } from "sonner";
 import type { Delegation, Resident, Save, Snapshot, Task } from "@/lib/residents";
+import { WorktreeDetails } from "./resident-permissions";
 import { previewRoutes, providers } from "./resident-routing";
 import { Button } from "./ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "./ui/dialog";
@@ -71,6 +72,7 @@ export function DelegationBar(props: Props) {
         </DialogContent>
       </Dialog>}
     </>}
+    <WorktreeDetails task={task} />
   </div>;
 }
 

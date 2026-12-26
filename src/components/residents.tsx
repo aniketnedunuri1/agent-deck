@@ -14,7 +14,8 @@ import { desktop } from "@/lib/client";
 import { cn } from "@/lib/utils";
 import { Companion } from "./party";
 import { DelegationBar, HostPicker } from "./resident-delegation";
-import { previewRoutes, providers, RateReply, RouteBar, RunDetails } from "./resident-routing";
+import { PermissionFields, restricted, WriteReview, type Review } from "./resident-permissions";
+import { describeRoute, previewRoutes, providers, RateReply, RouteBar, RunDetails } from "./resident-routing";
 import { ProjectFacts, Remember, TaskBar } from "./resident-tasks";
 import { Tag } from "./tag";
 import { Button } from "./ui/button";
@@ -38,6 +39,7 @@ type Jump = (turn: Turn) => void;
 type Editor = { group: true } | { group: false; agent?: Resident; tab: Panel; jump?: Jump };
 
 const defaults: Profile = {
+  permissions: restricted,
   name: "", instructions: "", provider: "codex", folder: "", model: "",
   memory: "", routine: "", intervalMinutes: 0, dailyLimit: null,
 };
@@ -124,16 +126,18 @@ function RuntimeForm({ settings, save, busy }: { settings: RuntimeSettings; save
   </form>;
 }
 
-function AgentForm({ agent, initial, cloud, save, busy, settings, facts }: {
+function AgentForm({ personal, agent, initial, cloud, save, busy, settings, facts }: {
   settings: RuntimeSettings;
+  personal: Snapshot["personal"];
   facts?: ReactNode;
   agent?: Resident; initial: Panel; cloud: boolean; save: Save; busy: boolean;
 }) {
   const [tab, setTab] = useState<string>(initial);
   const [profile, setProfile] = useState<Profile>(() => {
-    if (!agent) return { ...defaults, provider: settings.provider, model: settings.model };
+    if (!agent) return { ...defaults, provider: settings.provider, model: settings.model,
+      permissions: personal && settings.provider === "codex" ? { ...restricted, config: "personal" } : restricted };
     const { name, provider, model, instructions, folder, memory, routine, intervalMinutes, dailyLimit } = agent;
-    return { name, provider, model, instructions, folder, memory, routine, intervalMinutes, dailyLimit };
+    return { name, provider, model, instructions, folder, memory, routine, intervalMinutes, dailyLimit, permissions: agent.permissions };
   });
   const change = (patch: Partial<Profile>) => setProfile(old => ({ ...old, ...patch }));
   const compatible = profile.provider === "compatible";
@@ -142,13 +146,15 @@ function AgentForm({ agent, initial, cloud, save, busy, settings, facts }: {
   const validLimit = profile.dailyLimit === null ||
     (Number.isInteger(profile.dailyLimit) && profile.dailyLimit >= 1 && profile.dailyLimit <= 100);
   const validInterval = Number.isInteger(profile.intervalMinutes) && profile.intervalMinutes >= 15 && profile.intervalMinutes <= 525600;
-  const invalid = !profile.name.trim() || !validModel || !validLimit ? "profile" :
+  const invalidMcp = profile.permissions.mcp === "inherit" && (!profile.permissions.servers.length ||
+    profile.permissions.servers.some(server => !personal?.servers.includes(server)));
+  const invalid = !profile.name.trim() || !validModel || !validLimit || invalidMcp ? "profile" :
     enabled && (!validInterval || !profile.routine.trim()) ? "routine" : "";
   return <form className="grid min-w-0 gap-4" onSubmit={e => {
     e.preventDefault();
     if (invalid) return setTab(invalid);
     void save(agent ? { action: "edit", id: agent.id, profile,
-      expectedRoute: { provider: agent.provider, model: agent.model } } : { action: "create", profile });
+      expectedRoute: { provider: agent.provider, model: agent.model, permissions: agent.permissions } } : { action: "create", profile });
   }}>
     <DialogHeader>
       <DialogTitle>{agent ? "Agent settings" : "New agent"}</DialogTitle>
@@ -174,7 +180,8 @@ function AgentForm({ agent, initial, cloud, save, busy, settings, facts }: {
         </Field>
         <div className="grid min-w-0 gap-3 sm:grid-cols-2">
           <Field name="agent-provider" title="Provider">
-            <Select value={profile.provider} onValueChange={provider => change({ provider: provider as Provider, model: "" })}>
+            <Select value={profile.provider} onValueChange={provider => change({ provider: provider as Provider, model: "",
+              permissions: provider === "codex" && !agent && personal ? { ...restricted, config: "personal" } : restricted })}>
               <SelectTrigger id="agent-provider" className="w-full"><SelectValue /></SelectTrigger>
               <SelectContent position="popper">
                 {Object.entries(providers).map(([id, label]) => <SelectItem disabled={settings.cliOnly && id === "compatible"} value={id} key={id}>{label}</SelectItem>)}
@@ -202,7 +209,7 @@ function AgentForm({ agent, initial, cloud, save, busy, settings, facts }: {
         </p> : cloud ? <p className="text-xs text-muted-foreground">
           Runs read-only in the configured server workspace. Sign in to the CLI on that host.
         </p> : <Field name="agent-folder" title="Trusted workspace"
-          hint="Read-only CLI access. Leave blank for a dedicated folder. Sign in to the CLI on this host.">
+          hint="Leave blank for a dedicated folder. Sign in to the CLI on this host.">
           <div className="flex gap-2">
             <Input id="agent-folder" spellCheck={false} placeholder="Absolute path (optional)"
               value={profile.folder} onChange={e => change({ folder: e.target.value })} />
@@ -212,6 +219,8 @@ function AgentForm({ agent, initial, cloud, save, busy, settings, facts }: {
             }}>Browse</Button>}
           </div>
         </Field>}
+        {profile.provider === "codex" && <PermissionFields value={profile.permissions} personal={personal}
+          change={permissions => change({ permissions })} />}
         <div className="space-y-2">
           <div className="flex items-center gap-3">
             <label className="flex cursor-pointer items-center gap-2 font-medium">
@@ -319,8 +328,8 @@ const Answer = memo(function Answer({ text }: { text: string }) {
   </div>;
 });
 
-function ResponseRow({ turn, agent, save, busy, onMission, activity }: {
-  turn: Turn; agent: Resident; save: Save; busy: boolean; activity: boolean;
+function ResponseRow({ turn, agent, helper, retry, save, busy, onMission, activity }: {
+  helper: boolean; retry: (turn: Turn) => void; turn: Turn; agent: Resident; save: Save; busy: boolean; activity: boolean;
   onMission: Props["onMission"];
 }) {
   const open = pending(turn);
@@ -340,11 +349,11 @@ function ResponseRow({ turn, agent, save, busy, onMission, activity }: {
           </Tag>}
         <time className="font-mono text-[11px] text-muted-foreground">{time(turn.createdAt)}</time>
         {turn.status !== "completed" && <Button size="xs" variant="outline" disabled={busy}
-          onClick={() => save({ action: open ? "stop" : "retry", id: turn.id })}>
+          onClick={() => open ? save({ action: "stop", id: turn.id }) : retry(turn)}>
           {open ? <><Square />Stop</> : <><RotateCcw />Retry</>}
         </Button>}
       </div>
-      <RunDetails turn={turn} activity={activity} />
+      <RunDetails turn={turn} activity={activity} helper={helper} />
       {activity && <p className="line-clamp-3 wrap-anywhere">{turn.prompt}</p>}
       {(activity || running) && turn.activity && <pre className="max-h-52 overflow-y-auto rounded-md bg-muted p-3 text-xs whitespace-pre-wrap wrap-anywhere">{activity ? turn.activity : turn.activity.split("\n").at(-1)}</pre>}
       {turn.error && <p className="text-sm whitespace-pre-wrap text-destructive wrap-anywhere">{turn.error}</p>}
@@ -377,6 +386,7 @@ type ConversationProps = {
 };
 
 function Conversation({ data, current, task, choose, edit, save, busy, onMission, back, visit, draft, changeDraft }: ConversationProps) {
+  const [review, setReview] = useState<Review>();
   const [activity, setActivity] = useState(false);
   const [source, setSource] = useState<{ id: string }>();
   const body = useRef<HTMLDivElement>(null);
@@ -386,7 +396,10 @@ function Conversation({ data, current, task, choose, edit, save, busy, onMission
   const room = "members" in current ? current : undefined;
   const agent = "provider" in current ? current : undefined;
   const members = room?.members.map(id => byId.get(id)!) ?? [agent!];
-  const preview = previewRoutes(members, draft, task.reasoning, data.settings.cliOnly);
+  const helpers = new Set(data.delegations.map(d => d.childTaskId));
+  const permissions = agent?.provider === "codex" && data.personal && !helpers.has(task.id) ? agent.permissions : restricted;
+  const personal = permissions.config === "personal" ? data.personal : null;
+  const preview = previewRoutes(members, draft, task.reasoning, data.settings.cliOnly, permissions, personal ?? undefined);
   const held = new Map<string, string[]>();
   for (const member of members) {
     const reason = holdReason(member);
@@ -423,6 +436,24 @@ function Conversation({ data, current, task, choose, edit, save, busy, onMission
     return () => observer.disconnect();
   }, [activity, task.id]);
 
+  function retry(turn: Turn) {
+    const operation = { action: "retry" as const, id: turn.id, permissions: turn.permissions };
+    if (turn.permissions.files !== "write") return void save(operation);
+    const target = data.tasks.find(t => t.id === turn.taskId);
+    if (!target || !agent) return;
+    const writeApproval = { taskId: target.id, cwd: agent.folder, prompt: turn.prompt };
+    setReview({ operation: { ...operation, writeApproval }, task: target, route: describeRoute(turn, turn.effort, turn.reason) });
+  }
+
+  async function submit(operation: Extract<Action, { action: "retry" | "send" }>, lookup = false) {
+    setReview(undefined);
+    follow.current = true;
+    if (await save(operation) && operation.action === "send" && !lookup) {
+      attempt.current = null;
+      changeDraft("");
+    }
+  }
+
   async function send(lookup = false) {
     const prompt = lookup ? "/status" : draft.trim();
     if (busy || !prompt || (!lookup && preview.warning)) return;
@@ -431,11 +462,15 @@ function Conversation({ data, current, task, choose, edit, save, busy, onMission
       ? attempt.current.requestId : crypto.randomUUID();
     if (!lookup) attempt.current = { taskId, prompt, requestId };
     const expectedRoutes = members.map(({ id, provider, model }) => ({ id, provider, model }));
-    follow.current = true;
-    if (await save({ action: "send", thread: current.id, taskId, prompt, requestId, expectedRoutes, reasoning: task.reasoning }) && !lookup) {
-      attempt.current = null;
-      changeDraft("");
+    const local = lookup || preview.local;
+    const operation = { action: "send" as const, thread: current.id, taskId, prompt, requestId, expectedRoutes,
+      reasoning: task.reasoning, permissions: local ? restricted : permissions,
+      expectedPersonal: !local && personal ? { model: personal.model, effort: personal.effort } : undefined };
+    if (!local && agent && permissions.files === "write") {
+      const writeApproval = { taskId, cwd: agent.folder, prompt };
+      return setReview({ operation: { ...operation, writeApproval }, task, route: preview.labels[0] });
     }
+    await submit(operation, lookup);
   }
   return <section className="flex min-h-0 min-w-0 flex-1 flex-col">
     <header className="app-drag flex min-w-0 shrink-0 items-center gap-2 border-b px-3 py-3 sm:px-5">
@@ -446,7 +481,7 @@ function Conversation({ data, current, task, choose, edit, save, busy, onMission
       <div className="min-w-0 flex-1">
         <h1 className="truncate text-base font-medium tracking-tight">{current.name}</h1>
         <p className="truncate text-xs text-muted-foreground">{agent
-          ? [providers[agent.provider], agent.model || "CLI default", agent.paused && "Paused"].filter(Boolean).join(" · ")
+          ? [providers[agent.provider], agent.model || personal?.model || "CLI default", agent.paused && "Paused"].filter(Boolean).join(" · ")
           : members.map(a => a.name).join(" · ")}</p>
       </div>
       {agent && <>
@@ -505,7 +540,8 @@ function Conversation({ data, current, task, choose, edit, save, busy, onMission
               {turn.source === "routine" && <div className="mb-1 flex items-center gap-1 text-xs text-muted-foreground"><CalendarClock className="size-3.5" />Routine</div>}
               {turn.prompt}
             </div>}
-            <ResponseRow turn={turn} agent={byId.get(turn.agent)!} save={save} busy={busy} activity={activity} onMission={onMission} />
+            <ResponseRow turn={turn} retry={retry} agent={byId.get(turn.agent)!} helper={helpers.has(turn.taskId)}
+              save={save} busy={busy} activity={activity} onMission={onMission} />
           </article>;
         })}
       </div>
@@ -529,18 +565,20 @@ function Conversation({ data, current, task, choose, edit, save, busy, onMission
         <div className="flex min-w-0 items-center gap-2 px-2.5 pb-2 text-xs text-muted-foreground">
           {preview.local ? <span className="mr-auto">No model call</span> : agent ? <>
             {agent.provider === "compatible" ? <><Cpu className="size-3.5" />Chat only</> :
-              <span title={agent.folder} className="flex min-w-0 items-center gap-1">
-                <Folder className="size-3.5 shrink-0" /><span className="truncate">{agent.folder.endsWith(agent.id) ? "Agent workspace" : agent.folder.split("/").pop() || "/"}</span>
-                <span className="shrink-0">· Read-only</span>
+              <span title={task.worktree?.path ?? agent.folder} className="flex min-w-0 items-center gap-1">
+                <Folder className="size-3.5 shrink-0" /><span className="truncate">{task.worktree ? "Task worktree" : agent.folder.endsWith(agent.id) ? "Agent workspace" : agent.folder.split("/").pop() || "/"}</span>
+                <span className="shrink-0">{permissions.files === "write" ? "· Review first" : "· Read only"}</span>
               </span>}
             <span className="ml-auto shrink-0 font-mono" title={agent.dailyLimit === null ? "Runs today (UTC) · No daily limit" : "Runs used today (UTC)"}>
               {agent.runsToday}{agent.dailyLimit === null ? (agent.runsToday === 1 ? " run" : " runs") : "/" + agent.dailyLimit} today
             </span>
           </> : <span className="mr-auto flex min-w-0 items-center gap-1 truncate"><ChevronsRight className="size-4" />{members.length} replies per message</span>}
-          <Button type="submit" aria-label="Send message" title="Send message" size="icon" disabled={busy || !draft.trim() || !!preview.warning}><ArrowUp /></Button>
+          <Button type="submit" aria-label="Send message" title={!preview.local && permissions.files === "write" ? "Review workspace write" : "Send message"} size="icon" disabled={busy || !draft.trim() || !!preview.warning}><ArrowUp /></Button>
         </div>
       </form>
     </div>}
+    {review && <WriteReview review={review} busy={busy} cancel={() => setReview(undefined)}
+      approve={() => void submit(review.operation)} />}
   </section>;
 }
 
@@ -711,7 +749,7 @@ export function Residents({ cloud, onClose, onMission }: Props) {
     {editor && data && <Dialog open onOpenChange={open => { if (!open && !busy) edit(undefined); }}>
       <DialogContent className="max-h-[94dvh] overflow-y-auto sm:max-w-lg">
         {editor.group ? <GroupForm agents={data.agents} save={save} busy={busy} /> :
-          <AgentForm settings={data.settings} agent={editor.agent} initial={editor.tab} cloud={cloud} save={save} busy={busy}
+          <AgentForm personal={data.personal} settings={data.settings} agent={editor.agent} initial={editor.tab} cloud={cloud} save={save} busy={busy}
             facts={editor.agent && editor.agent.id === thread && editor.agent.folder === data.agents.find(a => a.id === thread)?.folder &&
               <ProjectFacts data={data} busy={busy} save={save} jump={turn => { edit(undefined); editor.jump?.(turn); }} />} />}
       </DialogContent>

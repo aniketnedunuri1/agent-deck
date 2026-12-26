@@ -36,8 +36,9 @@ export async function POST(request: Request) {
     const command = await request.json();
     // Reject old tabs that cannot confirm which runtime the operator saw.
     if ((command?.action === "send" && !Array.isArray(command.expectedRoutes)) ||
-        (command?.action === "edit" && !command.expectedRoute)) {
-      return reply({ error: "Reload Agent Deck and review the current provider before continuing." }, 409);
+        (["send", "retry"].includes(command?.action) && !command.permissions) ||
+        (command?.action === "edit" && !command.expectedRoute?.permissions)) {
+      return reply({ error: "Reload Agent Deck and review the provider and permissions before continuing." }, 409);
     }
     id = mutate(command);
   } catch (error) {

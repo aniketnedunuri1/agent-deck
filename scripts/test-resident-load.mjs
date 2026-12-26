@@ -1,3 +1,4 @@
+import { codexHelp } from "./fixtures/codex-help.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -8,6 +9,7 @@ import { runTurn } from "./resident-provider.mjs";
 
 // Hold each actual subprocess at a barrier. Counting starts alone wouldn't prove overlap.
 const fakeCodex = `#!/usr/bin/env node
+if (process.argv.includes("--help")) { console.log(${JSON.stringify(codexHelp)}); process.exit(); }
 const fs = require("node:fs");
 const args = process.argv.slice(2);
 const prompt = fs.readFileSync(0, "utf8").split("user: ").at(-1);
@@ -45,7 +47,7 @@ test("ten read-only Codex processes share a cloud checkout and cancellation free
   // Never fall through to a real CLI, even if the stub fails.
   symlinkSync(process.execPath, path.join(root, "node"));
   writeFileSync(path.join(root, "codex"), fakeCodex, {mode:0o700});
-  process.env = { PATH:root, TMPDIR:root, DECK_RESIDENTS_DIR:root, DECK_WORKSPACE:workspace };
+  process.env = { HOME:root, CODEX_HOME:root, PATH:root, TMPDIR:root, DECK_RESIDENTS_DIR:root, DECK_WORKSPACE:workspace };
   const { mutate, snapshot, runWorker, needsWorker } = await import("./residents.mjs?load");
   const threads = Array.from({length:11}, (_, i) => {
     const thread = mutate({action:"create", profile:{

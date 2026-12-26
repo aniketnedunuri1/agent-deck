@@ -1,0 +1,181 @@
+import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
+import { lstatSync, readFileSync, realpathSync } from "node:fs";
+import { homedir } from "node:os";
+import path from "node:path";
+import { parse } from "smol-toml";
+
+export const efforts = ["none", "minimal", "low", "medium", "high", "xhigh"];
+
+function home() {
+  return process.env.CODEX_HOME || path.join(homedir(), ".codex");
+}
+
+// Never propagate a parser diagnostic. It can contain lines from the file.
+function localFile(name) {
+  const file = path.join(home(), name);
+  const stat = lstatSync(/* turbopackIgnore: true */ file, { throwIfNoEntry:false });
+  if (!stat) return "";
+  if (!stat.isFile() || stat.size > 1024*1024) throw Error("Invalid Codex file.");
+  return readFileSync(/* turbopackIgnore: true */ file, "utf8");
+}
+
+export function redactSecrets(text) {
+  return text.replace(/-----BEGIN [^\n]*PRIVATE KEY-----[\s\S]*?(?:-----END [^\n]*PRIVATE KEY-----|$)/gi, "[redacted]")
+    .replace(/\b(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-)[a-z0-9_-]+/gi, "[redacted]")
+    .replace(/\bBearer\s+\S+/gi, "Bearer [redacted]")
+    .replace(/\b[\w-]*(?:password|passwd|token|secret|api[_-]?key|authorization|credential)s?["']?\s*[:=].*/gi, "[redacted]");
+}
+
+// Only server/action identifiers and a fingerprint of the reviewed target
+// leave the worker. A changed endpoint requires a new selection.
+function settings() {
+  const servers = new Map();
+  let config;
+  try {
+    config = parse(localFile("config.toml"));
+  } catch {
+    return { model:"", effort:"", servers, unavailable:true };
+  }
+  const model = typeof config.model === "string" && /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,99}$/.test(config.model)
+    && redactSecrets(config.model) === config.model ? config.model : "";
+  const effort = efforts.includes(config.model_reasoning_effort) ? config.model_reasoning_effort : "";
+  let reviewed;
+  try { reviewed = JSON.parse(process.env.DECK_MCP_READS || "{}"); } catch { reviewed = {}; }
+  for (const [name, entry] of Object.entries(config.mcp_servers || {})) {
+    if (!/^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/.test(name) || redactSecrets(name)!==name ||
+        !entry || Object.keys(entry).some(k=>!["enabled","url","enabled_tools"].includes(k)) ||
+        (entry.enabled !== undefined && entry.enabled !== true) ||
+        JSON.stringify(entry.enabled_tools) !== '["read_status"]' ||
+        typeof entry.url !== "string" || entry.url !== reviewed?.[name] ||
+        !/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}\/mcp$/.test(entry.url)) continue;
+    const digest = createHash("sha256").update(entry.url).digest("hex").slice(0,16);
+    servers.set(name+"/read_status@"+digest, entry.url);
+  }
+  return {model, effort, servers};
+}
+
+export function personalDefaults() {
+  const {model, effort, servers} = settings();
+  return {model, effort, servers:[...servers.keys()].sort()};
+}
+
+// --ignore-user-config leaves project layers eligible. Reject them before
+// launch even when a parent directory or a trusted project supplied one.
+export function checkCodexWorkspace(cwd, permissions) {
+  const dir = realpathSync(/* turbopackIgnore: true */ cwd);
+  let account;
+  try { account = realpathSync(/* turbopackIgnore: true */ home()); }
+  catch { /* No account directory yet. Do not exempt any project path. */ }
+  for (let current = dir; ; current = path.dirname(current)) {
+    const file = path.join(current, ".codex", "config.toml");
+    if (path.dirname(file) !== account && lstatSync(/* turbopackIgnore: true */ file, {throwIfNoEntry:false})) {
+      throw Error("Project .codex/config.toml layers cannot be safely inherited. Choose a clean workspace.");
+    }
+    if (current === path.dirname(current)) break;
+  }
+  let auth;
+  try { auth = JSON.parse(localFile("auth.json") || "{}"); }
+  catch { throw Error("Check Codex login storage on the worker."); }
+  if (auth?.OPENAI_API_KEY || (auth?.auth_mode && auth.auth_mode !== "chatgpt")) {
+    throw Error("Persistent Codex requires a ChatGPT CLI login. API-key authentication is disabled.");
+  }
+  if (permissions?.config === "personal" && settings().unavailable) {
+    throw Error("Personal Codex preferences unavailable. Check config.toml or choose Isolated.");
+  }
+}
+
+// The CLI never receives an MCP connection. A trusted, stateless loopback
+// server receives no prompts, model-supplied arguments, secrets or redirects.
+async function readStatus(url, signal, authorize) {
+  const protocolVersion = "2025-06-18";
+  const rpc = async (id, method, params) => {
+    const response = await fetch(url, {
+      method:"POST", signal, redirect:"error",
+      headers:{"Content-Type":"application/json",Accept:"application/json, text/event-stream",
+        "MCP-Protocol-Version":protocolVersion},
+      body:JSON.stringify({jsonrpc:"2.0",id,method,params}),
+    });
+    if (!response.ok || response.headers.has("mcp-session-id")) {
+      await response.body?.cancel();
+      throw Error();
+    }
+    if (!id) return response.body?.cancel();
+    let size = 0;
+    const chunks = [];
+    for await (const chunk of response.body) {
+      if ((size += chunk.length) > 65536) throw Error();
+      chunks.push(chunk);
+    }
+    const data = JSON.parse(Buffer.concat(chunks).toString());
+    if (data.jsonrpc !== "2.0" || data.id !== id || data.error || !data.result) throw Error();
+    return data.result;
+  };
+  const init = await rpc(1, "initialize", {protocolVersion, capabilities:{}, clientInfo:{name:"agent-deck",version:"1"}});
+  if (init.protocolVersion !== protocolVersion || !init.capabilities?.tools) throw Error();
+  await rpc(undefined, "notifications/initialized", {});
+  const {tools} = await rpc(2, "tools/list", {});
+  const matches = tools.filter(t=>t.name === "read_status");
+  const hints = matches[0]?.annotations;
+  if (matches.length !== 1 || hints?.readOnlyHint !== true || hints.destructiveHint === true) throw Error();
+  authorize();
+  const result = await rpc(3, "tools/call", {name:"read_status",arguments:{}});
+  const value = result.content?.[0];
+  if (result.isError || value?.type !== "text" || typeof value.text !== "string") throw Error();
+  return redactSecrets(value.text).slice(0,1000);
+}
+
+export async function approvedReads(permissions, signal, verifyLaunch) {
+  if (permissions?.mcp !== "inherit") return [];
+  const {servers} = settings();
+  const selected = permissions.servers;
+  if (!selected.length || selected.some(id=>!servers.has(id))) throw Error("MCP read approval changed. Review Tools & Permissions.");
+  if (process.env.NODE_USE_ENV_PROXY === "1" || [process.env.NODE_OPTIONS, ...process.execArgv].some(s=>s?.includes("--use-env-proxy"))) {
+    throw Error("Disable Node environment proxies to use loopback MCP.");
+  }
+  const batch = new AbortController();
+  try {
+    const limit = AbortSignal.any([signal, batch.signal, AbortSignal.timeout(10000)]);
+    return await Promise.all(selected.map(async id => ({
+      source:id.split("@")[0], text:await readStatus(servers.get(id),limit,()=>{
+        limit.throwIfAborted();
+        verifyLaunch?.();
+        if (settings().servers.get(id)!==servers.get(id)) throw Error();
+      }),
+    })));
+  } catch {
+    batch.abort();
+    signal.throwIfAborted();
+    throw Error("Approved MCP read unavailable. Check local server and read-only tool metadata.");
+  }
+}
+
+// One local help probe per worker and PATH. Older CLIs cannot silently
+// downgrade a sandbox or skip a policy flag. No prompt reaches the probe.
+let probe;
+export async function checkCodexFlags(env, flags, effort) {
+  if (effort && !efforts.includes(effort)) throw Error("Invalid reasoning effort.");
+  if (!probe || probe.path !== env.PATH) {
+    const promise = new Promise((resolve, reject) => {
+      const child = execFile("codex", ["exec","--help"], {env,timeout:5000,killSignal:"SIGKILL"}, (error, help) => {
+        if (error) reject(Error("Cannot check Codex support. Check codex exec --help on the worker."));
+        else resolve(help);
+      });
+      child.stdin?.end();
+    });
+    probe = {path:env.PATH,promise};
+  }
+  const current = probe;
+  try {
+    const help = await current.promise;
+    const required = [...(effort ? ["--effort"] : []), "--sandbox","--model","--config", ...flags.filter(s=>s.startsWith("--"))];
+    for (const flag of required) {
+      if (!new RegExp("^\\s*(?:-\\w,\\s*)?"+flag+"(?:\\s|=|$)", "m").test(help)) {
+        throw Error("Codex lacks "+flag+". Update the worker CLI.");
+      }
+    }
+  } catch (error) {
+    if (probe === current) probe = undefined;
+    throw error;
+  }
+}

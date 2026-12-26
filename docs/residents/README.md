@@ -1,6 +1,6 @@
 # Persistent agents
 
-See the [Steps 6–9 roadmap](PLAN.md#next-steps) for local Codex validation, private deployment, lead-agent coordination and daily operations.
+[Step 5.5](STEP-5.5.md) adds [Tools & Permissions](#tools--permissions) for local Codex agents. The [roadmap](PLAN.md#next-steps) continues with separately approved live validation, private deployment, lead-agent coordination and daily operations.
 
 **Learning the architecture?** Start with the [one-page system map](system-map.png), then open the [interactive field guide](field-guide.html) in a browser or read the [11-page PDF](field-guide.pdf). Follow a request through the worker, try the concurrency simulator and practice six interview questions. The examples run offline without model calls.
 
@@ -36,7 +36,7 @@ A project is the resolved workspace folder on this host. Changing folders switch
 
 ## Runtime settings
 
-Open **Runtime settings** in the Persistent agents sidebar. New workspaces start with Codex and **CLI only** enabled. Default CLI and model changes apply to newly created profiles. Existing agents keep their settings. Codex runs skip personal config.toml, so specify a model ID here to pin a particular model. CLIs still use their own credentials and quota.
+Open **Runtime settings** in the Persistent agents sidebar. New workspaces start with Codex and **CLI only** enabled. Default CLI and model changes apply to newly created profiles. Existing agents keep their settings. Set an explicit model ID to override a personal or CLI default. CLIs still use their own credentials and quota.
 
 CLI only blocks the direct compatible API adapter across this workspace. To use it, disable CLI only and choose OpenAI compatible on the agent. There is no automatic API fallback. Existing installations with compatible agents keep their previous API access on upgrade. Before enabling CLI only, disable API routines and stop or finish pending API turns. Existing API chats stay readable. Change those agents to a CLI before sending new messages to them or their groups.
 
@@ -44,9 +44,52 @@ CLI only blocks the direct compatible API adapter across this workspace. To use 
 
 Restart any previously running worker when upgrading. Each private cloud workspace has independent preferences. See the [implementation plan](PLAN.md) for upcoming phases.
 
+## Tools & Permissions
+
+Open **Agent settings → Profile → Tools & Permissions** for a Codex agent. New local profiles in the editor start with Personal, Read only and Restricted. Upgraded profiles and pending jobs use Isolated, Read only and Restricted. Stop old workers, back up the database, update the web service and worker together and reload open tabs. Keep the same worker account, data root and repository paths across restarts.
+
+| Setting | What changes on a local direct task |
+| --- | --- |
+| **Personal** or **Isolated** | Personal reads the supported top-level `model` and `model_reasoning_effort` from the worker’s `$CODEX_HOME/config.toml` or `~/.codex/config.toml`. Isolated uses CLI defaults. A profile model overrides the default. A task effort or Auto rule overrides the default effort. Choose **Provider default** to skip Auto. |
+| **Read only** or **Workspace write** | Read only permits inspection. Workspace write requires review before **each** model run and retry, including follow-ups. Use a trusted Git repository root with a committed HEAD. |
+| **Restricted** or **Inherit personal MCP** | Restricted makes no MCP requests. Inherit only allows the specific approved local reads below, independently of file permissions and configuration mode. |
+
+The composer shows the route before sending. Activity retains the effective settings per attempt. Groups, routines, helper tasks including their follow-ups, and cloud or outbound runs always stay isolated, read-only and MCP-restricted. Changing permissions stops affected pending direct turns and requests cancellation of active ones. A stop cannot undo a call or an edit. Retry preserves the previous model, effort and scope. If the current profile no longer permits that exact scope, review it and send a fresh request. **Task status** still reads saved state without a model or MCP call.
+
+### CLI account and supported preferences
+
+Sign in with your ChatGPT account using the local Codex CLI. Agent Deck launches background processes without a terminal window. It leaves login storage with the CLI, excludes API key environment variables and rejects API-key authentication. CLI usage counts toward your account quota. There is no automatic API fallback.
+
+Checked offline with Codex 0.180.0. Both modes use ephemeral runs, skip loading the user configuration as a whole and disable hooks, plugins, apps, web search, subagents and automatic skill tool installation. Personal passes only validated defaults as explicit flags. Named profiles, custom endpoints, raw developer instructions and arbitrary tool configuration are unsupported. Project or ancestor `.codex/config.toml` layers block launch. An incompatible CLI or unsupported model setting can fail the turn. Inspect **Activity** and update the worker CLI or adjust the profile before trying again.
+
+Native local Markdown discovery can still include user and project `AGENTS.md` and file-based skills in either mode. Offline prompt inspection confirmed discovery with synthetic files. Actual skill use depends on Codex. Isolated controls configuration loading and does not create a separate OS account. Treat the worker account, its instructions, skills, system configuration and repositories as trusted. Filesystem read access can extend beyond the working directory. Keep sensitive files out of reach and avoid secrets in messages, check results and MCP data.
+
+### Review an edit
+
+1. Choose **Workspace write**, open a named task and describe the edit and tests. Review the repository, task, prompt and runtime. **Cancel** leaves the draft intact. **Approve and run** authorizes that one background turn.
+2. The first run creates a detached worktree under the local data directory in `worktrees/`, starting at committed HEAD when the worker prepares it. Uncommitted changes and ignored dependencies from the source checkout are absent. The sandbox disables network access for commands and excludes shared temporary directories from writable roots. Use offline tests that can write inside the worktree. Repository checkout filters are unsupported.
+3. Open **Worktree** to inspect the path, base revision, state, cumulative diff and checks. Recognized test commands report exit status. `git diff --check` covers whitespace in the preview and says nothing about test coverage. Previews omit ignored new files, submodules and common sensitive paths, redact common secret patterns and truncate at 48,000 characters. Very large or invalid diffs can be unavailable. Always review the files locally before delivery.
+4. Return to that task for subsequent edits or read-only inspection. Other tasks have independent trees. Cancellation and interruption retain files. Inspect them before approving a retry. A missing tree, changed Git metadata or moved HEAD can block reuse. Restore the original tree or start a new task. Back up the repository including its Git metadata and the worktrees together with application state.
+
+Approval covers edits and checks only. Push, merge, deployment and external actions stay outside this flow. Review and authorize delivery separately. **Draft mission** starts a separate objective from the answer and does not transfer the task diff.
+
+### Enable a reviewed MCP read
+
+Only use a trusted stateless loopback HTTP MCP server with a genuinely read-only, argument-free `read_status` tool. The host operator must verify the implementation. A tool annotation alone cannot establish safety. The following example uses a placeholder local server.
+
+```toml
+[mcp_servers.docs]
+url = "http://127.0.0.1:9234/mcp"
+enabled_tools = ["read_status"]
+```
+
+Set `DECK_MCP_READS='{"docs":"http://127.0.0.1:9234/mcp"}'` for both the local web process and worker, then restart both. Select **Inherit personal MCP**, review the server, action and endpoint fingerprint and tick the desired reads. Changing the endpoint requires a new selection. Removing approval prevents subsequent use. Each selected server receives one fixed read per model turn. The adapter sends no user prompt or model-generated arguments to it. Up to 1,000 characters of the first text result per server go to Codex as untrusted context.
+
+The adapter supports MCP 2025-06-18 with JSON responses, an explicit `readOnlyHint` and no destructive hint. It rejects redirects, authenticated configurations, session-based servers and other actions. Native unrestricted MCP, stdio servers and side-effecting actions remain unavailable because unattended execution cannot enforce per-action review.
+
 ## Automatic routing
 
-The composer previews each member’s provider, model and reason before sending. **Profile** is the manual provider and model override. An empty model means the CLI chooses its default at execution. Pin a model ID for reproducible comparisons. Changing providers can send saved context to a different service. Check the group membership, existing notes, history and any enabled routines before saving. A compatible endpoint may charge separately. The router never tries a different provider or model on failure.
+The composer previews each member’s provider, model and reason before sending. **Profile** is the manual provider and model override. An empty profile model uses an eligible personal default if available, otherwise the CLI default. Pin a model ID for reproducible comparisons. Changing providers can send saved context to a different service. Check the group membership, existing notes, history and any enabled routines before saving. A compatible endpoint may charge separately. The router never tries a different provider or model on failure.
 
 Select **Task status** or send `/status` to read the selected checkpoint, latest reply excerpt and pending counts immediately. With **Auto**, exact questions such as “status?” and “where did we leave off?” do the same. “git status” and requests with extra instructions go through normal routing. Lookups produce one local record even for a room. They work while paused, cost no attempts, and stay out of future model context, saved facts and the latest provider reply.
 
@@ -59,9 +102,9 @@ Select **Task status** or send `/status` to read the selected checkpoint, latest
 | Summarize the test log | Low |
 | Other requests | CLI default |
 
-Choose **Provider default** to skip these rules and ordinary status matching. Choose low, medium or high to pin Codex effort. Other providers keep their defaults. The worker checks local `codex exec --help` before the first effort request. A missing flag or unsupported model setting can fail a run. Review the error, select a supported setting and submit a new message. Retry preserves the original choice. Older pending turns keep their original default effort.
+Choose **Provider default** to skip these rules and ordinary status matching. Choose low, medium or high to pin Codex effort. Other providers keep their defaults. The worker checks local `codex exec --help` before the first Codex launch. A missing flag or unsupported model setting can fail a run. Review the error, select a supported setting and submit a new message. Retry preserves the original choice. Older pending turns keep their original default effort.
 
-The composer catches some obvious requests for writes or unavailable filesystem tools. Text matching is only a convenience. Resident calls use restricted tools and cannot approve changes. Review writes in Missions. CLI children receive a limited environment for login and connectivity, excluding API keys and Deck service secrets. Use current CLIs with the resident flags in [the runner](../../scripts/agent-runner.mjs). Local help was checked with Codex 0.180.0 and Claude Code 2.1.355. Verify the CLI account and its billing configuration separately.
+The composer catches some obvious requests for writes or unavailable filesystem tools. Text matching is only a convenience. The worker enforces permission and approval checks independently of these hints. CLI children receive a limited environment for login and connectivity, excluding API keys and Deck service secrets. Use current CLIs with the resident flags in [the runner](../../scripts/agent-runner.mjs). Local help was checked with Codex 0.180.0 and Claude Code 2.1.355. Verify the CLI account and its billing configuration separately.
 
 Use **Helpful** or **Needs work** on a reply to record a local rating. Click again to clear it. Compare similar tasks in **Activity** by effort, duration excluding queue time and reported input/output tokens. Missing counts mean the adapter had no corresponding usage data. Tokens do not directly measure cost, remaining quota or quality. For an aggregate comparison on your own installation, run this read-only query against a backup of state.sqlite. No prompts or answers are selected.
 
@@ -80,7 +123,7 @@ GROUP BY provider, model, effort, reason;
 
 | Provider | Set up on the worker host | What it can use |
 | --- | --- | --- |
-| Codex | Install and sign in to `codex` under the worker account. Choose a supported model ID or leave it blank for the CLI default. | A read-only CLI run in the selected working directory. |
+| Codex | Install and sign in to `codex` under the worker account. Choose a supported model ID or leave it blank for the CLI default. | Read-only inspection or approved local task worktree edits. |
 | Claude Code | Install and sign in to `claude` under the worker account. Choose a supported model ID or use the CLI default. | Read-only repository inspection through the CLI. |
 | Compatible | Set `DECK_MODEL_URL` to the trusted API base including `/v1`, and supply `DECK_MODEL_KEY` through the host environment if required. Specify the exact model ID in the profile. | Chat context. This adapter provides no filesystem or terminal tools. |
 
@@ -95,7 +138,7 @@ The compatible endpoint is a host setting shared by all agents that use this ada
 | Saved facts with source IDs | This agent and project, across tasks | Omitted |
 | Checkpoint | Selected task, or General for routines | Shared room task only |
 | Conversation history | Recent completed turns from this task | Recent completed turns from this room task, including other members’ replies |
-| Workspace access | Depends on provider | Same provider permissions |
+| Workspace access | Depends on provider and task. Routines remain read-only. | Read-only CLI or chat only |
 
 Each fresh model invocation receives the checkpoint and up to 30 completed turns from the same task. The adapter fits them into 32,000 characters of history, trimming individual past prompts to 4,000 characters and replies to 8,000. The full conversation remains on disk. Checkpoints and facts have separate limits and remain available when the original messages fall outside the history window. Switching models keeps this context. Native CLI session resume remains disabled.
 
@@ -186,7 +229,7 @@ Check that the sidebar reports **Outbound worker** and **Worker online**, that a
 
 ![Direct messages, ordered group replies and interval routines flow through the worker queue to completed, failed or stopped attempts](lifecycle.png)
 
-Up to ten independent read-only turns can run together, even in a shared cloud checkout. Each agent handles one turn at a time across direct messages, rooms and routines. Replies in a thread run in order. A paused, capped or quota-limited member can hold later room replies until its turn runs or you stop it. Repository writes still require a separate Mission.
+Up to ten independent read-only turns can run together, even in a shared cloud checkout. Each agent handles one turn at a time across direct messages, rooms and routines. Replies in a thread run in order. A paused, capped or quota-limited member can hold later room replies until its turn runs or you stop it. Approved local Codex edits run in task-specific worktrees within the same host limits.
 
 Opening more tabs does not increase capacity. The web service coordinates worker startup in SQLite and a single worker holds the lease for this database. Separate installations do not share a counter. The worker admits up to two new runs per second. It holds new starts during elevated macOS memory pressure. On other hosts, or if pressure information is unavailable, it reserves 512 MiB and budgets another 256 MiB of available memory per new launch in the batch. These estimates cannot guarantee peak usage. Active turns continue during a hold, and the worker checks again automatically.
 
@@ -229,6 +272,7 @@ The database contains sensitive text. Protect the directory and its backups. Use
 | Delegation and host selection | [Controls](../../src/components/resident-delegation.tsx) and [task links](../../scripts/resident-delegation.mjs) |
 | Outbound polling | [Machine route](../../src/app/api/residents/worker/route.ts), [authentication](../../scripts/resident-broker.mjs), [runner](../../scripts/resident-outbound.mjs) and [shared execution](../../scripts/resident-execution.mjs) |
 | Model invocation and context assembly | [Provider adapters](../../scripts/resident-provider.mjs) |
+| Codex policy and edit review | [Scope checks](../../scripts/resident-permissions.mjs), [CLI preferences and MCP](../../scripts/resident-codex.mjs), [worktrees](../../scripts/resident-worktree.mjs) and [controls](../../src/components/resident-permissions.tsx) |
 | Regression checks | [Runtime tests](../../scripts/test-residents.mjs), [provider tests](../../scripts/test-resident-provider.mjs), [task and memory tests](../../scripts/test-resident-tasks.mjs) and [shared-checkout load test](../../scripts/test-resident-load.mjs) |
 
-Repository writes remain in the existing Mission workflow. The cloud view runs on a server you supply. Provisioning virtual computers, sharing the app across human accounts, browser control and syncing agents between machines remain outside this implementation.
+Missions retain their own review and delivery workflow. The cloud view runs on a server you supply. Provisioning virtual computers, sharing the app across human accounts, browser control and syncing agents between machines remain outside this implementation.

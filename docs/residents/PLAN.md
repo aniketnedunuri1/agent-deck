@@ -21,13 +21,24 @@ Steps 1–5 are the scope of [PR #11](https://github.com/aniketnedunuri1/agent-d
 
 ## Next steps
 
-**Start with Step 6 on the Mac.** Steps 6–9 are planned. Keep automated tests isolated with simulated providers. Live CLI runs consume quota and require separate approval, as do deployment and any spending.
+**Step 5.5 is implemented. Wait for approval before Step 6.** Keep automated tests isolated with simulated providers. Live CLI runs consume quota and require separate approval, as do deployment and any spending.
+
+### Step 5.5 — Personal Codex integration and agent permissions
+
+Implemented on `feature/resident-permissions` from `a200706` after PR #11. See the [brief](STEP-5.5.md) and [operations guide](README.md#tools--permissions).
+
+- [x] Add independent per-agent choices for Codex configuration (Personal / Isolated), file access (Read only / Workspace write) and MCP tools (Restricted / Inherit personal MCP). Preview the effective permissions, model and effort before sending.
+- [x] Let local interactive agents use approved personal Codex preferences while preserving the CLI login, explicit routing overrides, task continuity and billing policy. Verify what the installed CLI actually supports.
+- [x] Keep existing profiles, queued work, cloud runs, groups, helpers and routines restricted by default. Check permissions at enqueue and launch, honor revocation and prevent retries from gaining access.
+- [x] Run approved file changes in a task-specific Git worktree using Mission safeguards. Show the diff and test results in the task. Require separate approval for delivery and external actions, including MCP side effects.
+- [x] Verify isolation, continuity, cancellation, retry and recovery with temporary repositories, databases, fake CLIs and mock MCP servers. Update the guide and handoff before Step 6.
 
 ### Step 6 — Validate real Codex tasks locally
 
 - [ ] Pick representative read-only tasks with verifiable answers, such as a setup review, a test coverage question and a debugging investigation. Record the expected evidence before running them.
 - [ ] With approval, use the existing Codex CLI account and a temporary data directory. Compare Auto with manual effort settings on the same tasks and model. Record quality ratings, elapsed time, reported tokens and any observable quota changes using the [routing guide](README.md#automatic-routing). Mark missing usage data as unknown.
 - [ ] Verify checkpoint continuity beyond 30 turns, after interruption and on retry. Check that helpers receive only the reviewed brief from the parent and that status lookups use no provider calls.
+- [ ] With approval, compare Personal and Isolated on the same local task. Confirm which preferences and tools were available, then review a disposable worktree edit and verify the original checkout stayed unchanged.
 - [ ] Record results and a routing recommendation here. Add regression tests for any rule changes. Keep CLI-only defaults and explicit provider selection.
 
 ### Step 7 — Verify an always-on private host
@@ -52,7 +63,7 @@ Steps 1–5 are the scope of [PR #11](https://github.com/aniketnedunuri1/agent-d
 
 - [Operations guide](README.md) and editable [architecture](architecture.excalidraw) and [lifecycle](lifecycle.excalidraw) diagrams describe the first working release.
 - [Runtime](../../scripts/residents.mjs) stores SQLite profiles, groups, queued turns, schedules and a worker lease. The host queue supports 1–10 concurrent runs, including independent agents sharing one read-only checkout. The ceiling defaults to 10. Each attempt times out after 15 minutes. Daily caps are opt-in for new agents and existing caps survive upgrades. Interrupted running jobs require manual retry.
-- [Provider](../../scripts/resident-provider.mjs) builds context from a portable task checkpoint, private notes and sourced facts for direct work, and up to 30 completed turns of the same task within 32,000 **characters**. [Runner](../../scripts/agent-runner.mjs) uses ephemeral read-only Codex or Claude. Codex currently passes --ignore-user-config. Compatible HTTP is chat only. Operators review and save project facts explicitly.
+- [Provider](../../scripts/resident-provider.mjs) builds context from a portable task checkpoint, private notes and sourced facts for direct work, and up to 30 completed turns of the same task within 32,000 **characters**. [Runner](../../scripts/agent-runner.mjs) uses ephemeral Codex or read-only Claude. Codex passes --ignore-user-config and explicitly applies approved defaults through the [Codex adapter](../../scripts/resident-codex.mjs). Approved local writes use [detached task worktrees](../../scripts/resident-worktree.mjs). Compatible HTTP is chat only. Operators review and save project facts explicitly.
 - [React UI](../../src/components/residents.tsx), [types](../../src/lib/residents.ts), [route](../../src/app/api/residents/route.ts), [startup](../../src/instrumentation.ts). Desktop opens a Mission draft for manual review. Cloud uses the configured workspace. Single-user only.
 - Baseline tested with npm test, TypeScript, targeted ESLint, production build, desktop and mobile cloud-preview browser workflows and an Electron utility-process smoke test. Providers were simulated, no real model calls. The Mac build in dist was built with --no-install. No installed app replacement or live cloud deployment.
 - Use Node 24. Run npm run test:agents, npm test, npx tsc --noEmit and npm run build. Use ./scripts/build-app.sh --no-install if packaging. Use a temporary DECK_RESIDENTS_DIR and fake CLI/loopback provider for QA. Do not touch real histories.
@@ -60,9 +71,15 @@ Steps 1–5 are the scope of [PR #11](https://github.com/aniketnedunuri1/agent-d
 
 ## Resume here
 
-**Next action** — prepare the [Step 6 validation cases](#next-steps) and expected evidence. The existing tests use simulated providers. Live quality and quota comparisons are still pending.
+**Next action** — review Step 5.5 on `feature/resident-permissions`. Leave the follow-up PR open. Step 6 has not started. Obtain separate approval before any live provider or integration use.
 
-Steps 1–5 are implemented in source. Open **Persistent agents → Runtime settings**. Fresh workspaces default to Codex and CLI only. Existing API agents retain prior access on upgrade. Server checks apply to profile saves, sends, groups, retries and schedules, with a second check at worker claim. Settings persist in SQLite. Codex skips personal config.toml.
+**Step 5.5 handoff** — stop the old server and detached worker, back up state and reload every tab after updating. In **Persistent agents → Agent settings → Profile**, new local Codex profiles default to Personal with read-only files and restricted MCP. Existing profiles and queued jobs retain restricted access. The queue pins permissions, model and effort. Changes cancel affected direct turns. Local writes require per-turn approval and persist under the task’s **Worktree** button. Review retained files before retrying an interrupted job. Delivery remains separate.
+
+**Verification** — Node 24.13.1, isolated homes, SQLite, Git repositories, simulated providers and loopback MCP. All 56 agent tests, npm test, TypeScript, targeted ESLint and the production build passed. Two fake Codex runs changed and tested independent JavaScript files while the source stayed clean. Tests covered migration, stale routing, cancellation, recovery, revocation, rejected external tools and outbound restrictions. Chrome at 1280×810 and 375×810 covered the profile, approval and cancellation, retry, Activity, local status, retained diff and read-only follow-up. The UI used simulated available memory after macOS reported pressure. The production mobile view also saved an independent MCP selection, and stale API requests received HTTP 409. The standalone Team smoke test passed. The separate Mission smoke test timed out with high host pressure and zero permitted launches. All six Mission tests then passed using simulated healthy CPU and memory in a temporary standalone copy. No capacity rules changed in source. The build retains six existing tracing warnings in upload and ship.
+
+**Limits** — Codex 0.180.0 was checked offline with synthetic settings. Personal imports model and reasoning defaults only. Local Markdown skills and instructions can still be discovered in either mode. Plugins and hooks remain disabled. Inherit supports reviewed, host-allowlisted loopback `read_status` only. No unrestricted MCP or side-effecting calls. The worktree preview is filtered and bounded. No live login, real model, actual quota comparison, deployment, app replacement or customer workflow was exercised.
+
+Steps 1–5 are implemented in source. Open **Persistent agents → Runtime settings**. Fresh workspaces default to Codex and CLI only. Existing API agents retain prior access on upgrade. Server checks apply to profile saves, sends, groups, retries and schedules, with a second check at worker claim. Settings persist in SQLite. Step 5.5 adds the supported personal defaults described above.
 
 The worker checks memory before each batch and starts at most two runs per second. A shared SQLite startup reservation and worker lease prevent extra tabs from increasing capacity. Agents handle one turn at a time and rooms preserve reply order. Recognized quota failures hold queued work for that provider across restarts. The failed attempt still requires manual retry. The ceiling applies to one installation’s database. See the [operations guide](README.md#turn-lifecycle) for thresholds and recovery.
 

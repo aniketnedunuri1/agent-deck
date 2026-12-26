@@ -1,3 +1,4 @@
+import { verifyPermissions } from "./resident-permissions.mjs";
 // Supervised private-host runner. Only the web service opens the queue.
 import { randomUUID } from "node:crypto";
 import { realpathSync, statSync } from "node:fs";
@@ -24,6 +25,8 @@ function configuration(env) {
 }
 
 function checkWork({ agent, turn, task }, config) {
+  verifyPermissions(agent?.permissions);
+  verifyPermissions(turn?.permissions);
   if (agent?.folder !== config.workspace || realpathSync(config.folder) !== config.workspace ||
       realpathSync(config.workspace) !== config.workspace || !statSync(config.workspace).isDirectory()) {
     throw Error("Worker workspace mismatch.");

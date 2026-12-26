@@ -1,6 +1,7 @@
 import { ListChecks, ThumbsDown, ThumbsUp } from "lucide-react";
-import type { Provider, Reasoning, Resident, Save, Task, Turn } from "@/lib/residents";
+import type { Permissions, Personal, Provider, Reasoning, Resident, Save, Task, Turn } from "@/lib/residents";
 import { routePrompt } from "../../scripts/resident-routing.mjs";
+import { permissionLabel, restricted } from "./resident-permissions";
 import { Button } from "./ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui/select";
 
@@ -10,22 +11,30 @@ export const providers: Record<Provider, string> = {
 
 type Controls = { save: Save; busy: boolean };
 
-function describeRoute({ provider, model }: Pick<Resident, "provider" | "model">, effort: string, reason: string) {
+export function describeRoute({ provider, model, permissions }: Pick<Resident, "provider" | "model" | "permissions">,
+  effort: string, reason: string, defaults?: Personal) {
+  const personal = permissions.config === "personal" ? defaults : undefined;
   return [
     provider === "compatible" ? "Compatible API" : providers[provider],
-    model || "CLI default", effort && effort + " effort", reason,
+    model ? model + (personal ? " (profile)" : "") : personal?.model ? personal.model + " (personal)" : "CLI default",
+    effort ? effort + " effort" : personal?.effort ? personal.effort + " effort (personal)" : provider === "codex" && "Default effort",
+    reason.replace(" · default effort", ""), provider === "codex" && permissionLabel(permissions),
   ].filter(Boolean).join(" · ");
 }
 
-export function previewRoutes(members: Resident[], prompt: string, reasoning: Reasoning, cliOnly: boolean) {
-  const routes = members.map(member => ({ member, ...routePrompt(member, prompt, reasoning) }));
+export function previewRoutes(members: Resident[], prompt: string, reasoning: Reasoning, cliOnly: boolean,
+  permissions: Permissions = restricted, personal?: Personal) {
+  const routes = members.map(agent => {
+    const member = { ...agent, permissions };
+    return { member, ...routePrompt(member, prompt, reasoning) };
+  });
   const local = routes.every(route => route.local);
   const blocked = routes.find(route => route.blocked);
   const warning = !local && cliOnly && members.some(member => member.provider === "compatible")
     ? "CLI only is enabled. Switch API agents to a CLI before sending."
     : blocked && (members.length > 1 ? blocked.member.name + " · " : "") + blocked.blocked;
   const labels = local ? ["Local lookup · " + routes[0].reason] : routes.map(({ member, effort, reason, blocked }) =>
-    (members.length > 1 ? member.name + " · " : "") + describeRoute(member, effort, blocked ? "" : reason));
+    (members.length > 1 ? member.name + " · " : "") + describeRoute(member, effort, blocked ? "" : reason, personal));
   return { local, labels, warning };
 }
 
@@ -60,8 +69,8 @@ export function RouteBar({ task, codex, preview, save, busy, lookup }: Controls 
   </div>;
 }
 
-export function RunDetails({ turn, activity }: { turn: Turn; activity: boolean }) {
-  const source = turn.source === "user" ? "Direct message" : turn.source === "routine" ? "Routine" : "Group message";
+export function RunDetails({ turn, activity, helper }: { turn: Turn; activity: boolean; helper: boolean }) {
+  const source = helper ? "Helper task" : turn.source === "user" ? "Direct message" : turn.source === "routine" ? "Routine" : "Group message";
   const details = [
     activity && source,
     turn.local ? turn.reason : describeRoute(turn, turn.effort, turn.reason),

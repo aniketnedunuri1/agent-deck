@@ -53,6 +53,7 @@ export async function workerRequest(request, exchange) {
   if (!count(size) || !size || size > 8 * 1024 ** 2 || request.headers.has("transfer-encoding")) return reply(413);
   const body = await request.json().catch(()=>null);
   if (!uuid(body?.owner) || !count(body.sequence) || !body.sequence || !count(body.availableMemory) ||
+      (body.pressure !== undefined && !["elevated","critical"].includes(body.pressure)) ||
       !Array.isArray(body.jobs) || body.jobs.length>10 || !body.jobs.every(validJob) ||
       new Set(body.jobs.map(j=>j.id)).size !== body.jobs.length) return reply(400);
   // Check again after a potentially slow upload.

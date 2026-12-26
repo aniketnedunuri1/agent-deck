@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
+import { realpathSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -9,7 +9,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 const workerOptions = {tickMs:3, availableMemory:()=>8*1024**3};
 
 async function fixture(t) {
-  const root = mkdtempSync(path.join(tmpdir(),"resident-tasks-"));
+  const root = realpathSync(mkdtempSync(path.join(tmpdir(),"resident-tasks-")));
   const before = process.env;
   process.env = {...before, DECK_RESIDENTS_DIR:root};
   delete process.env.DECK_WORKSPACE;
@@ -201,4 +201,120 @@ test("routines use General even when the last direct message selected a differen
   assert.equal(scheduled.turn.source,"routine");
   assert.equal(scheduled.turn.taskId,tasks[0].id);
   assert.deepEqual(scheduled.history,[]);
+});
+
+test("context routing matches preview, ignores local snapshots and fences changes before retry and dispatch",async t=>{
+  const {routePrompt,routingContext}=await import("./resident-routing.mjs");
+  const {thread,profile,snapshot,mutate,send,newTask,drain}=await fixture(t);
+  const id=newTask("Worker");
+  const task=()=>snapshot(thread).tasks.find(row=>row.id===id);
+  const last=()=>snapshot(thread).turns.at(-1);
+  send("Investigate a deadlock",id);
+  await drain();
+  const context=routingContext(task(),last());
+  const preview=routePrompt(profile,"Do it!","auto",context);
+  assert.equal(preview.effort,"high");
+  send("status?",id);
+  assert.equal(last().local,1);
+  const request={action:"send",thread,taskId:id,requestId:randomUUID(),prompt:"Do it!",reasoning:"auto",
+    expectedRoutes:snapshot(thread).agents,expectedContext:context.version};
+  mutate(request);
+  assert.equal(last().reason,preview.reason);
+  assert.equal(last().effort,preview.effort);
+  assert.doesNotMatch(last().reason,/deadlock/);
+  assert.equal((await drain()).length,1);
+  mutate(request); // a lost acknowledgement is still idempotent
+  assert.throws(()=>mutate({...request,requestId:randomUUID()}),/context changed/);
+  mutate({...task(),action:"checkpoint",nextActions:"Implement a fix"});
+  send("go ahead",id);
+  assert.equal(last().effort,"high");
+  mutate({...task(),action:"checkpoint",nextActions:"Push the branch"});
+  assert.deepEqual(await drain(),[]);
+  assert.equal(last().status,"failed");
+  assert.match(last().error,/context changed/);
+  assert.throws(()=>mutate({action:"retry",id:last().id}),/context changed/);
+  assert.throws(()=>send("do it",id),/Read-only/);
+  assert.throws(()=>send("do it"),/Specify the work/);
+  send("hello!",id);
+  assert.equal(last().effort,"low");
+  const another=newTask("Long reply");
+  // The fixture echoes the prompt. Only the reply tail contains the proposal
+  // within the router's excerpt limits.
+  send("Review this plan. "+"More detail. ".repeat(400)+"I can push the changes.",another);
+  await drain();
+  assert.throws(()=>send("do it",another),/Read-only/);
+});
+
+test("context routing stays within the selected project, task and provider",async t=>{
+  const {thread,root,mutate,snapshot,send,newTask,drain}=await fixture(t);
+  const project=mkdtempSync(path.join(root,"secondary-"));
+  mutate({action:"addProject",thread,folder:project});
+  const current=()=>snapshot(thread,project).tasks[0];
+  mutate({...current(),action:"checkpoint",project,objective:"Implement a migration"});
+  const next=newTask("README");
+  const other=newTask("Deployment");
+  mutate({...snapshot(thread).tasks.find(task=>task.id===other),action:"checkpoint",nextActions:"Deploy now"});
+  send("do it",next);
+  const action={action:"send",thread,project,taskId:current().id,requestId:randomUUID(),prompt:"do it"};
+  assert.throws(()=>mutate({...action,taskId:next}),/project/);
+  mutate(action);
+  const calls=await drain();
+  assert.deepEqual(calls.map(({turn})=>[turn.taskId,turn.effort]),[[next,"medium"],[current().id,"high"]]);
+  assert.equal(calls[1].agent.folder,project);
+  assert.deepEqual(calls[1].history,[]);
+  assert.doesNotMatch(JSON.stringify(calls[1]),/Deploy now|README/);
+  mutate({...current(),action:"reasoning",project,reasoning:"low"});
+  mutate({...action,requestId:randomUUID()});
+  assert.equal(snapshot(thread,project).turns.at(-1).effort,"low");
+  assert.throws(()=>send("please do it",other),/Read-only/);
+});
+
+test("context routing recognizes only standalone greetings and keeps explicit selections",async()=>{
+  const {routePrompt,routingContext}=await import("./resident-routing.mjs");
+  const profile={provider:"codex",name:"Forge"};
+  const task={id:"a",thread:"one",revision:3,latestTurnId:"last",objective:"Review the README"};
+  const turn={taskId:"a",thread:"one",id:"last",status:"completed",prompt:"Read the file",answer:"Long answer. ".repeat(300)+"I can deploy this."};
+  const context=routingContext(task,turn);
+  for (const greeting of ["hi","Hello there!","Hey, Forge!","Good evening."]) {
+    assert.equal(routePrompt(profile,greeting,"auto",context).effort,"low");
+  }
+  assert.equal(routePrompt(profile,"Hey, debug this failure").effort,"high");
+  assert.equal(routePrompt(profile,"Hello, review the changes").effort,"medium");
+  assert.equal(routePrompt(profile,"Hello","high").effort,"high");
+  assert.equal(routePrompt(profile,"Hello","default").effort,"");
+  assert.equal(routePrompt(profile,"/status","high",context).local,true);
+  assert.equal(routePrompt(profile,"What’s the task status?","auto",context).local,true);
+  assert.equal(routePrompt(profile,"status and review the diff").local,false);
+  assert.equal(routePrompt(profile,"git status").local,false);
+  assert.match(routePrompt(profile,"do it","low",context).blocked,/Read-only/);
+  for (const other of [{status:"failed"},{local:1},{taskId:"b"},{thread:"two"},{id:"old"}]) {
+    const route=routePrompt(profile,"do it","auto",routingContext(task,{...turn,...other}));
+    assert.equal(route.blocked,undefined);
+    assert.equal(route.effort,"medium");
+  }
+  for (const provider of ["compatible","claude"]) {
+    assert.equal(routePrompt({provider},"hello","high").effort,"");
+    assert.equal(routePrompt({provider},"debug this").effort,"");
+  }
+});
+
+test("context routing upgrade preserves queued decisions and migrates existing history",async t=>{
+  const {DatabaseSync}=await import("node:sqlite");
+  const {root,thread,snapshot,send,drain}=await fixture(t);
+  send("Investigate the parser");
+  await drain();
+  send("hello");
+  const db=new DatabaseSync(path.join(root,"local","state.sqlite"));
+  try {
+    db.exec("ALTER TABLE turns DROP COLUMN resolvedModel; ALTER TABLE turns DROP COLUMN routeContext;");
+    db.exec("UPDATE turns SET effort='',reason='Legacy default' WHERE status='queued'");
+  } finally { db.close(); }
+  const turns=snapshot(thread).turns;
+  assert.equal(turns[0].resolvedModel,null);
+  assert.equal(turns[1].effort,"");
+  assert.equal(turns[1].reason,"Legacy default");
+  const [call]=await drain();
+  assert.equal(call.turn.effort,"");
+  send("do it");
+  assert.equal(snapshot(thread).turns.at(-1).effort,"high");
 });

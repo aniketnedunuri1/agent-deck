@@ -1,4 +1,4 @@
-import { execFile, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { existsSync, readFileSync, rmSync } from "node:fs";
 
 // Only unwrap a single quoted shell program. Inside it, quoted arguments
@@ -23,7 +23,7 @@ function shellParts(command) {
     .map(s => s.trim().replace(/^(?:\w+=\S+\s+)*(?:[\w./-]+\/)?/, ""));
 }
 
-function commandKind(command) {
+export function commandKind(command) {
   const parts = shellParts(command);
   if (!parts.length) return "terminal";
   if (parts.some(s => /^(?:(?:npm|pnpm|yarn|bun|cargo|go|swift|deno)\s+(?:run\s+)?(?:test|check|lint|typecheck)\b|node\s+(?:--test|scripts\/test)|(?:npx\s+|python3? -m )?(?:pytest|unittest|jest|vitest|playwright test|tsc|eslint)\b)/.test(s))) return "testing";
@@ -46,7 +46,7 @@ function toolKind(name, input) {
 }
 
 // One decoder per process. Never forward tool payloads to mission state.
-export function agentStream(agent, {onActivity, onLimit, onResult, onUsage, onFailure}) {
+export function agentStream(agent, {onActivity, onLimit, onResult, onUsage, onFailure, onCheck}) {
   let pending = "";
   const seen = new Set();
   function emit(id, kind) {
@@ -77,7 +77,14 @@ export function agentStream(agent, {onActivity, onLimit, onResult, onUsage, onFa
         if (!onActivity || !["item.started","item.completed"].includes(event?.type)) continue;
         const item = event.item;
         switch (item?.type) {
-          case "command_execution": emit(item.id, commandKind(item.command)); break;
+          case "command_execution": {
+            const kind = commandKind(item.command);
+            emit(item.id, kind);
+            if (kind === "testing" && event.type === "item.completed" && Number.isInteger(item.exit_code)) {
+              onCheck?.(item.exit_code);
+            }
+            break;
+          }
           case "file_change": emit(item.id, "editing"); break;
           case "web_search": emit(item.id, "search"); break;
           case "mcp_tool_call": emit(item.id, toolKind(item.tool, item.arguments)); break;
@@ -150,7 +157,7 @@ function quotaFailure(text) {
 
 // Keep the CLI's own login and connectivity, without forwarding API keys,
 // worker credentials, or environment overrides for third-party providers.
-function residentEnvironment(agent) {
+export function residentEnvironment(agent) {
   const keys = [
     "HOME", "USER", "LOGNAME", "PATH", "SHELL", "TMPDIR", "TMP", "TEMP", "LANG", "LC_ALL", "LC_CTYPE", "TZ",
     "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy",
@@ -160,48 +167,33 @@ function residentEnvironment(agent) {
   return Object.fromEntries(keys.filter(key => process.env[key] !== undefined).map(key => [key, process.env[key]]));
 }
 
-// Share a single local probe across simultaneous launches. No prompt or
-// provider call is needed, and a transient probe failure allows a later retry.
-let effortProbe;
-function checkCodexEffort(env) {
-  if (effortProbe && effortProbe.path === env.PATH) return effortProbe.promise;
-  const promise = new Promise((resolve, reject) => {
-    const probe = execFile("codex", ["exec", "--help"], {env, timeout:5000, killSignal:"SIGKILL"}, (error, stdout) => {
-      if (error) reject(new Error("Cannot check Codex reasoning support. Check codex exec --help on the worker."));
-      else if (!/^\s*--effort(?:\s|=|$)/m.test(stdout)) reject(new Error("Codex lacks --effort. Choose default reasoning or update the worker CLI."));
-      else resolve();
-    });
-    probe.stdin?.end();
-  });
-  effortProbe = {path:env.PATH, promise};
-  promise.catch(() => { if (effortProbe?.promise === promise) effortProbe = undefined; });
-  return promise;
-}
-
 const residentCodex = [
-  "--ephemeral", "--skip-git-repo-check", "--ignore-user-config", "--no-read-memories",
+  "--ephemeral", "--strict-config", "--skip-git-repo-check", "--ignore-user-config", "--ignore-rules", "--no-read-memories",
+  "-c", 'forced_login_method="chatgpt"', "-c", 'approval_policy="never"',
+  "-c", "sandbox_workspace_write.network_access=false",
+  "-c", "sandbox_workspace_write.exclude_tmpdir_env_var=true", "-c", "sandbox_workspace_write.exclude_slash_tmp=true",
+  "--disable", "skill_mcp_dependency_install", "--disable", "shell_snapshot",
   "--no-subagents", "--disable", "multi_agent_v2", "--web-search", "disabled",
   "--disable", "apps", "--disable", "plugins", "--disable", "hooks",
   "--disable", "browser_use", "--disable", "computer_use", "--disable", "image_generation",
 ];
 
-export async function runAgent({agent, model="", effort="", resident=false, review, input, cwd, last, stopped, onUsage, onLimit, onActivity}) {
-  if (resident && !review) throw new Error("Persistent agents require read-only access.");
+export async function runAgent({agent, model="", effort="", resident=false, review, prepare, input, cwd, last, stopped, onUsage, onLimit, onActivity, onCheck}) {
+  if (resident && !review && (agent !== "codex" || !prepare)) throw new Error("Workspace writes require an approved Codex task.");
   if (stopped()) throw new Error("Stopped");
   const env = resident ? residentEnvironment(agent) : {...process.env};
   delete env.DECK_MODEL_KEY;
-  if (effort !== "") {
-    if (!resident || agent !== "codex" || !["low","medium","high"].includes(effort)) {
-      throw new Error("Invalid reasoning effort. Choose low, medium or high for a Codex agent.");
-    }
-    await checkCodexEffort(env);
-    if (stopped()) throw new Error("Stopped");
+  const codexFlags = [...residentCodex];
+  if (resident && agent === "codex") {
+    if (!prepare) throw Error("Missing Codex permissions check.");
+    input = await prepare(env, codexFlags);
+    if (stopped()) throw Error("Stopped");
   }
   rmSync(last,{force:true});
   const select=model?["--model",model]:[];
   const args = agent === "codex"
-    ? ["exec", ...(resident ? residentCodex : []), ...select, ...(effort ? ["--effort",effort] : []),
-       ...(onUsage || onActivity ? ["--json"] : []), "--color", "never", "--sandbox", review ? "read-only" : "workspace-write",
+    ? ["exec", ...(resident ? codexFlags : []), ...select, ...(effort ? ["--effort",effort] : []),
+       ...(onUsage || onActivity ? ["--json"] : []), "--color", "never", ...(resident ? [] : ["--sandbox", review ? "read-only" : "workspace-write"]),
        "--output-last-message", last, "-"]
     : ["--print", ...(resident ? ["--restricted", "--safe-mode", "--no-session-persistence", "--setting-sources", "", "--max-turns", "12"] : []), ...select, "--output-format", ...(onLimit || onActivity?["stream-json","--verbose"]:["json"]), "--strict-mcp-config",
        "--permission-mode", review ? "dontAsk" : "acceptEdits",
@@ -213,7 +205,7 @@ export async function runAgent({agent, model="", effort="", resident=false, revi
   let streamed, failure, diagnostic, rejected;
   const decode = (agent === "claude" ? onLimit : onUsage) || onActivity
     ? agentStream(agent, {
-      onActivity, onUsage, onResult:event=>{streamed=event;},
+      onActivity, onUsage, onCheck, onResult:event=>{streamed=event;},
       onFailure(event) {
         if (event.type === "turn.failed") failure = event.error;
         else diagnostic = event.message; // May be transient. Only use it if the CLI ultimately fails.
@@ -257,6 +249,10 @@ export async function runAgent({agent, model="", effort="", resident=false, revi
       if (rejected || diagnostics.some(quotaFailure)) {
         throw new ProviderLimitError(rejected?.resetsAt * 1000 - Date.now());
       }
+    }
+    if (resident && agent === "codex" && (code !== 0 || failure)) {
+      throw Error(/login required/i.test(errors) ? "Login required. Check the worker Codex account." :
+        "Codex failed. Check CLI login, model, flags and sandbox support on the worker.");
     }
     let reply;
     if (agent === "claude") {

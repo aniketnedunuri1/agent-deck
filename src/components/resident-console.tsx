@@ -1,0 +1,40 @@
+import { useLayoutEffect, useRef } from "react";
+import { Terminal } from "lucide-react";
+import type { Turn } from "@/lib/residents";
+
+export function Pulse() {
+  return <span aria-hidden className="relative inline-flex size-2 shrink-0 rounded-full bg-sky-500">
+    <span className="absolute inset-0 rounded-full bg-sky-400 opacity-60 motion-safe:animate-ping" />
+  </span>;
+}
+
+export function LiveStep({ turn, open }: { turn: Turn; open: () => void }) {
+  const latest = (turn.trace && turn.activity.endsWith("Inspecting workspace") ? turn.trace : turn.activity).trim().split("\n").at(-1)?.replace(/^\d\d:\d\d:\d\d UTC\s+/, "");
+  return <button className="flex w-full cursor-pointer items-center gap-3 rounded-lg border bg-muted/30 px-3 py-2.5 text-left text-xs hover:bg-muted" onClick={open}>
+    <Pulse /><span className="min-w-0 flex-1 truncate" role="status">{latest || "Starting…"}</span>
+    <Terminal className="size-3.5" /><span>View log</span>
+  </button>;
+}
+
+// The native provider emits events over stdio. Never send input to the shell.
+export function ConsoleLog({ turn, live }: { turn: Turn; live: boolean }) {
+  const log = useRef<HTMLPreElement>(null);
+  const follow = useRef(true);
+  const content = turn.trace || turn.activity;
+  useLayoutEffect(() => {
+    if (follow.current && log.current) log.current.scrollTop = log.current.scrollHeight;
+  }, [content]);
+  if (!content && !live) return null;
+  return <div className="min-w-0 overflow-hidden rounded-lg border bg-zinc-950 text-zinc-100">
+    <div className="flex items-center gap-2 border-b border-white/10 px-3 py-2 text-xs text-zinc-300">
+      <Terminal className="size-3.5" />{turn.trace ? "Codex log" : "Activity log"}
+      <span className="ml-auto text-zinc-400">Read only</span>{live && <Pulse />}
+    </div>
+    <pre ref={log} onScroll={e => {
+      const el = e.currentTarget;
+      follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 28;
+    }} className="max-h-[46dvh] overflow-auto p-3 font-mono text-xs leading-5 whitespace-pre-wrap wrap-anywhere" tabIndex={0}>
+      {content || "Waiting for the first event…"}
+    </pre>
+  </div>;
+}

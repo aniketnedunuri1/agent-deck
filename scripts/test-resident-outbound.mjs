@@ -169,3 +169,13 @@ test("quota holds, output limits, shutdown and independent jobs survive a transi
   assert.equal(b.result.inputTokens,null);
   assert.ok(aborted);
 });
+
+test("outbound workers refuse elevated profile or turn permissions before invoking a provider",async t=>{
+  for (const key of ["agent","turn"]) {
+    const {work,run,calls}=fixture(t);
+    const item=work("elevated");
+    item[key].permissions={config:"isolated",files:"write",mcp:"restricted",servers:[]};
+    await assert.rejects(run(()=>({work:[item]})),/Permissions/);
+    assert.deepEqual(calls,[]);
+  }
+});

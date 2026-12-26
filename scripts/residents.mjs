@@ -6,10 +6,24 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as sleep } from "node:timers/promises";
-import { executeTurn, hostMemory } from "./resident-execution.mjs";
-import { delegate, delegationsFor, hasPendingDelegation, installDelegation, linkRetry } from "./resident-delegation.mjs";
-import { routePrompt } from "./resident-routing.mjs";
-import { changeTask, ensureGeneral, factsFor, installTasks, projectFor, taskContext, taskForSend, tasksFor } from "./resident-tasks.mjs";
+import { executeTurn, hostMemory, memorySample } from "./resident-execution.mjs";
+import { attachPlans, coordinate, installPlans, planFor, planStep } from "./resident-plans.mjs";
+import { assignForge, assignmentFor, forgeBrief, installAssignments, delegate, delegationsFor, hasPendingDelegation, installDelegation, linkRetry } from "./resident-delegation.mjs";
+import { installProjects, grantProject, revokeProject, projectsFor, selectedProject } from "./resident-projects.mjs";
+import { installThreads, accountKey, checkNative, nativeSession, nativeState, resetNative, blockNative } from "./resident-threads.mjs";
+import { restricted, permissions, verifyPermissions } from "./resident-permissions.mjs";
+import { personalDefaults } from "./resident-codex.mjs";
+import { projectNode } from "./resident-node.mjs";
+import { prepareDependencies } from "./resident-dependencies.mjs";
+import { initWorktrees, prepareWorktree, validateWorktree, getWorktree, finishWorktree } from "./resident-worktree.mjs";
+import { capture, finishCleanup, prTarget, updateExistingPR, workspaceAction } from "./resident-delivery.mjs";
+import { localLocation, lookupPull } from "./resident-location.mjs";
+import { personalSkillNames } from "./resident-skills.mjs";
+import { isContinuation, routePrompt, suggestPR, teamRequest } from "./resident-routing.mjs";
+import { changeTask, continuationContext, ensureGeneral, factsFor, installTasks, projectFor, taskContext, taskForSend, tasksFor } from "./resident-tasks.mjs";
+import { authorizeSend, changeControl, dispatchable, installSessions, invalidateSessions, sessionControl, sessionRows } from "./resident-sessions.mjs";
+import { activeGrant, checkWrite, decideCommand, installApprovals, pendingCommands, rememberWrites, requestCommand, revokeWrites } from "./resident-approvals.mjs";
+export { ControlConflict } from "./resident-sessions.mjs";
 
 const cloud = process.env.DECK_WORKSPACE && realpathSync(process.env.DECK_WORKSPACE);
 export const dataDir = path.resolve(
@@ -21,7 +35,7 @@ const leaseMs = 20_000;
 const maxSlots = 10;
 const MiB = 1024 ** 2;
 const day = now => new Date(now).toISOString().slice(0,10);
-const turnFields = "id,thread,taskId,agent,prompt,answer,source,status,activity,error,createdAt,provider,model,effort,reason,local,durationMs,inputTokens,outputTokens,rating";
+const turnFields = "id,thread,taskId,agent,prompt,answer,source,status,activity,error,createdAt,provider,model,effort,reason,local,durationMs,inputTokens,outputTokens,rating,permissions,runner";
 
 function open() {
   if (cloud && process.env.DECK_OUTBOUND_WORKER === "1") {
@@ -94,6 +108,43 @@ function open() {
     try { transaction(db,()=>installDelegation(db)); }
     catch (error) { db.close(); throw error; }
   }
+  if (missing("tasks","archived")) transaction(db,()=>{
+    if (missing("tasks","archived")) db.exec(`
+      ALTER TABLE tasks ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE tasks ADD COLUMN archived INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE tasks ADD COLUMN renamed INTEGER NOT NULL DEFAULT 0;
+    `);
+  });
+  if (missing("turns","permissions")) transaction(db,()=>{
+    if (missing("turns","permissions")) db.exec(`
+      ALTER TABLE turns ADD COLUMN permissions TEXT;
+      ALTER TABLE turns ADD COLUMN profileModel TEXT;
+    `);
+  });
+  if (missing("turns","runner")) transaction(db,()=>installThreads(db));
+  if (missing("turns","controllerRevision")) transaction(db,()=>installSessions(db));
+  if (missing("turns","writeGrant")) transaction(db,()=>installApprovals(db));
+  if (missing("turns","prUpdate")) transaction(db,()=>{
+    if (missing("turns","prUpdate")) db.exec("ALTER TABLE turns ADD COLUMN prUpdate TEXT");
+  });
+  if (missing("turns","trace")) transaction(db,()=>{
+    if (missing("turns","trace")) db.exec("ALTER TABLE turns ADD COLUMN trace TEXT NOT NULL DEFAULT ''");
+  });
+  if (missing("turns","routeContext")) transaction(db,()=>{
+    if (missing("turns","routeContext")) db.exec(`
+      ALTER TABLE turns ADD COLUMN routeContext TEXT;
+      ALTER TABLE turns ADD COLUMN resolvedModel TEXT;
+    `);
+  });
+  db.exec("CREATE TABLE IF NOT EXISTS folder_limits(grantId TEXT PRIMARY KEY REFERENCES write_grants(id) ON DELETE CASCADE)");
+  installProjects(db);
+  installAssignments(db);
+  installPlans(db);
+  initWorktrees(db);
+  db.exec(`CREATE TABLE IF NOT EXISTS resident_pull_checks(
+    project TEXT, repo TEXT, branch TEXT, number INTEGER, head TEXT, checkedAt INTEGER NOT NULL,
+    PRIMARY KEY(project,repo,branch)
+  )`);
   return db;
 }
 
@@ -123,7 +174,7 @@ function settings(db) {
 }
 
 function resident(row, now) {
-  return { ...JSON.parse(row.profile), id:row.id, paused:!!row.paused, nextRun:row.nextRun,
+  return { runner:"exec", permissions:restricted, ...JSON.parse(row.profile), id:row.id, paused:!!row.paused, nextRun:row.nextRun,
     runsToday: row.runDay === day(now) ? row.attempts : 0 };
 }
 
@@ -140,7 +191,13 @@ function hostInfo() {
   return {name,links:[...links].slice(0,12),outbound:!!cloud && process.env.DECK_OUTBOUND_WORKER === "1"};
 }
 
-export function snapshot(thread) {
+export function listSessions() {
+  const db=open();
+  try { return transaction(db,()=>sessionRows(db,Date.now()),true); }
+  finally { db.close(); }
+}
+
+export function snapshot(thread,requestedProject,controller) {
   const db = open();
   try {
     return transaction(db, () => {
@@ -149,19 +206,50 @@ export function snapshot(thread) {
         ON json_extract(a.profile,'$.provider')=l.provider AND l.untilMs>? ORDER BY a.rowid`).all(now)
         .map(row=>({...resident(row,now),providerLimitedUntil:row.untilMs}));
       const rooms = db.prepare("SELECT * FROM rooms ORDER BY rowid").all().map(r=>({...r,members:JSON.parse(r.members)}));
-      const direct = agents.some(a=>a.id===thread);
-      const project = direct || rooms.some(r=>r.id===thread) ? projectFor(db,thread) : null;
+      for (const agent of agents) agent.projects = projectsFor(db,agent);
+      const direct = agents.find(a=>a.id===thread);
+      const project = direct ? selectedProject(direct,requestedProject)
+        : rooms.some(r=>r.id===thread) ? projectFor(db,thread) : null;
       const tasks = project ? tasksFor(db,thread,project) : [];
+      for (const task of tasks) {
+        if (direct) task.control = sessionControl(db,task.id,now,controller);
+        task.worktree = getWorktree(db,task.id);
+        task.native = nativeState(db,task.id);
+      }
       const facts = direct ? factsFor(db,thread,project) : [];
-      const turns = project ? db.prepare(`SELECT ${turnFields} FROM turns WHERE thread=?
+      const turns = project ? db.prepare(`SELECT ${turnFields},${!cloud && direct ? "trace,prUpdate," : ""}resolvedModel,controllerRevision,coalesce(dispatchOrder,rowid) AS sequence FROM turns WHERE thread=?
         AND taskId IN (SELECT id FROM tasks WHERE thread=? AND project=?) ORDER BY rowid`).all(thread,thread,project) : [];
       const seen = db.prepare("SELECT seen FROM worker").get()?.seen;
       const online = seen != null && seen > now - leaseMs;
       const counts = db.prepare(`SELECT count(*) FILTER (WHERE status='running') AS running,
         count(*) FILTER (WHERE status='queued') AS queued FROM turns WHERE status IN ('running','queued')`).get();
-      const memoryLimited = online && counts.queued > 0 && !!db.prepare("SELECT memoryLimited FROM host").get()?.memoryLimited;
+      const memory = online && (counts.queued || counts.running) ? db.prepare("SELECT memoryLimited FROM host").get()?.memoryLimited : 0;
+      const memoryLimited = counts.queued > 0 && (memory===1 || memory===4);
+      if (memory===2 || memory===4) counts.pressure = memory===2 ? "elevated" : "critical";
       const delegations = direct ? delegationsFor(db,thread,project) : [];
-      return {host:hostInfo(), delegations, settings:settings(db), agents, rooms, turns, tasks, facts, online, capacity:{...counts,memoryLimited},
+      for (const turn of turns) {
+        turn.permissions = savedScope(turn);
+        if (turn.prUpdate) {
+          const {repo,branch,number,head,issue}=JSON.parse(turn.prUpdate);
+          turn.prUpdate={repo,branch,number,head,issue};
+        } else delete turn.prUpdate;
+      }
+      const writeGrant=direct && !cloud ? activeGrant(db,thread,project,accountKey) : null;
+      const approvals=direct && online && !cloud ? pendingCommands(db,thread,project,now) : [];
+      const folderOnly=!!writeGrant && !!db.prepare("SELECT 1 FROM folder_limits WHERE grantId=?").get(writeGrant);
+      if (!cloud && direct) attachPlans(db,tasks,turns,delegations,thread,project);
+      let forge=null;
+      if (!cloud && direct?.name.toLowerCase()==="commando") {
+        const byTurn=new Map(turns.map(t=>[t.id,t]));
+        for (const task of tasks) {
+          const brief=forgeBrief(byTurn.get(task.latestTurnId));
+          if (brief && !delegations.some(d=>d.childTaskId===task.id || (d.parentTaskId===task.id && d.sourceTurnId))) {
+            task.forgeBrief=brief;
+          }
+        }
+        if (tasks.some(task=>task.forgeBrief)) forge=forgeRoute(db,thread,project);
+      }
+      return {forge,folderOnly,writeGrant,approvals,project:direct ? project : null,personal:cloud ? null : personalDefaults(), host:hostInfo(), delegations, settings:settings(db), agents, rooms, turns, tasks, facts, online, capacity:{...counts,memoryLimited},
         expected: pending(db) || process.env.DECK_MANAGED_WORKER === "1"};
     }, true);
   } finally {
@@ -204,7 +292,152 @@ function profile(input, id, previousLimit=null) {
     mkdirSync(folder,{recursive:true, mode:0o700});
   }
   check(path.isAbsolute(folder) && statSync(/* turbopackIgnore: true */ folder,{throwIfNoEntry:false})?.isDirectory(),"Choose an existing absolute folder.");
-  return {name, instructions, memory, routine, intervalMinutes, provider, model, dailyLimit, folder:realpathSync(/* turbopackIgnore: true */ folder)};
+  const scope = permissions(input.permissions);
+  if (cloud || provider!=="codex") verifyPermissions(scope);
+  checkServers(scope);
+  const runner = input.runner ?? "exec";
+  check(runner==="exec" || (runner==="native" && !cloud && provider==="codex"),"Native sessions require local Codex.");
+  return {runner, permissions:scope, name, instructions, memory, routine, intervalMinutes, provider, model, dailyLimit, folder:realpathSync(/* turbopackIgnore: true */ folder)};
+}
+
+function checkServers(scope) {
+  if (scope.mcp === "inherit") {
+    const {servers} = personalDefaults();
+    check(scope.servers.every(s=>servers.includes(s)), "MCP approval unavailable. Review the approved server actions.");
+  }
+}
+
+function savedScope(turn) {
+  return turn.permissions == null ? restricted : permissions(JSON.parse(turn.permissions));
+}
+
+// Resolve names only at review. Ambiguous identities cannot silently pick a target.
+function forgeRoute(db,thread,project) {
+  if (cloud || !db.prepare("SELECT 1 FROM agents WHERE id=? AND lower(json_extract(profile,'$.name'))='commando'").get(thread)) return null;
+  const matches=db.prepare(`SELECT id,profile FROM agents WHERE lower(json_extract(profile,'$.name'))='forge'
+    AND (json_extract(profile,'$.folder')=? OR EXISTS
+      (SELECT 1 FROM resident_projects WHERE agent=agents.id AND folder=?))`).all(project,project);
+  if (matches.length!==1) return null;
+  const {id,profile}=matches[0];
+  const {provider,runner,model,permissions:scope}=JSON.parse(profile);
+  if (provider!=="codex" || runner!=="native" || scope.mcp!=="restricted") return null;
+  let writeGrant=null;
+  if (scope.files==="write") {
+    writeGrant=activeGrant(db,id,project,accountKey);
+    if (!writeGrant || !db.prepare("SELECT 1 FROM folder_limits WHERE grantId=?").get(writeGrant)) return null;
+  }
+  const {model:defaultModel,effort}=personalDefaults();
+  const personal=scope.config==="personal" ? {model:defaultModel,effort} : null;
+  return {id,provider,runner,model,permissions:scope,writeGrant,personal};
+}
+
+// Generic helpers remain restricted. Forge can only use its own reviewed
+// native route, even on a later follow-up, retry or worker restart.
+function effective(db, profile, thread, agent, source, taskId) {
+  const assignment=assignmentFor(db,taskId);
+  if (assignment) {
+    check(!cloud && thread===agent && assignment.id===agent && source==="user" &&
+      profile.name.toLowerCase()==="forge" && profile.runner==="native" && profile.provider==="codex",
+      "Forge assignment requires the reviewed local Native session.");
+    checkRoute(profile,assignment);
+    verifyPermissions(profile.permissions,assignment.permissions);
+    if (assignment.permissions.files==="write") {
+      check(assignment.writeGrant && db.prepare("SELECT 1 FROM folder_limits WHERE grantId=?").get(assignment.writeGrant),
+        "Forge requires its original Folder only approval.");
+    }
+    return {scope:assignment.permissions,runner:assignment.runner,assignment};
+  }
+  if (cloud || profile.provider!=="codex" || thread!==agent || source!=="user" ||
+      db.prepare("SELECT 1 FROM delegations WHERE childTaskId=?").get(taskId)) return {scope:restricted,runner:"exec"};
+  return {scope:permissions(profile.permissions),runner:profile.runner ?? "exec"};
+}
+
+// A location check is always for one already approved local conversation.
+// Never run Git for an arbitrary path supplied by a caller.
+function taskLocation(db,thread,project,taskId) {
+  check(!cloud && typeof thread==="string" && typeof project==="string" && typeof taskId==="string" &&
+    project && taskId && db.prepare("SELECT 1 FROM agents WHERE id=?").get(thread),"Choose a local agent task.");
+  taskForSend(db,thread,taskId,project);
+  return localLocation(db,dataDir,taskId,project);
+}
+
+function savePullCheck(db,project,repo,branch,pull,checkedAt) {
+  db.prepare(`INSERT INTO resident_pull_checks(project,repo,branch,number,head,checkedAt) VALUES(?,?,?,?,?,?)
+    ON CONFLICT(project,repo,branch) DO UPDATE SET number=excluded.number,head=excluded.head,checkedAt=excluded.checkedAt
+    WHERE excluded.checkedAt>=resident_pull_checks.checkedAt`)
+    .run(project,repo,branch,pull?.number ?? null,pull?.head ?? null,checkedAt);
+}
+
+export function currentLocation(thread,project,taskId) {
+  const db=open();
+  try {
+    const location=taskLocation(db,thread,project,taskId);
+    if (!location?.repo || !location.branch) return location;
+    const pull=db.prepare("SELECT number,head,checkedAt FROM resident_pull_checks WHERE project=? AND repo=? AND branch=?")
+      .get(project,location.repo,location.branch);
+    return {...location,pull};
+  } finally { db.close(); }
+}
+
+export async function checkPull({thread,project,taskId,repo,branch},run) {
+  const db=open();
+  try {
+    const verify=()=>{
+      const location=taskLocation(db,thread,project,taskId);
+      check(repo && branch && location?.repo===repo && location.branch===branch,
+        "The project or branch changed. Reopen the task before checking GitHub.");
+    };
+    verify();
+    const checkedAt=Date.now();
+    // Only this explicit action can start a read. No SQLite transaction
+    // spans the network request, and revocation invalidates its response.
+    const pull=await lookupPull(repo,branch,run);
+    verify();
+    savePullCheck(db,project,repo,branch,pull,checkedAt);
+  } finally { db.close(); }
+  return currentLocation(thread,project,taskId);
+}
+
+// Resolve only an already granted direct task. No caller-provided Git URL,
+// skill directory or model-generated tool request can select a destination.
+export function taskOptions(view,thread,project,taskId) {
+  const db=open();
+  try {
+    check(!cloud && thread && project && taskId,"Choose a local task.");
+    taskForSend(db,thread,taskId,project);
+    const profile=JSON.parse(db.prepare("SELECT profile FROM agents WHERE id=?").get(thread)?.profile ?? "null");
+    check(profile?.provider==="codex" && profile.runner==="native" &&
+      !db.prepare("SELECT 1 FROM delegations WHERE childTaskId=?").get(taskId),"Choose a direct Native Codex task.");
+    if (view==="skills" && profile.permissions.config==="personal") return personalSkillNames();
+    check(view==="pr-preview" && profile.permissions.files==="write","Choose Personal for skills or Workspace write for delivery.");
+    return previewPR(db,taskId,project);
+  } finally { db.close(); }
+}
+
+function previewPR(db,taskId,project) {
+  const target=prTarget(project);
+  const worktree=getWorktree(db,taskId);
+  if (!worktree) return {...target,tree:null};
+  check(worktree.taskBranch && !worktree.delivery && !worktree.cleaning,
+    "Use a new task or an editable managed task branch.");
+  const dir=validateWorktree(db,taskId,project,dataDir);
+  const {tree,diff,deleted}=capture(dir,worktree.base);
+  check(!deleted.length,"Review file deletions separately.");
+  check(!diff || worktree.base===target.base,"Task edits are on an older commit. Review them before updating this PR.");
+  return {...target,tree:diff ? tree : null,diff};
+}
+
+function approvedPR(db,options,prompt,taskId,project,now,id) {
+  const suggestion=suggestPR(prompt);
+  const {number}=options.prApproval;
+  check(suggestion!==null && (!suggestion || suggestion===number) && Number.isSafeInteger(number) && number>0,
+    "Review one existing pull request number.");
+  check(!db.prepare("SELECT 1 FROM turns WHERE taskId=? AND id<>? AND status IN ('queued','running')").get(taskId,id),
+    "Wait for this task to finish before approving a PR update.");
+  const {repo,branch,base,tree}=previewPR(db,taskId,project);
+  const expected={repo,branch,base,tree};
+  check(Object.entries(expected).every(([k,v])=>options.prApproval[k]===v),"PR target or task changes moved. Review again.");
+  return {...expected,number,project,taskId,revision:options.controlRevision ?? 0,expires:now+30*60_000};
 }
 
 function checkRoute(profile, expected) {
@@ -212,11 +445,17 @@ function checkRoute(profile, expected) {
     "The provider or model changed. Review the profile before continuing.");
 }
 
-function statusText(db, thread, taskId) {
-  const {task} = taskContext(db,{thread,taskId});
+function statusText(db, thread, taskId, project) {
+  const {task} = taskContext(db,{thread,taskId,project});
   const counts = db.prepare(`SELECT status,count(*) AS n FROM turns WHERE taskId=?
     AND status IN ('queued','running') GROUP BY status`).all(taskId);
-  return [task.title, counts.map(c=>c.n+" "+c.status).join(" · ") || "No pending turns",
+  const assignment = db.prepare(`SELECT t.status,t.id FROM forge_assignments f
+    JOIN delegations d ON d.childTaskId=f.childTaskId JOIN turns t ON t.id=d.turnId
+    WHERE f.parentTaskId=? ORDER BY d.rowid DESC LIMIT 1`).get(taskId);
+  const plan=planFor(db,taskId);
+  return [task.title, plan && ["Plan · "+plan.state+" · "+plan.remaining+"/"+plan.budget+" runs unspent",
+    ...plan.steps.map(s=>s.helper+" · "+s.status+" · "+s.turnId)].join("\n"), counts.map(c=>c.n+" "+c.status).join(" · ") || "No pending turns",
+    assignment && "Forge assignment · " + assignment.status + " · " + assignment.id,
     ...[["Objective",task.objective],["Progress",task.progress],["Evidence",task.evidence],
       ["Pending decisions",task.decisions],["Next actions",task.nextActions],
       ["Latest reply · "+task.latestTurnId,task.latestAnswer]]
@@ -225,13 +464,23 @@ function statusText(db, thread, taskId) {
 }
 
 function enqueue(db, thread, members, prompt, source, now, request=randomUUID(), requestedTask, options={}, retry) {
-  const taskId = taskForSend(db,thread,requestedTask);
+  const taskId = taskForSend(db,thread,requestedTask,options.project);
+  if (source!=="routine" || retry) check(!db.prepare("SELECT 1 FROM workspace_locks WHERE taskId=? AND expires>?").get(taskId,now),
+    "Wait for the workspace operation to finish.");
+  const controlRevision=source==="routine" && !retry ? null : authorizeSend(db,taskId,now,options);
   const prior = db.prepare("SELECT thread,prompt,taskId FROM turns WHERE request=?").get(request);
   if (prior) {
     check(prior.thread === thread && prior.taskId === taskId && prior.prompt === prompt,"Request ID was already used.");
     return;
   }
+  // A new turn reopens the task. Duplicate requests above leave it archived.
+  db.prepare("UPDATE tasks SET archived=0 WHERE id=? AND archived=1").run(taskId);
   const {reasoning} = db.prepare("SELECT reasoning FROM tasks WHERE id=?").get(taskId);
+  const context = source==="user" && isContinuation(prompt) ? continuationContext(db,taskId) : undefined;
+  const expectedContext = retry ? retry.routeContext : options.expectedContext;
+  if (expectedContext!=null || (context && options.expectedRoutes && !request.startsWith("delegate:"))) {
+    check(expectedContext===context?.version,"Task context changed. Review the follow-up before sending.");
+  }
   const {expectedRoutes} = options;
   if (expectedRoutes !== undefined) {
     check(Array.isArray(expectedRoutes) && expectedRoutes.length === members.length && options.reasoning === reasoning,
@@ -239,31 +488,175 @@ function enqueue(db, thread, members, prompt, source, now, request=randomUUID(),
   }
   const cliOnly = settings(db).cliOnly;
   const insert = db.prepare(`INSERT INTO turns(id,thread,taskId,agent,request,prompt,source,createdAt,provider,model,
-    effort,reason,local,status,answer,error) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
+    effort,reason,local,status,answer,error,permissions,profileModel,runner,accountKey,controllerRevision,writeGrant,routeContext,resolvedModel) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
   for (const [index,agent] of members.entries()) {
     const profile = JSON.parse(db.prepare("SELECT profile FROM agents WHERE id=?").get(agent).profile);
     if (expectedRoutes) {
       check(expectedRoutes[index]?.id === agent,"Group membership changed.");
       checkRoute(profile,expectedRoutes[index]);
     }
-    if (retry) checkRoute(profile,retry);
-    const route = retry || routePrompt(profile,prompt,reasoning);
+    if (retry) checkRoute(profile,{...retry,model:retry.profileModel ?? retry.model});
+    // The initial delegation link is installed immediately after enqueue.
+    const {scope,runner,assignment} = effective(db,profile,thread,agent,request.startsWith("delegate:") ? "helper" : source,taskId);
+    const decision = routePrompt({...profile,permissions:scope},prompt,reasoning,context);
+    if (retry && decision.blocked) throw Error(decision.blocked);
+    const route = retry || decision;
     if (route.local) {
       // One snapshot per request, even in rooms. Never seed context or consume a run.
       insert.run(randomUUID(),thread,taskId,agent,request,prompt,source,now,profile.provider,"",
-        "",route.reason,1,"completed",statusText(db,thread,taskId),"");
+        "",route.reason,1,"completed",statusText(db,thread,taskId,options.project),"",null,profile.model,"exec",null,controlRevision,null,null,null);
       return;
     }
+    check(!db.prepare(`SELECT 1 FROM delegations d JOIN plan_steps s ON d.turnId=s.turnId WHERE d.childTaskId=?`).get(taskId),
+      "Plan tasks are limited to the approved run. Start a separate task for new work.");
     check(!cliOnly || profile.provider !== "compatible","CLI only is enabled. Switch the API agent to a CLI before sending.");
     if (route.blocked && source !== "routine") throw new Error(route.blocked);
-    insert.run(randomUUID(),thread,taskId,agent,request,prompt,source,now,profile.provider,profile.model,
-      route.effort,route.reason,0,route.blocked ? "failed":"queued","",route.blocked || "");
+    check((options.runner ?? "exec")===runner && (!retry || retry.runner===runner),
+      "Session runner changed. Review the task before sending.");
+    const key = runner==="native" ? retry ? retry.accountKey : accountKey() : null;
+    const session = runner==="native" ? checkNative(db,taskId,key) : null;
+    if (retry) verifyPermissions(scope,savedScope(retry));
+    verifyPermissions(scope,options.permissions);
+    checkServers(scope);
+    let grantId=null;
+    const project=options.project ?? profile.folder;
+    if (assignment) check((options.writeGrant ?? null)===assignment.writeGrant && !options.writeApproval,
+      "Use the reviewed Forge project approval.");
+    if (options.writeGrant!==undefined) {
+      check(runner==="native" && scope.files==="write" && !options.writeApproval,"Review workspace permissions.");
+      checkWrite(db,agent,project,options.writeGrant,key,scope);
+      grantId=options.writeGrant;
+    } else if (scope.files==="write") {
+      const approval = options.writeApproval;
+      check(approval?.taskId===taskId && approval.cwd===project && approval.prompt===prompt,
+        "Review and approve the repository, task and exact message for this workspace write.");
+      if (approval.remember===true) {
+        check(runner==="native","Project trust requires a direct native session.");
+        grantId=rememberWrites(db,agent,project,key,scope);
+      }
+    }
+    let model = retry?.model ?? profile.model;
+    let {effort,reason} = route;
+    if (!retry && scope.config==="personal") {
+      const defaults = personalDefaults();
+      check(options.expectedPersonal?.model===defaults.model && options.expectedPersonal.effort===defaults.effort,
+        "Personal defaults changed. Reload to review the current model and effort.");
+      if (!model && defaults.model) { model=defaults.model; reason+=" · Personal model"; }
+      if (!effort && defaults.effort) { effort=defaults.effort; reason+=" · Personal effort"; }
+    }
+    // Preserve a known session pin even if the catalog check fails before
+    // submission and the operator resets the thread before retrying.
+    const resolvedModel = retry?.resolvedModel ?? (model ? null : session?.model ?? null);
+    // A bare read-only "continue" may be queued behind the very first turn.
+    const version = context && (context.fields.length || scope.files==="write") ? context.version : null;
+    const id=randomUUID();
+    insert.run(id,thread,taskId,agent,request,prompt,source,now,profile.provider,model,
+      effort,reason,0,route.blocked ? "failed":"queued","",route.blocked || "",JSON.stringify(scope),profile.model,runner,key,controlRevision,grantId,
+      version,resolvedModel);
+    if (options.prApproval) {
+      check(!cloud && !retry && !assignment && runner==="native" && scope.files==="write" &&
+        thread===agent && source==="user" && options.action==="send" && options.project===project &&
+        options.taskId===taskId && !request.startsWith("delegate:"),"Use a direct local native write request.");
+      // The inserted turn must not count against its own idle check.
+      const approval=approvedPR(db,options,prompt,taskId,project,now,id);
+      db.prepare("UPDATE turns SET prUpdate=? WHERE id=?").run(JSON.stringify(approval),id);
+    }
   }
 }
 
 function apply(db, body, now) {
   const {action} = body ?? {};
-  if (action === "delegate") return delegate(db,body,now,{enqueue,field,check});
+  if ((action==="workspace" || action==="cancelWorkspaceReview") && !cloud) {
+    const {thread,taskId,project}=body;
+    check(typeof taskId==="string" && typeof project==="string" && typeof thread==="string","Select a task.");
+    check(typeof body.request==="string" && /^[a-f0-9-]{36}$/.test(body.request),"Invalid workspace request.");
+    taskForSend(db,thread,taskId,project);
+    authorizeSend(db,taskId,now,body);
+    const agent=db.prepare("SELECT profile FROM agents WHERE id=?").get(thread);
+    check(agent && effective(db,JSON.parse(agent.profile),thread,thread,"user",taskId).scope.files==="write",
+      "Select a direct local workspace write.");
+    check(!db.prepare(`SELECT 1 FROM turns WHERE taskId=? AND status IN ('queued','running')`).get(taskId),
+      "Finish or stop pending work first.");
+    db.prepare("DELETE FROM workspace_locks WHERE expires<=?").run(now);
+    check(!db.prepare("SELECT 1 FROM workspace_locks WHERE project=?").get(project),"Workspace operation in progress.");
+    // Bind both phases to the server's current approval, including one-off writes.
+    body.grant=activeGrant(db,thread,project,accountKey);
+    if (body.grant) checkWrite(db,thread,project,body.grant,accountKey(),
+      effective(db,JSON.parse(agent.profile),thread,thread,"user",taskId).scope);
+    if (action==="cancelWorkspaceReview") {
+      check(typeof body.decision==="string" && db.prepare(`UPDATE resident_branches SET review=NULL
+        WHERE taskId=? AND json_extract(review,'$.id')=? AND json_extract(review,'$.review.request')=?`)
+        .run(taskId,body.decision,body.request).changes,"Review the current task first.");
+      return taskId;
+    }
+    if (!body.decision) return workspaceAction(db,dataDir,body,now);
+    const saved=db.prepare("SELECT review FROM resident_branches WHERE taskId=?").get(taskId);
+    check(saved?.review && JSON.parse(saved.review).id===body.decision,"Review the current task first.");
+    // Consume before invoking Git. A lost acknowledgement never replays approval.
+    db.prepare("UPDATE resident_branches SET review=NULL WHERE taskId=?").run(taskId);
+    const expires=now+180000;
+    db.prepare("INSERT INTO workspace_locks VALUES(?,?,?)").run(project,taskId,expires);
+    return {review:saved.review,profile:agent.profile,expires};
+  }
+  if (action==="decideCommand" && !cloud) return decideCommand(db,body,now);
+  if (action==="limitFolder" && !cloud) {
+    const {thread,project,writeGrant}=body;
+    check(writeGrant && activeGrant(db,thread,project,accountKey)===writeGrant,"Review the current project grant.");
+    check(!db.prepare(`SELECT 1 FROM turns t JOIN tasks k ON t.taskId=k.id
+      WHERE k.thread=? AND k.project=? AND t.status IN ('running','queued')`).get(thread,project),
+      "Finish or stop pending turns before limiting folder access.");
+    db.prepare("INSERT OR IGNORE INTO folder_limits VALUES(?)").run(writeGrant);
+    db.prepare(`UPDATE resident_branches SET review=NULL WHERE taskId IN
+      (SELECT id FROM tasks WHERE thread=? AND project=?)`).run(thread,project);
+    return thread;
+  }
+  if (action==="revokeWrite" && !cloud) {
+    const thread=field(body.thread,"agent",64,true);
+    revokeWrites(db,thread,field(body.project,"project",4096,true),field(body.writeGrant,"grant",64,true));
+    return thread;
+  }
+  if (["intervene","renewControl","returnControl","resumeChat"].includes(action)) return changeControl(db,body,now);
+  if (action==="addProject" || action==="revokeProject") {
+    const thread = field(body.thread,"agent",64,true);
+    const row = db.prepare("SELECT * FROM agents WHERE id=?").get(thread);
+    check(row && !cloud && JSON.parse(row.profile).provider==="codex","Projects require a local Codex agent.");
+    const folder = field(body.folder,"project",4096,true);
+    if (action==="addProject") {
+      const agent = resident(row,now);
+      if (body.expectedRoute !== undefined) {
+        checkRoute(agent,body.expectedRoute);
+        verifyPermissions(agent.permissions,body.expectedRoute.permissions);
+        check(agent.runner===body.expectedRoute.runner && agent.folder===body.expectedRoute.folder,
+          "Project settings changed. Review the profile before approving.");
+      }
+      const project = grantProject(db,agent,folder,dataDir);
+      ensureGeneral(db,thread,project);
+    } else {
+      revokeWrites(db,thread,folder);
+      revokeProject(db,thread,folder);
+    }
+    return thread;
+  }
+  if (action === "resetNative") {
+    const thread = field(body.thread,"agent",64,true);
+    const taskId = taskForSend(db,thread,field(body.taskId,"task",64,true),body.project);
+    authorizeSend(db,taskId,now,body);
+    resetNative(db,taskId,body.revision);
+    return taskId;
+  }
+  if (action==="coordinate" && !cloud) {
+    authorizeSend(db,field(body.taskId,"task",64,true),now,body);
+    return coordinate(db,body,now,{enqueue,field,check});
+  }
+  if (action==="assignForge") {
+    authorizeSend(db,field(body.taskId,"task",64,true),now,body);
+    const route=forgeRoute(db,field(body.thread,"agent",64,true),field(body.project,"project",4096,true));
+    return assignForge(db,body,now,route,{enqueue,field,check});
+  }
+  if (action === "delegate") {
+    authorizeSend(db,field(body.taskId,"task",64,true),now,body);
+    return delegate(db,body,now,{enqueue,field,check});
+  }
   if (action === "rate") {
     const id = field(body.id,"turn",64,true);
     check([1,-1,null].includes(body.rating),"Invalid rating.");
@@ -271,7 +664,7 @@ function apply(db, body, now) {
       "Choose a completed provider reply.");
     return id;
   }
-  if (["reasoning","newTask","checkpoint","remember","editFact","forget"].includes(action)) return changeTask(db,body,field);
+  if (["reasoning","newTask","organizeTask","checkpoint","remember","editFact","forget"].includes(action)) return changeTask(db,body,field);
   if (action === "settings") {
     const {provider,model,cliOnly,maxConcurrent=ceiling(db)} = body.settings ?? {};
     check(["codex","claude"].includes(provider) && typeof cliOnly === "boolean","Invalid CLI settings.");
@@ -295,6 +688,23 @@ function apply(db, body, now) {
     const prev = row && resident(row,now);
     if (prev && body.expectedRoute !== undefined) checkRoute(prev,body.expectedRoute);
     const next = profile(body.profile,id,prev?.dailyLimit);
+    if (prev) {
+      if (body.expectedRoute?.folder !== undefined) {
+        check(prev.folder===body.expectedRoute.folder,"Primary project changed. Reload the profile.");
+      }
+      verifyPermissions(prev.permissions,body.expectedRoute?.permissions);
+      check((body.expectedRoute?.runner ?? "exec")===prev.runner,"Session runner changed. Reload the profile.");
+      if (prev.runner!==next.runner || JSON.stringify(prev.permissions)!==JSON.stringify(next.permissions)) {
+        db.prepare(`UPDATE native_sessions SET state='blocked',revision=revision+1
+          WHERE state='ready' AND taskId IN (SELECT id FROM tasks WHERE thread=?)`).run(id);
+        // Revocation survives a later re-grant, even while paused.
+        db.prepare(`UPDATE turns SET cancelled=1,
+          status=CASE WHEN status='queued' THEN 'stopped' ELSE status END,
+          activity='Permissions changed'
+          WHERE agent=? AND thread=agent AND source='user' AND status IN ('queued','running')
+          AND (runner='native' OR taskId NOT IN (SELECT childTaskId FROM delegations))`).run(id);
+      }
+    }
     check(next.provider !== "compatible" || !settings(db).cliOnly,
       "CLI only is enabled. Choose Codex or Claude Code.");
     if (prev && (prev.provider !== next.provider || prev.model !== next.model || prev.folder !== next.folder)) {
@@ -307,6 +717,16 @@ function apply(db, body, now) {
       const pending = db.prepare("SELECT 1 FROM turns WHERE thread=? AND status IN ('queued','running') LIMIT 1");
       check(!pending.get(id) && !hasPendingDelegation(db,id) && !rooms.some(room=>pending.get(room.id)),
         "Finish or stop pending direct, delegated and group turns before switching projects.");
+    }
+    if (prev && (moved || prev.provider!==next.provider || prev.runner!==next.runner ||
+        JSON.stringify(prev.permissions)!==JSON.stringify(next.permissions))) {
+      for (const project of projectsFor(db,prev)) revokeWrites(db,id,project);
+    }
+    if (prev && (moved || prev.provider!==next.provider)) {
+      invalidateSessions(db,id,prev.folder,now);
+      for (const extra of projectsFor(db,prev).slice(1)) revokeProject(db,id,extra);
+      db.prepare(`UPDATE native_sessions SET state='blocked',revision=revision+1 WHERE state='ready'
+        AND taskId IN (SELECT id FROM tasks WHERE thread=?)`).run(id);
     }
     const due = !next.intervalMinutes ? null :
       prev && prev.intervalMinutes === next.intervalMinutes && prev.routine === next.routine
@@ -350,13 +770,15 @@ function apply(db, body, now) {
     const t = db.prepare("SELECT * FROM turns WHERE id=?").get(field(body.id,"turn",64,true));
     check(t,"Turn not found.");
     if (action === "retry") {
+      check(!planStep(db,t.id),"Plan attempts cannot be retried. Review a new plan in a new task.");
+      authorizeSend(db,t.taskId,now,body);
       check(["failed","stopped"].includes(t.status),"Only stopped or failed turns can be retried.");
       // Suppress duplicate retries in flight. A completed retry must not make
       // the original turn's Retry button silently stop working forever.
       const prefix = "retry:" + t.id + ":";
       if (!db.prepare("SELECT 1 FROM turns WHERE request GLOB ? AND status IN ('queued','running')").get(prefix+"*")) {
         const request = prefix + randomUUID();
-        enqueue(db,t.thread,[t.agent],t.prompt,t.source,now,request,t.taskId,{},t);
+        enqueue(db,t.thread,[t.agent],t.prompt,t.source,now,request,t.taskId,body,t);
         linkRetry(db,t,request);
       }
     } else {
@@ -373,16 +795,34 @@ function apply(db, body, now) {
 export function mutate(body) {
   const db = open();
   try {
-    return transaction(db, () => apply(db,body,Date.now()));
+    const result=transaction(db, () => apply(db,body,Date.now()));
+    if (body.action!=="workspace" || !body.decision) return result;
+    try {
+      const deadline=JSON.parse(result.review).expires;
+      const recheck=()=>{
+        const now=Date.now();
+        taskForSend(db,body.thread,body.taskId,body.project);
+        authorizeSend(db,body.taskId,now,body);
+        check(activeGrant(db,body.thread,body.project,accountKey)===body.grant,"Workspace approval changed. Review again.");
+        check(now<deadline && db.prepare(`SELECT 1 FROM workspace_locks l JOIN agents a ON a.id=?
+          WHERE l.taskId=? AND l.project=? AND l.expires=? AND a.profile=?`)
+          .get(body.thread,body.taskId,body.project,result.expires,result.profile),"Workspace approval changed. Review again.");
+      };
+      workspaceAction(db,dataDir,body,Date.now(),undefined,result.review,recheck);
+      transaction(db,()=>finishCleanup(db,body.taskId,dataDir));
+      return body.taskId;
+    } finally {
+      db.prepare("DELETE FROM workspace_locks WHERE taskId=? AND expires=?").run(body.taskId,result.expires);
+    }
   } finally {
     db.close();
   }
 }
 
 function pending(db) {
-  return !!db.prepare(`SELECT 1 FROM agents WHERE paused=0 AND nextRun IS NOT NULL
-    UNION ALL SELECT 1 FROM turns t JOIN agents a ON a.id=t.agent
-    WHERE t.status='running' OR (t.status='queued' AND a.paused=0) LIMIT 1`).get();
+  return !!db.prepare(`${dispatchable} SELECT 1 FROM agents WHERE paused=0 AND nextRun IS NOT NULL
+    UNION ALL SELECT 1 FROM turns WHERE status='running'
+    UNION ALL SELECT 1 FROM eligible t JOIN agents a ON a.id=t.agent WHERE a.paused=0 LIMIT 1`).get(Date.now());
 }
 
 // Reserve startup across server processes before spawning. The worker itself
@@ -410,6 +850,11 @@ function acquire(db, owner, now) {
       ON CONFLICT(singleton) DO UPDATE SET owner=excluded.owner,seen=excluded.seen WHERE seen<=?`)
     .run(owner,now,now-leaseMs).changes) return false;
   db.exec("INSERT OR IGNORE INTO host(singleton) VALUES(1); UPDATE host SET memoryLimited=0");
+  db.exec("DELETE FROM command_reviews");
+  for (const turn of db.prepare("SELECT taskId,permissions,runner FROM turns WHERE status='running'").all()) {
+    if (turn.runner==="native") blockNative(db,turn.taskId);
+    if (savedScope(turn).files==="write") finishWorktree(db,turn.taskId,"interrupted","");
+  }
   // Never automatically replay a provider call whose effects are unknown.
   db.prepare(`UPDATE turns SET activity='',status=CASE WHEN cancelled THEN 'stopped' ELSE 'failed' END,
     error=CASE WHEN cancelled THEN '' ELSE 'Worker interrupted. Check the workspace before retrying.' END
@@ -426,22 +871,66 @@ function schedule(db, now) {
     db.prepare("UPDATE agents SET nextRun=? WHERE id=?").run(due,agent.id);
     if ((agent.dailyLimit != null && agent.runsToday >= agent.dailyLimit) || db.prepare(`SELECT 1 FROM turns WHERE agent=?
         AND source='routine' AND status IN ('queued','running')`).get(agent.id)) continue;
-    enqueue(db,agent.id,[agent.id],agent.routine,"routine",now);
+    if (!db.prepare("SELECT 1 FROM workspace_locks WHERE project=? AND expires>?").get(agent.folder,now))
+      enqueue(db,agent.id,[agent.id],agent.routine,"routine",now);
   }
 }
 
-// All resident adapters are read-only or chat-only. The checkout isn't a
-// lock. Agent and thread ordering apply across every source of work.
+// Approved edits use independent task trees. The shared checkout is never a
+// lock. Parallelism is opt-in via Native direct tasks. A room, routine,
+// generic helper or classic CLI turn still uses the original agent-wide lock.
 function candidate(db, now) {
-  return db.prepare(`SELECT t.id AS job,t.taskId,t.thread,t.agent,t.provider,t.model,t.prompt,a.* FROM turns t JOIN agents a ON t.agent=a.id
-    WHERE t.status='queued' AND a.paused=0
+  return db.prepare(`${dispatchable} SELECT t.id AS job,t.taskId,t.thread,t.agent,t.provider,t.model,t.prompt,t.effort,t.source,t.permissions,t.profileModel,t.runner,t.accountKey,t.writeGrant,t.routeContext,a.* FROM eligible t JOIN agents a ON t.agent=a.id
+    WHERE a.paused=0
     AND (a.runDay IS NOT ? OR json_extract(a.profile,'$.dailyLimit') IS NULL
       OR a.attempts < json_extract(a.profile,'$.dailyLimit'))
     AND NOT EXISTS (SELECT 1 FROM providerLimits l WHERE l.provider=t.provider AND l.untilMs>?)
-    AND NOT EXISTS (SELECT 1 FROM turns r WHERE r.status='running' AND r.agent=t.agent)
-    AND NOT EXISTS (SELECT 1 FROM turns p WHERE p.thread=t.thread AND p.rowid<t.rowid
-                    AND p.status IN ('queued','running'))
-    ORDER BY t.rowid LIMIT 1`).get(day(now),now);
+    AND NOT EXISTS (SELECT 1 FROM turns r WHERE r.status='running' AND r.agent=t.agent
+      AND (r.runner!='native' OR t.runner!='native' OR r.taskId=t.taskId))
+    AND NOT EXISTS (SELECT 1 FROM turns r WHERE r.thread=t.thread AND r.status='running'
+                    AND (r.runner!='native' OR t.runner!='native' OR r.taskId=t.taskId))
+    AND NOT EXISTS (SELECT 1 FROM eligible p WHERE p.thread=t.thread AND p.position<t.position
+                    AND (p.runner!='native' OR t.runner!='native' OR p.taskId=t.taskId))
+    ORDER BY t.position LIMIT 1`).get(now,day(now),now);
+}
+
+function bindProject(db,agent,row) {
+  if (row.thread!==row.agent) return;
+  const task = db.prepare("SELECT project FROM tasks WHERE id=? AND thread=?").get(row.taskId,row.thread);
+  check(task,"Task unavailable in this project.");
+  row.project = projectFor(db,row.thread,task.project);
+  if (row.project!==agent.folder) {
+    check(!cloud && agent.provider==="codex" && row.source==="user","Project requires direct local Codex access.");
+    agent.folder = row.project;
+    agent.memory = "";
+    agent.routine = "";
+  }
+}
+
+function verifyLaunch(db,agent,row) {
+  bindProject(db,agent,row);
+  const step=planStep(db,row.job ?? row.id);
+  if (step) check(!cloud && row.project===step.project && step.route.id===row.agent &&
+    step.route.provider===row.provider && step.route.model===row.model && step.route.name===agent.name &&
+    step.route.instructions===agent.instructions && step.brief===row.prompt &&
+    row.runner==="exec" && !row.writeGrant && step.effort===row.effort,
+    "Reviewed specialist or brief changed. Request a new plan.");
+  if (row.routeContext!=null) {
+    check(continuationContext(db,row.taskId).version===row.routeContext,
+      "Task context changed. Review the follow-up before sending.");
+  }
+  const scope = savedScope(row);
+  const expected = effective(db,agent,row.thread,row.agent,row.source,row.taskId);
+  if (expected.assignment) check((row.writeGrant ?? null)===expected.assignment.writeGrant,"Forge approval changed.");
+  verifyPermissions(scope,expected.scope);
+  check(row.runner===expected.runner,"Session runner changed.");
+  if (row.runner==="native") checkNative(db,row.taskId,row.accountKey);
+  if (row.writeGrant!=null) checkWrite(db,row.agent,row.project,row.writeGrant,row.accountKey,scope);
+  checkServers(scope);
+  check(agent.provider===row.provider && agent.model===(row.profileModel ?? row.model) &&
+    (agent.model===row.model || (!agent.model && scope.config==="personal")),
+    "Queued runtime changed. Review the profile before resubmitting.");
+  return scope;
 }
 
 function claim(db, now) {
@@ -453,10 +942,15 @@ function claim(db, now) {
     db.prepare("UPDATE turns SET status='failed',error='API blocked by CLI only policy.' WHERE id=?").run(row.job);
     return;
   }
-  const {blocked} = routePrompt(agent,row.prompt,"default");
-  if (agent.provider !== row.provider || agent.model !== row.model || blocked) {
-    db.prepare("UPDATE turns SET status='failed',error=? WHERE id=?")
-      .run(blocked || "Queued runtime changed. Review the profile before resubmitting.",row.job);
+  try {
+    agent.permissions = verifyLaunch(db,agent,row);
+    agent.model = row.model;
+    agent.runner = row.runner;
+    const context = row.source==="user" && isContinuation(row.prompt) ? continuationContext(db,row.taskId) : undefined;
+    const {blocked} = routePrompt(agent,row.prompt,"default",context);
+    if (blocked) throw Error(blocked);
+  } catch (error) {
+    db.prepare("UPDATE turns SET status='failed',error=? WHERE id=?").run(error.message,row.job);
     return;
   }
   if (cloud && agent.folder !== cloud) {
@@ -468,37 +962,227 @@ function claim(db, now) {
     db.prepare("UPDATE turns SET status='failed',error='Task unavailable in this project.' WHERE id=?").run(row.job);
     return;
   }
-  const turn = db.prepare(`UPDATE turns SET status='running',activity='Starting…'
-    WHERE id=? RETURNING ${turnFields}`).get(row.job);
+  // Controller turns may overtake held prompts. Keep provider history and
+  // checkpoint excerpts in execution order even when submission order differs.
+  const turn = db.prepare(`UPDATE turns SET status='running',activity='Starting…',
+    dispatchOrder=max(rowid,coalesce((SELECT max(coalesce(dispatchOrder,rowid))+1 FROM turns
+      WHERE taskId=? AND status IN ('completed','failed','stopped')),0))
+    WHERE id=? RETURNING ${turnFields}`).get(row.taskId,row.job);
+  turn.permissions = agent.permissions;
   db.prepare("UPDATE agents SET runDay=?, attempts=? WHERE id=?").run(day(now),++agent.runsToday,agent.id);
+  if (planStep(db,turn.id)) {
+    // Never forward checkpoint edits, notes, facts, sibling outputs or task history.
+    agent.memory="";
+    agent.routine="";
+    return {agent,turn,history:[],facts:[],agentNames:{}};
+  }
   const history = db.prepare(`SELECT id,taskId,thread,agent,status,substr(prompt,1,4000) AS prompt,
     substr(answer,1,8000) AS answer FROM turns WHERE taskId=? AND status='completed' AND local=0
-    ORDER BY rowid DESC LIMIT 30`).all(turn.taskId).reverse();
+    ORDER BY coalesce(dispatchOrder,rowid) DESC LIMIT 30`).all(turn.taskId).reverse();
   const agentNames = Object.fromEntries(db.prepare(`SELECT id,json_extract(profile,'$.name') AS name FROM agents
     WHERE id IN (SELECT agent FROM turns WHERE taskId=?)`).all(turn.taskId).map(a=>[a.id,a.name]));
   if (turn.thread !== agent.id) {
     agent.memory = "";
     agent.routine = "";
   }
-  return {agent,turn,history,agentNames,...context};
+  const canProposePlan = !cloud && turn.prompt.startsWith(teamRequest) && turn.source==="user" &&
+    turn.thread===agent.id && !db.prepare(`SELECT 1 FROM delegations WHERE childTaskId=?
+      UNION ALL SELECT 1 FROM lead_plans WHERE parent=? LIMIT 1`).get(turn.taskId,turn.taskId);
+  const canProposeForge = !canProposePlan && !cloud && agent.name.toLowerCase()==="commando" && turn.source==="user" &&
+    turn.thread===agent.id && !db.prepare(`SELECT 1 FROM delegations WHERE childTaskId=?
+      UNION ALL SELECT 1 FROM forge_assignments WHERE parentTaskId=? LIMIT 1`).get(turn.taskId,turn.taskId);
+  return {agent,turn,history,agentNames,...context,...(canProposePlan && {canProposePlan:true}),...(canProposeForge && {canProposeForge:true})};
 }
 
-async function perform(db, work, controller, runTurn, now) {
-  const outcome = await executeTurn(work,controller,runTurn,now,activity=>{
+async function perform(db, work, controller, runTurn, now, remote) {
+  const stored=db.prepare("SELECT prUpdate FROM turns WHERE id=?").get(work.turn.id).prUpdate;
+  const approval=stored && JSON.parse(stored);
+  let authorizeDelivery;
+  let checkpoint, dispatched=false;
+  const preparation=[];
+  const launch = async input=>{
+    const {turn,agent} = input;
+    const project = agent.folder;
+    function checkCurrent() {
+      const row = db.prepare(`SELECT t.*,a.profile FROM turns t JOIN agents a ON a.id=t.agent
+        WHERE t.id=? AND t.status='running' AND t.cancelled=0`).get(turn.id);
+      check(row,"Turn stopped before launch.");
+      const current = JSON.parse(row.profile);
+      verifyPermissions(verifyLaunch(db,current,row),turn.permissions);
+      check(current.folder===project && realpathSync(/* turbopackIgnore: true */ project)===project &&
+        row.model===turn.model && row.effort===turn.effort && row.taskId===turn.taskId &&
+        row.prompt===turn.prompt, "Workspace or request changed.");
+    }
+    checkCurrent();
+    if (approval) {
+      authorizeDelivery=()=>{
+        controller.signal.throwIfAborted();
+        checkCurrent();
+        const control=sessionControl(db,turn.taskId,now());
+        check(!cloud && approval.taskId===turn.taskId && approval.project===project &&
+          approval.revision===control.revision && control.state!=="expired" && now()<approval.expires,
+          "The approved PR request expired or control changed.");
+      };
+      authorizeDelivery();
+      const target=previewPR(db,turn.taskId,project);
+      check(["base","branch","repo","tree"].every(key=>target[key]===approval[key]),
+        "PR target or task files changed while queued. Review again.");
+      input.prNumber=approval.number;
+    }
+    function notice(text) {
+      input.onActivity(text);
+      preparation.push(text);
+    }
+    if (turn.permissions.files==="write") {
+      agent.folder = prepareWorktree(db,turn.taskId,project,dataDir,notice,true);
+    } else if (turn.source==="user" && getWorktree(db,turn.taskId)) {
+      agent.folder = validateWorktree(db,turn.taskId,project,dataDir);
+    }
+    // Only an approved local source checkout can use a read snapshot.
+    // An existing task worktree must keep its edits and original config guards.
+    if (!cloud && turn.provider==="codex" && turn.permissions.files==="read" && agent.folder===project) {
+      input.readCheckout=true;
+    }
+    // Recheck after asynchronous CLI capability probes and MCP reads.
+    input.verifyLaunch = ()=>{
+      if (agent.folder!==project) {
+        check(agent.folder===validateWorktree(db,turn.taskId,project,dataDir),"Workspace changed.");
+      }
+      checkCurrent();
+    };
+    checkCurrent();
+    if (turn.permissions.files==="write") {
+      const dir=agent.folder;
+      const base=getWorktree(db,turn.taskId).base;
+      const testing=new Map();
+      if (turn.runner==="native") input.onTest=(id,completed,passed,command)=>{
+        let tree=null;
+        if (typeof id==="string" && id && (!completed || passed)) {
+          try {
+            input.verifyLaunch();
+            const current=capture(dir,base).tree;
+            if (!completed) testing.set(id,{tree:current,command});
+            else if (testing.get(id)?.tree===current && testing.get(id).command===command) tree=current;
+          }
+          catch { notice("Unable to verify the tested change set"); }
+        }
+        if (completed) testing.delete(id);
+        db.prepare("UPDATE resident_branches SET tested=? WHERE taskId=?").run(tree,turn.taskId);
+      };
+      notice("Task base "+base.slice(0,12));
+      input.runtime=projectNode(dir);
+      if (input.runtime) {
+        notice("Node "+input.runtime.version);
+        await prepareDependencies({dir,project,node:input.runtime.node,signal:input.signal,
+          onActivity:notice,verifyLaunch:input.verifyLaunch});
+        input.signal.throwIfAborted();
+        input.verifyLaunch();
+      }
+      input.preparation=preparation;
+    }
+    if (turn.runner==="native") {
+      input.personalSkills=!cloud && turn.thread===agent.id && turn.source==="user" && turn.permissions.config==="personal"
+        && !db.prepare("SELECT 1 FROM delegations WHERE childTaskId=?").get(turn.taskId);
+      input.native = nativeSession(db,dataDir,project,input);
+      // Keep a bounded tail local to this attempt, separate from provider
+      // history, checkpoints, general activity and outbound worker payloads.
+      if (!cloud && turn.thread===agent.id && turn.source==="user") {
+        const saveTrace=db.prepare("UPDATE turns SET trace=? WHERE id=? AND status='running' AND cancelled=0");
+        let trace="";
+        input.onTrace=line=>{
+          if (input.signal.aborted) return;
+          trace+=(trace ? "\n" : "")+new Date(now()).toISOString().slice(11,19)+" UTC  "+line;
+          if (trace.length>16384) trace=trace.slice(trace.indexOf("\n",trace.length-16384)+1);
+          saveTrace.run(trace,turn.id);
+        };
+      }
+      if (turn.permissions.files==="write") {
+        input.folderOnly=!!db.prepare(`SELECT 1 FROM folder_limits l JOIN write_grants g ON l.grantId=g.id
+          WHERE g.agent=? AND g.project=?`).get(turn.agent,project);
+        if (!input.folderOnly) input.requestCommand=request=>requestCommand(db,input,request,now);
+      }
+      // Destination and revision come from the claimed task, never the model.
+      const revision=input.task.revision;
+      input.onCheckpoint=patch=>{
+        input.signal.throwIfAborted();
+        input.verifyLaunch();
+        checkpoint={revision,project,patch};
+      };
+    }
+    dispatched=true;
+    return runTurn(input);
+  };
+  const outcome = await executeTurn(work,controller,launch,now,activity=>{
     db.prepare(`UPDATE turns SET activity=substr(activity || char(10) || ?, -1500)
       WHERE id=? AND status='running' AND cancelled=0`).run(activity,work.turn.id);
   });
-  transaction(db,()=>finish(db,work.turn,outcome,now()));
+  if (work.turn.permissions.files==="write" && getWorktree(db,work.turn.taskId)) {
+    const active = db.prepare("SELECT cancelled,activity FROM turns WHERE id=? AND status='running'").get(work.turn.id);
+    if (!active) return; // Lease takeover already recorded recovery.
+    const {cancelled,activity} = active;
+    finishWorktree(db,work.turn.taskId,cancelled ? "stopped" : outcome.error ? "failed" : "completed",
+      [...preparation,...activity.split("\n").filter(line=>/exit|passed|failed/i.test(line))].join("\n"));
+  }
+  // A finished model reply alone cannot trigger delivery. A fresh user decision,
+  // explicit readiness and test evidence for the final Git tree are all required.
+  if (approval && !outcome.error && authorizeDelivery) {
+    const marker=/\nDECK_PR_READY$/;
+    const {taskId,project}=approval;
+    const expires=now()+120000;
+    let locked=false;
+    const record=()=>db.prepare("UPDATE turns SET prUpdate=? WHERE id=?").run(JSON.stringify(approval),work.turn.id);
+    try {
+      check(marker.test(outcome.answer),"Agent did not mark the work ready. Review remaining checks.");
+      outcome.answer=outcome.answer.replace(marker,"").trim();
+      authorizeDelivery();
+      transaction(db,()=>{
+        db.prepare("DELETE FROM workspace_locks WHERE expires<=?").run(now());
+        check(db.prepare("INSERT OR IGNORE INTO workspace_locks VALUES(?,?,?)").run(project,taskId,expires).changes,
+          "Another workspace operation is in progress.");
+        approval.issue="Delivery interrupted. Check GitHub before retrying.";
+        record();
+        db.prepare("UPDATE turns SET activity=activity || char(10) || ? WHERE id=?")
+          .run("Checking tested changes for PR #"+approval.number,work.turn.id);
+      });
+      locked=true;
+      const recheck=()=>{
+        authorizeDelivery();
+        check(now()<expires && db.prepare("SELECT 1 FROM workspace_locks WHERE project=? AND taskId=? AND expires=?")
+          .get(project,taskId,expires),"Workspace lock expired.");
+      };
+      const {head}=await updateExistingPR(db,dataDir,approval,recheck,remote);
+      approval.head=head;
+      delete approval.issue;
+      savePullCheck(db,project,approval.repo,approval.branch,{number:approval.number,head},now());
+    } catch(error) {
+      approval.issue=error.message?.slice(0,400) || "Check GitHub and inspect the worktree before retrying.";
+    } finally {
+      record();
+      if (locked) db.prepare("DELETE FROM workspace_locks WHERE taskId=? AND expires=?").run(taskId,expires);
+    }
+  }
+  transaction(db,()=>finish(db,work.turn,outcome,now(),{checkpoint,dispatched}));
 }
 
-function finish(db,turn,{answer,error,durationMs,inputTokens,outputTokens,retryAfterMs},now) {
+function finish(db,turn,{answer,error,durationMs,inputTokens,outputTokens,retryAfterMs},now,{checkpoint,dispatched=true}={}) {
   const result = db.prepare(`UPDATE turns SET status=CASE WHEN cancelled THEN 'stopped' ELSE ? END,
     answer=CASE WHEN cancelled THEN '' ELSE ? END,error=CASE WHEN cancelled THEN '' ELSE ? END,
     durationMs=?,inputTokens=?,outputTokens=?
     WHERE id=? AND status='running' RETURNING status`).get(error ? "failed":"completed",answer,error,durationMs,inputTokens,outputTokens,turn.id);
+  if (dispatched && result && result.status!=="completed" && turn.runner==="native") blockNative(db,turn.taskId);
   // Only the first successful request may seed an empty checkpoint.
   // A stopped prompt and a deliberately cleared objective stay out.
   if (result?.status === "completed") {
+    if (checkpoint && turn.runner==="native" && turn.thread===turn.agent && turn.source==="user") {
+      const {patch,project,revision}=checkpoint;
+      const fields=["progress","evidence","decisions","nextActions"].map(key=>patch[key] ?? null);
+      const changed = db.prepare(`UPDATE tasks SET progress=coalesce(?,progress),evidence=coalesce(?,evidence),
+        decisions=coalesce(?,decisions),nextActions=coalesce(?,nextActions),revision=revision+1
+        WHERE id=? AND thread=? AND project=? AND revision=?`)
+        .run(...fields,turn.taskId,turn.thread,project,revision).changes;
+      db.prepare("UPDATE turns SET activity=substr(activity || char(10) || ?, -1500) WHERE id=?")
+        .run(changed ? "Task checkpoint updated" : "Checkpoint changed during run. Kept the newer edit.",turn.id);
+    }
     db.prepare(`UPDATE tasks SET objective=?,revision=revision+1
       WHERE id=? AND objective='' AND checkpointEdited=0
         AND NOT EXISTS (SELECT 1 FROM turns WHERE taskId=tasks.id AND id<>? AND status='completed' AND local=0)`).run(turn.prompt.slice(0,2000),turn.taskId,turn.id);
@@ -513,7 +1197,7 @@ function finish(db,turn,{answer,error,durationMs,inputTokens,outputTokens,retryA
 // A single installation owns one lease. Each outbound poll acknowledges the
 // previous batch by listing every active or completed job. Never replay an
 // unacknowledged launch, even if the previous response was lost in transit.
-export function exchangeWorker({owner,sequence,jobs,availableMemory,workspace}, now=Date.now()) {
+export function exchangeWorker({owner,sequence,jobs,availableMemory,pressure,workspace}, now=Date.now()) {
   if (!hostInfo().outbound || workspace !== cloud || realpathSync(process.env.DECK_WORKSPACE) !== cloud) return;
   const db = open();
   try {
@@ -552,12 +1236,12 @@ export function exchangeWorker({owner,sequence,jobs,availableMemory,workspace}, 
       schedule(db,now);
       const free = ceiling(db)-running;
       const ready = free>0 && !!candidate(db,now);
-      const slots = Math.min(free,memorySlots(availableMemory));
-      db.prepare("UPDATE host SET memoryLimited=?").run(Number(ready && slots===0));
+      const {slots,state} = memoryPolicy({availableMemory,pressure},ready);
+      db.prepare("UPDATE host SET memoryLimited=?").run(state);
       let lastBatch = previous?.lastBatch ?? 0;
       const work = [];
       if (ready && slots>0 && now-lastBatch>=1000) {
-        for (let i=0; i<slots; i++) {
+        for (let i=0; i<Math.min(free,slots); i++) {
           const item = claim(db,now);
           if (!item) break;
           work.push(item);
@@ -570,12 +1254,17 @@ export function exchangeWorker({owner,sequence,jobs,availableMemory,workspace}, 
   } finally { db.close(); }
 }
 
-function memorySlots(bytes) {
-  return Math.min(2,Math.max(0,Math.floor((bytes/MiB-512)/256)));
+// Preserve legacy host.memoryLimited values 0/1 for normal and low byte
+// budgets. Store macOS warning/critical levels separately as 2/4.
+function memoryPolicy({availableMemory,pressure},ready) {
+  if (pressure==="critical") return {slots:0,state:4};
+  if (pressure==="elevated") return {slots:ready ? 1 : 0,state:2};
+  const slots = ready ? Math.min(2,Math.max(0,Math.floor((availableMemory/MiB-512)/256))) : 0;
+  return {slots,state:Number(ready && !slots)};
 }
 
 // Injection points let tests run an actual worker against a temporary DB without paid calls.
-export async function runWorker(runTurn, {idleExit=false, signal, tickMs=1000, now=Date.now, availableMemory=hostMemory}={}) {
+export async function runWorker(runTurn, {idleExit=false, signal, tickMs=1000, now=Date.now, availableMemory=hostMemory, remote}={}) {
   if (hostInfo().outbound) throw new Error("Outbound mode requires the supervised resident-outbound.mjs worker.");
   const db = open();
   const owner = randomUUID();
@@ -603,19 +1292,19 @@ export async function runWorker(runTurn, {idleExit=false, signal, tickMs=1000, n
       // Sample outside the SQLite write lock. Leave 512 MiB headroom
       // and budget 256 MiB per new launch, at most two per heartbeat.
       const ready = active.size < ceiling(db) && !!candidate(db,time);
-      const slots = ready ? memorySlots(availableMemory()) : 0;
-      const limited = Number(ready && !slots);
+      const sample = ready || active.size ? memorySample(availableMemory()) : {};
+      const {slots,state} = memoryPolicy(sample,ready);
       db.prepare(`UPDATE host SET memoryLimited=? WHERE memoryLimited<>?
-        AND EXISTS (SELECT 1 FROM worker WHERE owner=?)`).run(limited,limited,owner);
+        AND EXISTS (SELECT 1 FROM worker WHERE owner=?)`).run(state,state,owner);
       for (let n=0; n<slots; n++) {
         const work = transaction(db, () => {
           if (active.size < ceiling(db) && db.prepare("SELECT 1 FROM worker WHERE owner=?").get(owner)) {
-            return claim(db,time);
+            return claim(db,now());
           }
         });
         if (!work) break;
         const controller = new AbortController();
-        const task = perform(db,work,controller,runTurn,now).catch(e=>{failure=e;}).finally(()=>active.delete(work.turn.id));
+        const task = perform(db,work,controller,runTurn,now,remote).catch(e=>{failure=e;}).finally(()=>active.delete(work.turn.id));
         active.set(work.turn.id,{controller,task});
       }
       await sleep(tickMs);

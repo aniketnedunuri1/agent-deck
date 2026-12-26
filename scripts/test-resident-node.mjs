@@ -1,0 +1,31 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {mkdtempSync,realpathSync,rmSync,symlinkSync,writeFileSync} from "node:fs";
+import {tmpdir} from "node:os";
+import path from "node:path";
+import {projectNode,nodeShellFlags} from "./resident-node.mjs";
+
+test("Node selection respects numeric pins, engines and tool PATH without evaluating project files",t=>{
+  const dir=realpathSync(mkdtempSync(path.join(tmpdir(),"deck-node-")));
+  const env=process.env;
+  process.env={HOME:dir};
+  t.after(()=>{process.env=env;rmSync(dir,{recursive:true,force:true});});
+  const put=(file,data)=>writeFileSync(path.join(dir,file),data);
+  assert.equal(projectNode(dir),undefined);
+  put("package.json",'{"engines":{"node":">=24 <25"}}');
+  put(".node-version","v24");
+  const runtime=projectNode(dir);
+  assert.equal(runtime.node,process.execPath);
+  const flags=nodeShellFlags(runtime,{PATH:"./bin:/usr/bin"});
+  assert.ok(flags.includes("allow_login_shell=false"));
+  assert.equal(flags.at(-1),"shell_environment_policy.set.PATH="+JSON.stringify(path.dirname(process.execPath)+":/usr/bin"));
+  put(".nvmrc","v"+process.versions.node);
+  assert.equal(projectNode(dir).version,process.versions.node);
+  put(".nvmrc","20");
+  assert.throws(()=>projectNode(dir),/No matching/);
+  put(".nvmrc","$(exit 1)");
+  assert.throws(()=>projectNode(dir),/numeric/);
+  rmSync(path.join(dir,".nvmrc"));
+  symlinkSync(path.join(dir,"package.json"),path.join(dir,".nvmrc"));
+  assert.throws(()=>projectNode(dir),/Check/);
+});

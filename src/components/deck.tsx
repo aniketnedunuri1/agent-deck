@@ -28,6 +28,8 @@ import {
   Users,
   Map as MissionMap,
 } from "lucide-react";
+import { matchesSession, ResidentRows, useSessionRoster } from "./resident-sessions";
+import type { SessionSummary } from "@/lib/residents";
 import { Residents } from "./residents";
 import { WorkflowInbox } from "./workflow-inbox";
 import { RenameChat } from "./rename-session";
@@ -87,7 +89,8 @@ export function Deck() {
   React.useEffect(() => {
     listPane.current?.scrollTo(0, 0);
   }, [filter, query, sort, byFolder]);
-  const [residents, showResidents] = React.useState(false);
+  const [residents, showResidents] = React.useState<boolean | SessionSummary>(false);
+  const roster = useSessionRoster();
   const [handoff, setHandoff] = React.useState<{ objective: string; folder: string }>();
   const [missions,showMissions] = React.useState("");
   const monitor = useMissionHistory(missions,showMissions);
@@ -245,6 +248,12 @@ export function Deck() {
     if (row) markRead(row);
   }
   const term = query.trim().toLowerCase();
+  const listed = roster.rows.filter(row => !row.archived);
+  const residentList = listed.filter(row => filter.agent === "all" || row.provider === filter.agent);
+  const visibleResidents = residentList.filter(row => matchesSession(row, filter.status) &&
+    [row.title, row.project, row.owner, row.provider].some(value => value.toLowerCase().includes(term)));
+  if (sort === "oldest") visibleResidents.reverse();
+  if (sort === "status") visibleResidents.sort((a, b) => a.status.localeCompare(b.status));
   const visible = all.filter(
     (s) =>
       (!term || [s.title, s.cwd, s.lastMessage, agentInfo(s.agent).label].some(value => value?.toLowerCase().includes(term))) &&
@@ -275,12 +284,12 @@ export function Deck() {
     { id: "completed", label: "Completed", icon: CircleCheck },
     { id: "all", label: "All sessions", icon: Layers },
   ];
-  const agentsShown = AGENTS.filter((a) => meta.installed.includes(a.id) || all.some((s) => s.agent === a.id));
+  const agentsShown = AGENTS.filter((a) => meta.installed.includes(a.id) || all.some((s) => s.agent === a.id) || listed.some(row => row.provider === a.id));
   const statusLabel = statusNav.find((n) => n.id === filter.status)!.label;
 
   if (residents) return (
     <div className="h-dvh overflow-hidden bg-background">
-      <Residents cloud={false} onClose={() => showResidents(false)}
+      <Residents roster={roster.rows} refreshRoster={roster.refresh} initial={typeof residents === "object" ? residents : undefined} cloud={false} onClose={() => showResidents(false)}
         onMission={(objective, folder) => setHandoff({objective, folder})} />
       {handoff && <Missions initial="new" monitor={monitor} close={() => setHandoff(undefined)}
         installed={meta.installed} folder={handoff.folder} home={meta.home} objective={handoff.objective.slice(0, 8000)} />}
@@ -315,8 +324,9 @@ export function Deck() {
             <WorkflowInbox/>
             <p className="mt-4 px-3 pb-2 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">Status</p>
             {statusNav.map((n) => {
-              const c =
+              const terminals =
                 n.id === "unread" ? unread.size : n.id === "all" ? all.length : n.id === "live" ? count((s) => s.live) : count((s) => sessionState(s) === n.id);
+              const c = terminals + listed.filter(row => matchesSession(row, n.id)).length;
               return (
                 <NavRow
                   key={n.id}
@@ -339,7 +349,7 @@ export function Deck() {
               onClick={() => setFilter((f) => ({ ...f, agent: "all" }))}
               icon={Bot}
               label="All agents"
-              count={all.length}
+              count={all.length + listed.length}
             />
             {agentsShown.map((a) => (
               <NavRow
@@ -347,7 +357,7 @@ export function Deck() {
                 active={filter.agent === a.id}
                 onClick={() => setFilter((f) => ({ ...f, agent: a.id }))}
                 label={a.label}
-                count={count((s) => s.agent === a.id)}
+                count={count((s) => s.agent === a.id) + listed.filter(row => row.provider === a.id).length}
                 badge={<AgentMark agent={a.id} />}
               />
             ))}
@@ -407,7 +417,7 @@ export function Deck() {
           </header>
 
           <div className="party-tools">
-            <h2>{filter.agent !== "all" && agentInfo(filter.agent).label + " · "}{statusLabel} <span>{visible.length}</span></h2>
+            <h2>{filter.agent !== "all" && agentInfo(filter.agent).label + " · "}{statusLabel} <span>{visible.length + visibleResidents.length}</span></h2>
             {filter.status === "live" && (
               <div className="session-view" role="group" aria-label="Active session view">
                 <button aria-pressed={byFolder} onClick={() => setByFolder(true)}><Folder size={14}/> Folders</button>
@@ -439,13 +449,15 @@ export function Deck() {
           </div>
           <div ref={listPane} className="party-scroll flex-1 overflow-y-auto">
             <div>
+              {roster.unavailable && <p className="p-3 text-xs text-muted-foreground">Agent sessions unavailable. Retrying…</p>}
+              <ResidentRows rows={visibleResidents} open={showResidents} />
               {sessions === null ? (
                 <div className="space-y-2 px-3">
                   {Array.from({ length: 6 }).map((_, i) => (
                     <Skeleton key={i} className="h-12 w-full" />
                   ))}
                 </div>
-              ) : visible.length === 0 ? (
+              ) : visible.length === 0 && !visibleResidents.length ? (
                 <div className="flex flex-col items-center justify-center gap-3 py-24 text-center">
                   <Inbox className="size-8 text-muted-foreground/60" strokeWidth={1.5} />
                   <p className="text-sm text-muted-foreground">{term ? "No matching sessions" : filter.status === "unread" ? "You’re caught up" : "No sessions here"}</p>
@@ -454,7 +466,7 @@ export function Deck() {
                   </Button>
                 </div>
               ) : (
-                <SessionList
+                visible.length > 0 && <SessionList
                   partners={partners}
                   onProfile={showDex}
                   sessions={visible}

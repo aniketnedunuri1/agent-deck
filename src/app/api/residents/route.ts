@@ -1,7 +1,7 @@
 import { cloudAllowed } from "@/lib/server/cloud-access";
 import { guard } from "@/lib/server/guard";
 import { wakeResidents } from "@/lib/server/resident-worker";
-import { mutate, snapshot } from "../../../../scripts/residents.mjs";
+import { checkPull, ControlConflict, currentLocation, listSessions, mutate, snapshot, taskOptions } from "../../../../scripts/residents.mjs";
 
 export const runtime = "nodejs";
 
@@ -18,9 +18,19 @@ function reply(data: unknown, status = 200) {
 
 export async function GET(request: Request) {
   if (!allowed(request)) return reply({ error: "Access denied" }, 403);
-  const thread = new URL(request.url).searchParams.get("thread") || undefined;
+  const params = new URL(request.url).searchParams;
+  const view = params.get("view");
+  if (view === "skills" || view === "pr-preview") {
+    try {
+      return reply(taskOptions(view, params.get("thread") || "", params.get("project") || "", params.get("taskId") || ""));
+    } catch (error) {
+      return reply({ error: error instanceof Error ? error.message : "Task unavailable" }, 409);
+    }
+  }
   try {
-    const state = snapshot(thread);
+    if (view === "location") return reply(currentLocation(params.get("thread") || "", params.get("project") || "", params.get("taskId") || ""));
+    if (view === "sessions") return reply(listSessions());
+    const state = snapshot(params.get("thread") || undefined, params.get("project") || undefined, request.headers.get("x-deck-controller"));
     if (!state.online) await wakeResidents();
     return reply(state);
   } catch (error) {
@@ -34,14 +44,17 @@ export async function POST(request: Request) {
   let id: string;
   try {
     const command = await request.json();
+    if (command?.action === "checkPull") return reply(await checkPull(command));
     // Reject old tabs that cannot confirm which runtime the operator saw.
     if ((command?.action === "send" && !Array.isArray(command.expectedRoutes)) ||
-        (command?.action === "edit" && !command.expectedRoute)) {
-      return reply({ error: "Reload Agent Deck and review the current provider before continuing." }, 409);
+        (["send", "retry"].includes(command?.action) && !command.permissions) ||
+        ((command?.action === "edit" || command?.action === "addProject") && !command.expectedRoute?.permissions)) {
+      return reply({ error: "Reload Agent Deck and review the provider and permissions before continuing." }, 409);
     }
-    id = mutate(command);
+    id = mutate({ ...command, controller: request.headers.get("x-deck-controller") });
+    if (command.action === "renewControl") return reply({ id });
   } catch (error) {
-    return reply({ error: error instanceof Error ? error.message : "Invalid request" }, 400);
+    return reply({ error: error instanceof Error ? error.message : "Invalid request" }, error instanceof ControlConflict ? 409 : 400);
   }
   // The action has committed. Do not make the caller resubmit it on a
   // transient startup failure. The next authenticated poll retries startup.

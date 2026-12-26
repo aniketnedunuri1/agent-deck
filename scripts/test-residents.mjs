@@ -508,3 +508,47 @@ test("step 3 upgrades preserve queued work without reinterpretation and reject r
   assert.deepEqual(calls,["Review the summary"]);
   assert.equal(snapshot(id).agents[0].runsToday,1);
 });
+
+test("macOS warning admits one per heartbeat, critical pauses starts, recovery keeps existing turns",async()=>{
+  const {macMemory} = await import("./resident-execution.mjs");
+  const {create,send,snapshot,run,mutate} = await fixture();
+  mutate({action:"settings",settings:{...snapshot().settings,maxConcurrent:3}});
+  const ids = Array.from({length:4},()=>create());
+  ids.forEach(id=>send(id));
+  const gate = Promise.withResolvers();
+  let level="4", tick=0;
+  const starts=[];
+  await run(async()=>{
+    starts.push(tick);
+    await gate.promise;
+    return "done";
+  },async()=>{
+    try {
+      await waitFor(()=>snapshot().capacity.pressure==="critical");
+      assert.equal(snapshot().capacity.memoryLimited,true);
+      assert.ok(snapshot().agents.every(a=>!a.runsToday));
+      level="2";
+      await waitFor(()=>starts.length===3);
+      assert.equal(new Set(starts).size,3);
+      assert.deepEqual(snapshot().capacity,{running:3,queued:1,memoryLimited:false,pressure:"elevated"});
+      level="4";
+      await waitFor(()=>snapshot().capacity.pressure==="critical");
+      assert.equal(snapshot().capacity.running,3);
+      gate.resolve();
+      await waitFor(()=>!snapshot().capacity.running);
+      assert.equal(starts.length,3);
+      level="1";
+      await waitFor(()=>snapshot(ids[3]).turns[0].status==="completed");
+      assert.equal(starts.length,4);
+      assert.ok(snapshot().agents.every(a=>a.runsToday===1));
+    } finally { gate.resolve(); }
+  },{availableMemory:()=>{tick++;return macMemory(level);}});
+});
+
+test("follow-ups keep negative delivery instructions separate from requests to deliver",async()=>{
+  const {routePrompt}=await import("./resident-routing.mjs");
+  const follow=(...fields)=>routePrompt({provider:"codex",permissions:{files:"write"}},"do it","auto",{fields});
+  assert.equal(follow("Implement the fix. Do not push, merge or deploy.","No commit was made.").effort,"high");
+  assert.ok(follow("Do not commit. Push the branch.").blocked);
+  assert.ok(follow("Don't deploy","Merge the PR").blocked);
+});

@@ -96,6 +96,7 @@ export async function POST(req: Request) {
     return result.ok ? Response.json({ ok: true }) : fail(result.err || "Couldn't close the terminal", 500);
   }
 
+  if (body.action === "resume") invalidateScan();
   const routed = ["send", "interrupt", "focus", "link"].includes(body.action);
   if (routed) invalidateTerminals();
   const session = routed
@@ -137,8 +138,13 @@ export async function POST(req: Request) {
   if (body.action === "resume") {
     const agent = AGENTS.find((a) => a.id === session.agent)!;
     if (!agent.resume || !session.sessionId) return fail("This agent can't resume sessions");
-    const cwd = session.cwd && (await fs.stat(session.cwd).catch(() => null)) ? session.cwd : os.homedir();
-    return startInGhostty(cwd, agent.resume(session.sessionId), body.where);
+    if (session.live) return fail("This chat is already open. Send again once it reconnects.", 409);
+    if (!/^[a-zA-Z0-9_-]+$/.test(session.sessionId)) return fail("Invalid session ID");
+    const prompt = String(body.prompt ?? "");
+    const folder = session.cwd && (await fs.stat(session.cwd).catch(() => null))?.isDirectory();
+    if (prompt && !folder) return fail("The original project folder is unavailable. Your draft was kept.");
+    const command = agent.resume(session.sessionId) + (prompt ? " -- " + q(prompt) : "");
+    return startInGhostty(folder ? session.cwd! : os.homedir(), command, body.where);
   }
 
   if (body.action === "link") {

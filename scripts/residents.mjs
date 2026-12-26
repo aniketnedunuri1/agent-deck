@@ -1038,6 +1038,11 @@ async function perform(db, work, controller, runTurn, now, remote) {
     } else if (turn.source==="user" && getWorktree(db,turn.taskId)) {
       agent.folder = validateWorktree(db,turn.taskId,project,dataDir);
     }
+    // Only an approved local source checkout can use a read snapshot.
+    // An existing task worktree must keep its edits and original config guards.
+    if (!cloud && turn.provider==="codex" && turn.permissions.files==="read" && agent.folder===project) {
+      input.readCheckout=true;
+    }
     // Recheck after asynchronous CLI capability probes and MCP reads.
     input.verifyLaunch = ()=>{
       if (agent.folder!==project) {

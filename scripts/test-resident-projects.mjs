@@ -7,6 +7,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { restricted } from "./resident-permissions.mjs";
+import { codexHelp } from "./fixtures/codex-help.mjs";
 import { runTurn } from "./resident-provider.mjs";
 
 function repo(folder, label) {
@@ -21,7 +22,7 @@ function repo(folder, label) {
   writeFileSync(join(folder,"README"),"uncommitted "+label+"\n");
 }
 
-async function fixture(t,{write=false,dailyLimit=null}={}) {
+async function fixture(t,{write=false,dailyLimit=null,readRepo=false}={}) {
   const root=realpathSync(mkdtempSync(join(tmpdir(),"deck-projects-")));
   const before=process.env;
   t.after(()=>{process.env=before;rmSync(root,{recursive:true,force:true});});
@@ -33,7 +34,7 @@ async function fixture(t,{write=false,dailyLimit=null}={}) {
   writeFileSync(join(root,"auth.json"),JSON.stringify({
     auth_mode:"chatgpt",tokens:{access_token:"fake",account_id:"workspace"},
   }));
-  if (write) { repo(a,"A"); repo(b,"B"); }
+  if (write || readRepo) { repo(a,"A"); repo(b,"B"); }
   else { mkdirSync(a); mkdirSync(b); }
   const mode=value=>writeFileSync(join(root,"native-mode.json"),JSON.stringify({mode:value}));
   const log=join(root,"native-calls.jsonl");
@@ -74,7 +75,7 @@ async function fixture(t,{write=false,dailyLimit=null}={}) {
       await worker;
     }
   };
-  return {a,b,thread,currentLocation,checkPull,mutate,mode,calls,state,task,last,send,add,revoke,reset,run};
+  return {a,b,thread,currentLocation,checkPull,mutate,mode,calls,state,task,last,send,add,revoke,reset,run,snapshot};
 }
 
 test("one Forge edits two repositories concurrently, retains stopped edits and resumes the right thread after restart",async t=>{
@@ -583,4 +584,86 @@ test("chat locations use the approved project, remember verified PRs and fence s
     return read();
   }));
   assert.throws(()=>currentLocation(thread,b,other));
+});
+
+test("Fresh CLI reads a clean copy of an approved linked project and never loads its MCP config",async t=>{
+  const {a,b,mutate,run,snapshot}=await fixture(t,{readRepo:true});
+  const root=join(a,"..");
+  const project=join(root,"linked");
+  const git=(...args)=>execFileSync("git",args,{cwd:b,encoding:"utf8",stdio:"pipe"}).trim();
+  symlinkSync(join(a,"README"),join(b,"unapproved-link"));
+  git("add","unapproved-link");
+  git("-c","user.name=Fixture","-c","user.email=test@example.invalid","commit","-qm","link");
+  git("worktree","add","--detach",project);
+  const source=join(project,".codex/config.toml");
+  const original=readFileSync(source,"utf8");
+  writeFileSync(join(project,"README"),"uncommitted");
+  writeFileSync(join(project,"local.txt"),"untracked");
+  const thread=mutate({action:"create",profile:{name:"Commando",provider:"codex",folder:a,runner:"exec",
+    permissions:{...restricted,config:"personal"},model:"mock-model",instructions:"",memory:"",routine:"",intervalMinutes:0,dailyLimit:null}});
+  mutate({action:"addProject",thread,folder:project});
+  const view=()=>snapshot(thread,project);
+  const send=()=>mutate({action:"send",thread,taskId:view().tasks[0].id,project,requestId:randomUUID(),prompt:"Inspect the project",
+    expectedPersonal:view().personal,permissions:{...restricted,config:"personal"}});
+  const last=()=>view().turns.at(-1);
+  rmSync(join(root,"codex"));
+  writeFileSync(join(root,"codex"),`#!${process.execPath}
+    const fs=require("node:fs"),args=process.argv;
+    if(args.includes("--help")){console.log(${JSON.stringify(codexHelp)});process.exit(0);}
+    const prompt=fs.readFileSync(0,"utf8");
+    if(!args.includes("read-only") || !args.includes("--ignore-user-config") ||
+      [".codex",".git","local.txt","unapproved-link"].some(f=>fs.existsSync(f)) ||
+      fs.readFileSync("README","utf8").trim()!=="B" || !prompt.includes("Read-only snapshot of commit"))process.exit(2);
+    fs.appendFileSync(__dirname+"/read-calls",process.cwd()+"\\n");
+    fs.writeFileSync(args[args.indexOf("--output-last-message")+1],"clean");
+  `,{mode:0o700});
+  const before=git("-C",project,"status","--porcelain");
+  const trees=git("worktree","list");
+  mkdirSync(join(root,".codex"));
+  writeFileSync(join(root,".codex/config.toml"),"unapproved");
+  send();
+  await run();
+  assert.match(last().error,/Project .codex/);
+  assert.ok(!existsSync(join(root,"read-calls")));
+  rmSync(join(root,".codex/config.toml"));
+  mutate({action:"retry",id:last().id,project,permissions:{...restricted,config:"personal"}});
+  await run();
+  assert.equal(last().answer,"clean",last().error);
+  assert.match(last().activity,/Reading commit/);
+  const copy=readFileSync(join(root,"read-calls"),"utf8").trim();
+  assert.ok(!existsSync(copy));
+  assert.equal(view().tasks[0].worktree,null);
+  assert.equal(git("-C",project,"status","--porcelain"),before);
+  assert.equal(git("worktree","list"),trees);
+  assert.equal(readFileSync(source,"utf8"),original);
+  assert.equal(readFileSync(join(project,"README"),"utf8"),"uncommitted");
+  writeFileSync(source,"changed");
+  send();
+  await run();
+  assert.match(last().error,/unchanged, tracked/);
+  rmSync(source);
+  symlinkSync(join(b,".codex/config.toml"),source);
+  send();
+  await run();
+  assert.match(last().error,/unchanged, tracked/);
+  assert.equal(readFileSync(join(root,"read-calls"),"utf8"),copy+"\n");
+});
+
+test("native read-only resume refreshes the same private checkout and cleans it after each turn",async t=>{
+  const {a,send,run,last,calls,task}=await fixture(t,{readRepo:true});
+  send(a,"inspect README");
+  await run();
+  assert.equal(last(a).status,"completed",last(a).error);
+  const first=calls("turn/start")[0];
+  assert.notEqual(first.cwd,a);
+  assert.ok(!existsSync(first.cwd));
+  assert.equal(calls("thread/start")[0].sandbox,"read-only");
+  send(a,"check again");
+  await run();
+  assert.equal(last(a).status,"completed",last(a).error);
+  const next=calls("turn/start")[1];
+  assert.equal(next.threadId,first.threadId);
+  assert.equal(next.cwd,first.cwd);
+  assert.ok(!existsSync(first.cwd));
+  assert.equal(task(a).worktree,null);
 });

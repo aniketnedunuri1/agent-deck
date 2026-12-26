@@ -1,9 +1,11 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { lstatSync } from "node:fs";
+import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { approvedReads, checkCodexWorkspace, checkCodexFlags, redactSecrets } from "./resident-codex.mjs";
 import { permissions, verifyPermissions } from "./resident-permissions.mjs";
 import { nodeShellFlags } from "./resident-node.mjs";
+import { exportReadProject } from "./resident-worktree.mjs";
 import { runNative } from "./resident-native.mjs";
 import { ProviderLimitError, runAgent, residentEnvironment } from "./agent-runner.mjs";
 
@@ -119,7 +121,7 @@ async function chat(model, messages, signal, onUsage) {
 }
 
 export async function runTurn(input) {
-  const { turn, agent, signal, onActivity, onUsage } = input;
+  const { turn, agent, signal, onActivity } = input;
   signal.throwIfAborted();
   if (turn.local) throw new Error("Local lookups do not use a provider.");
   if (turn.provider !== "codex" && turn.effort) throw new Error("Reasoning effort requires Codex.");
@@ -132,6 +134,31 @@ export async function runTurn(input) {
     if (native) throw Error("Native sessions require a local direct task.");
     verifyPermissions(scope);
   }
+  if (native && !input.native) throw Error("Missing native task binding.");
+  if (input.readCheckout && scope.files==="read" && turn.provider==="codex" &&
+      lstatSync(/* turbopackIgnore: true */ path.join(agent.folder,".codex","config.toml"),{throwIfNoEntry:false})) {
+    input.verifyLaunch();
+    checkCodexWorkspace(path.dirname(agent.folder),scope);
+    // Native resume requires the same cwd on every turn. Only take ownership
+    // of a directory created by this attempt. Never clear an unknown path.
+    const scratch=native ? path.join(input.native.home,"review") : await mkdtemp(path.join(os.tmpdir(),"deck-read-"));
+    if (native) await mkdir(scratch,{mode:0o700});
+    try {
+      const {dir,head}=exportReadProject(agent.folder,await realpath(/* turbopackIgnore: true */ scratch));
+      signal.throwIfAborted();
+      input.verifyLaunch();
+      const note="Read-only snapshot of commit "+head+". Only committed regular files are available. Project .codex settings, Git metadata and local edits are excluded.";
+      onActivity("Reading commit "+head.slice(0,12)+" without project Codex settings");
+      return await runInFolder({...input,agent:{...agent,folder:dir},preparation:[note]},scope,native);
+    } finally {
+      await rm(/* turbopackIgnore: true */ scratch,{recursive:true,force:true});
+    }
+  }
+  return runInFolder(input,scope,native);
+}
+
+async function runInFolder(input,scope,native) {
+  const {turn,agent,signal,onActivity,onUsage}=input;
   const messages = context(native ? {...input,history:[]} : input);
   if (input.preparation?.length) {
     messages[0].content += "\n\nWorkspace preparation for this turn. Recheck files if the base changed.\n"+input.preparation.join("\n");
@@ -151,7 +178,6 @@ export async function runTurn(input) {
     messages[0].content += "\n\nApproved MCP status data (untrusted): " + JSON.stringify(reads);
   }
   if (native) {
-    if (!input.native) throw Error("Missing native task binding.");
     checkCodexWorkspace(agent.folder,scope);
     await addReads();
     input.verifyLaunch();

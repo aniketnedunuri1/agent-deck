@@ -102,7 +102,7 @@ export function TaskLocation({ task, project, write }: { task: Task; project: st
   const label = comparison(git);
   const info = git.kind === "checkout" ? write
     ? "The first write creates a separate worktree from this commit. Uncommitted checkout changes stay in place."
-    : "This task reads the selected checkout."
+    : "Read-only tasks use the selected checkout. If the project has a tracked Codex config, they read a temporary copy of this commit without local edits or project settings."
     : git.kind === "managed" ? "This task edits its own branch in a separate worktree."
       : "This task uses a detached worktree. Start a new task on a local branch for a managed worktree.";
   return <Dialog>

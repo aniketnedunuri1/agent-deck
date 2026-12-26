@@ -123,10 +123,7 @@ export function validateWorktree(db,taskId,cwd,root) {
   return verify(row,cwd,path.join(canonical(root),"worktrees"));
 }
 
-// Omit only an unchanged, tracked project config in a verified task
-// checkout. Never load its plugins/MCP, touch the source checkout or discard
-// edits on retry. Leave other layers to the provider's fail-closed check.
-function omitProjectConfig(dir,base) {
+function unchangedProjectConfig(dir,base) {
   const name = ".codex/config.toml";
   const file = path.join(dir,name);
   const stat = lstatSync(/* turbopackIgnore: true */ file,{throwIfNoEntry:false});
@@ -136,6 +133,43 @@ function omitProjectConfig(dir,base) {
   if (!blob || (stat.mode & 0o111) ||
       git(dir,["ls-files","--stage","--",name])!==`100644 ${blob} 0\t${name}` ||
       git(dir,["hash-object","--no-filters","--",name])!==blob) return;
+  return file;
+}
+
+// A read-only turn must never change the approved checkout or its index.
+// Materialize only regular committed files with a private index. In particular,
+// no config, gitdir, symlink or submodule can redirect the CLI to another root.
+export function exportReadProject(project,scratch) {
+  const {head,admin}=repository(project);
+  if (!idleCheckout(admin) || !unchangedProjectConfig(project,head)) {
+    throw Error("Read-only Codex needs an unchanged, tracked .codex/config.toml in an idle Git checkout.");
+  }
+  const dir=path.join(scratch,"project");
+  const index=path.join(scratch,"index");
+  mkdirSync(/* turbopackIgnore: true */ dir,{mode:0o700});
+  const entries=git(project,["ls-tree","-r","-l","-z",head]);
+  const files=[];
+  let bytes=0;
+  for (const entry of entries.split("\0")) {
+    if (!entry) continue;
+    const match=/^100(?:644|755) blob [a-f0-9]+ +([0-9]+)\t([\s\S]+)$/.exec(entry);
+    if (!match || /(^|\/)\.codex(\/|$)/i.test(match[2])) continue;
+    files.push(match[2]);
+    bytes+=Number(match[1]);
+    if (bytes>256*1024*1024 || files.length>20000) throw Error("Project is too large for a temporary read-only copy.");
+  }
+  if (!files.length) throw Error("No regular committed files to inspect.");
+  git(project,["read-tree",head],index);
+  git(project,["checkout-index","--prefix="+dir+path.sep,"--stdin","-z"],index,files.join("\0")+"\0");
+  if (canonical(dir)!==dir) throw Error("Read-only copy changed during preparation.");
+  return {dir,head};
+}
+
+// Omit only an unchanged config inside a verified task checkout.
+function omitProjectConfig(dir,base) {
+  const file=unchangedProjectConfig(dir,base);
+  if (!file) return;
+  const name=".codex/config.toml";
   // The per-worktree index keeps the omission out of status and commits.
   // Retain the original outside the checkout even if a concurrent edit races us.
   const saved = mkdtempSync(path.join(path.dirname(dir),".project-config-"));

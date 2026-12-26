@@ -80,7 +80,8 @@ for await (const line of createInterface({input:process.stdin})) {
       if (mode==="insecure") sandbox.networkAccess=true;
       result(id,{
         thread:{id:threadId,cwd,status:{type:"idle"},turns:[]},cwd,model:params.model || "mock-default",
-        modelProvider:"openai",approvalPolicy:"never",sandbox,reasoningEffort:"medium",
+        modelProvider:"openai",approvalPolicy:params.approvalPolicy,
+        approvalsReviewer:mode==="wrongReviewer" ? "auto_review" : params.approvalsReviewer,sandbox,reasoningEffort:"medium",
       });
       break;
     case "turn/start": {
@@ -118,6 +119,13 @@ for await (const line of createInterface({input:process.stdin})) {
       }
       if (mode==="hold" || input.endsWith("[fixture:hold]")) {
         event("item/started",{threadId,turnId,item:{type:"commandExecution",command:"git status",id:"progress"}});
+        break;
+      }
+      if (mode==="command" || mode==="commandDisconnect") {
+        approvals.add("cmd");
+        send({method:"item/commandExecution/requestApproval",id:"cmd",
+          params:{kind:"command",threadId,turnId,itemId:"run",environmentId:"local",cwd,command:"npm test"}});
+        if (mode==="commandDisconnect") setTimeout(()=>process.exit(1),200);
         break;
       }
       if (mode==="approvals") {

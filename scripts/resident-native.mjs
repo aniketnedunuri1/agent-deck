@@ -56,13 +56,30 @@ function failure(error, fallback) {
   return Error(fallback);
 }
 
-function checkThread(result, previous, cwd, model, write) {
+// Display only a complete, local command. Never request consent for an
+// altered/redacted command, terminal input, a managed network request or a
+// different turn. Policy amendments are never sent back to the server.
+function reviewable({id,params},threadId,turnId,cwd,token) {
+  const command=params?.command;
+  return params?.threadId===threadId && params.turnId===turnId &&
+    (Number.isSafeInteger(id) || (typeof id==="string" && id.length>0)) &&
+    params.kind==="command" && typeof params.itemId==="string" && params.itemId &&
+    (params.environmentId==null || params.environmentId==="local") && params.cwd===cwd &&
+    params.networkApprovalContext==null && params.proposedNetworkPolicyAmendments==null &&
+    typeof command==="string" && command.trim() && command.length<=4096 &&
+    !/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u.test(command+cwd) &&
+    !command.includes(token) && redactSecrets(command)===command &&
+    !/\b(?:password|token|secret|api[_-]?key|credential)s?\b|:\/\/[^/\s]+@/i.test(command);
+}
+
+function checkThread(result, previous, cwd, model, write, approval) {
   const {thread, sandbox}=result;
   const safe = write
     ? sandbox?.type==="workspaceWrite" && sandbox.excludeTmpdirEnvVar===true && sandbox.excludeSlashTmp===true &&
       Array.isArray(sandbox.writableRoots) && sandbox.writableRoots.every(root=>root===cwd)
     : sandbox?.type==="readOnly";
-  if (!safe || sandbox.networkAccess!==false || result.approvalPolicy!=="never" ||
+  if (!safe || sandbox.networkAccess!==false || result.approvalPolicy!==approval.approvalPolicy ||
+      (approval.approvalsReviewer && result.approvalsReviewer!==approval.approvalsReviewer) ||
       result.cwd!==cwd || thread?.cwd!==cwd || result.runtimeWorkspaceRoots?.some(root=>root!==cwd)) {
     throw Error("Codex sandbox or workspace mismatch. No prompt was sent.");
   }
@@ -91,19 +108,30 @@ function itemActivity(item,completed,onActivity) {
   }
 }
 
-export async function runNative({agent,turn,signal,onActivity,onUsage,onCheckpoint,verifyLaunch,native,env,flags,prompt}) {
+export async function runNative({agent,turn,signal,onActivity,onUsage,onCheckpoint,requestCommand,verifyLaunch,native,env,flags,prompt}) {
   signal.throwIfAborted();
   verifyLaunch();
   const cwd = agent.folder;
   const write = agent.permissions.files==="write";
+  const review = write && turn.source==="user" && turn.thread===agent.id && typeof requestCommand==="function";
+  const approval = review ? {approvalPolicy:"on-request",approvalsReviewer:"user"} : {approvalPolicy:"never"};
   const home = realpathSync(/* turbopackIgnore: true */ env.CODEX_HOME);
   const args = ["app-server","--stdio","--forced-login-method","chatgpt","--strict-config",...flags];
+  args.push("-c","approval_policy="+JSON.stringify(approval.approvalPolicy));
+  if (review) args.push("-c",'approvals_reviewer="user"');
   const child=spawn("codex",args,{cwd:env.HOME,env,detached:true,stdio:["pipe","pipe","ignore"]});
   const closed=new Promise(resolve=>child.once("close",resolve));
   child.on("error",()=>child.stdout.destroy());
   child.stdin.on("error",()=>child.stdout.destroy());
 
-  let serial=0, threadId, turnId, escalation, checkpoint;
+  const offline=new AbortController();
+  const disconnect=()=>offline.abort(Error(disconnected));
+  child.once("exit",disconnect);
+  child.stdout.once("close",disconnect);
+  child.stdin.once("close",disconnect);
+  const reviewSignal=AbortSignal.any([signal,offline.signal]);
+  const reviewed=new Set();
+  let serial=0, threadId, turnId, escalation, checkpoint, credentials;
   const send = message=>child.stdin.write(JSON.stringify(message)+"\n");
   const kill = name=>{
     if (child.pid && child.exitCode==null && child.signalCode==null) {
@@ -130,6 +158,21 @@ export async function runNative({agent,turn,signal,onActivity,onUsage,onCheckpoi
           send({id:message.id,result});
           if (result.success) onActivity("Checkpoint staged");
           continue;
+        }
+        if (review && turnId && message.method==="item/commandExecution/requestApproval" &&
+            !reviewed.has(message.id) && reviewable(message,threadId,turnId,cwd,credentials.accessToken)) {
+          reviewed.add(message.id);
+          reviewSignal.throwIfAborted();
+          verifyLaunch();
+          onActivity("Waiting for command approval");
+          const accepted=await requestCommand({command:message.params.command,cwd,signal:reviewSignal});
+          reviewSignal.throwIfAborted();
+          verifyLaunch();
+          if (accepted===true) {
+            send({id:message.id,result:{decision:"accept"}});
+            onActivity("Command approved once");
+            continue;
+          }
         }
         send(deny(message));
         if (message.method==="account/chatgptAuthTokens/refresh") throw Error(login);
@@ -172,7 +215,7 @@ export async function runNative({agent,turn,signal,onActivity,onUsage,onCheckpoi
     if (init.codexHome!==home && init.codexHome!==env.CODEX_HOME) throw Error("Unexpected Codex home.");
     send({method:"initialized",params:{}});
     verifyLaunch();
-    const credentials=native.credentials();
+    credentials=native.credentials();
     const auth=await request("account/login/start",{type:"chatgptAuthTokens",...credentials},loginProtocol);
     if (auth.type!=="chatgptAuthTokens") throw Error(loginProtocol);
     const {account,userId,workspaceRouting}=await request("account/read",{refreshToken:false},accountCheck);
@@ -182,20 +225,21 @@ export async function runNative({agent,turn,signal,onActivity,onUsage,onCheckpoi
     }
     const previous=native.open({email:account.email,workspaceName:account.workspaceName,userId});
     checkpoint=taskCheckpoint(onCheckpoint,credentials.accessToken,previous);
-    const options={cwd,approvalPolicy:"never",sandbox:write?"workspace-write":"read-only",
+    const options={cwd,...approval,sandbox:write?"workspace-write":"read-only",
       modelProvider:"openai",model:turn.model || undefined};
     verifyLaunch();
     const result=previous
       ? await request("thread/resume",{...options,threadId:previous,excludeTurns:true},
         "Codex thread unavailable. Start a fresh thread from the checkpoint.")
       : await request("thread/start",{...options,ephemeral:false,dynamicTools:checkpoint ? [checkpoint.tool] : undefined},"Cannot start a native Codex thread.");
-    checkThread(result,previous,cwd,turn.model,write);
+    checkThread(result,previous,cwd,turn.model,write,approval);
     threadId=result.thread.id;
     native.bind(threadId,result.model);
     onActivity(previous ? "Resumed Codex thread" : "Started Codex thread");
     verifyLaunch();
+    if (review) prompt="Run routine commands in the sandbox first. If a necessary local check is blocked (for example, a test server needs loopback), request approval for the exact command from the worktree root using require_escalated. Never request a persistent rule or retry a denied command. All other restrictions still apply.\n\n"+prompt;
     if (checkpoint) prompt=checkpoint.instruction+"\n\n"+prompt;
-    const started=await request("turn/start",{threadId,cwd,approvalPolicy:"never",sandboxPolicy:result.sandbox,
+    const started=await request("turn/start",{threadId,cwd,...approval,sandboxPolicy:result.sandbox,
       model:result.model,effort:turn.effort || undefined,input:[{type:"text",text:prompt,text_elements:[]}]},
       "Codex turn rejected. Check the model, effort and login before retrying.");
     turnId=started.turn?.id;

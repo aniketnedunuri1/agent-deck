@@ -51,6 +51,16 @@ function repository(cwd) {
   return {common:canonical(path.resolve(cwd,common)),admin,head,branch};
 }
 
+// The checkout, Git common directory and linked-worktree registration
+// must all survive a restart. A path alone can be reused for another repo.
+export function repositoryIdentity(cwd) {
+  const {common,admin}=repository(cwd);
+  return JSON.stringify([cwd,common,admin].map(dir=>{
+    const {dev,ino,birthtimeNs}=lstatSync(/* turbopackIgnore: true */ dir,{bigint:true});
+    return [dir,String(dev),String(ino),String(birthtimeNs)];
+  }));
+}
+
 // Codex records the main checkout for linked worktrees, even when the
 // approved source is itself a linked worktree. This is never a launch path.
 export function projectTrustRoot(cwd) {

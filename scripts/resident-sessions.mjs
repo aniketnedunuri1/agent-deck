@@ -108,6 +108,8 @@ export function sessionRows(db,now) {
       THEN 'Delegated · ' || substr(k.id,1,8) ELSE k.title END AS title,k.thread,k.project,
     json_extract(a.profile,'$.name') AS owner,json_extract(a.profile,'$.provider') AS provider,
     a.paused, c.owner IS NOT NULL AS held,c.expires, n.state AS native,
+    EXISTS(SELECT 1 FROM command_reviews r JOIN turns t ON t.id=r.turnId
+      WHERE t.taskId=k.id AND t.status='running' AND t.cancelled=0 AND r.allowed IS NULL AND r.expires>?) AS reviewing,
     (SELECT max(createdAt) FROM turns WHERE taskId=k.id) AS updatedAt,
     (SELECT status FROM turns WHERE taskId=k.id AND local=0 ORDER BY
       CASE status WHEN 'running' THEN 0 WHEN 'queued' THEN 1 ELSE 2 END,
@@ -117,11 +119,11 @@ export function sessionRows(db,now) {
     LEFT JOIN native_sessions n ON n.taskId=k.id
     WHERE k.project=json_extract(a.profile,'$.folder') OR EXISTS
       (SELECT 1 FROM resident_projects p WHERE p.agent=a.id AND p.folder=k.project)
-    ORDER BY updatedAt DESC,k.rowid DESC`).all();
-  return rows.map(({paused,held,expires,native,status,updatedAt,...row})=>({
+    ORDER BY updatedAt DESC,k.rowid DESC`).all(now);
+  return rows.map(({paused,held,expires,native,reviewing,status,updatedAt,...row})=>({
     ...row,updatedAt:updatedAt ?? 0,
     control:!held ? "agent" : expires<=now ? "expired" : "operator",
-    status:status==="running" ? status : native==="blocked" ? "blocked" :
+    status:reviewing ? "approval" : status==="running" ? status : native==="blocked" ? "blocked" :
       status==="queued" && paused ? "paused" : status ?? "idle",
   }));
 }

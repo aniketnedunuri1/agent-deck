@@ -16,7 +16,8 @@ export type Permissions = {
   servers: string[];
 };
 export type Personal = { model: string; effort: string; servers: string[] };
-export type WriteApproval = { taskId: string; cwd: string; prompt: string };
+export type WriteApproval = { taskId: string; cwd: string; prompt: string; remember?: boolean };
+export type CommandApproval = { id: string; taskId: string; command: string; cwd: string; expires: number };
 
 export type Profile = {
   runner: Runner;
@@ -46,7 +47,7 @@ export type SessionSummary = {
   thread: string; taskId: string; project: string; title: string; owner: string;
   provider: Provider; updatedAt: number;
   control: "agent" | "operator" | "expired";
-  status: Turn["status"] | "idle" | "paused" | "blocked";
+  status: Turn["status"] | "idle" | "paused" | "blocked" | "approval";
 };
 export type SessionControl = {
   state: "agent" | "draining" | "operator" | "expired";
@@ -114,6 +115,8 @@ export type Delegation = {
   activity: string;
 };
 export type Snapshot = {
+  writeGrant: string | null;
+  approvals: CommandApproval[];
   project: string | null;
   personal: Personal | null;
   host: { name: string; outbound: boolean; links: string[] };
@@ -130,6 +133,8 @@ export type Snapshot = {
 };
 type ExpectedRoute = Pick<Profile, "folder" | "provider" | "model" | "runner" | "permissions">;
 export type Action =
+  | { action: "revokeWrite"; thread: string; project: string; writeGrant: string }
+  | { action: "decideCommand"; thread: string; project: string; taskId: string; id: string; allow: boolean; controlRevision: number }
   | { action: "intervene" | "renewControl" | "returnControl"; thread: string; taskId: string; project: string; controlRevision: number }
   | { action: "addProject"; thread: string; folder: string; expectedRoute: ExpectedRoute }
   | { action: "revokeProject"; thread: string; folder: string }
@@ -148,9 +153,9 @@ export type Action =
   | { action: "delegate"; controlRevision?: number; thread: string; taskId: string; prompt: string; requestId: string;
       expectedRoutes: Pick<Resident, "id" | "provider" | "model">[] }
   | { action: "send"; controlRevision?: number; thread: string; taskId: string; prompt: string; requestId: string;
-      runner: Runner; permissions: Permissions; expectedPersonal?: Pick<Personal, "model" | "effort">; writeApproval?: WriteApproval;
+      runner: Runner; permissions: Permissions; expectedPersonal?: Pick<Personal, "model" | "effort">; writeGrant?: string; writeApproval?: WriteApproval;
       expectedRoutes: Pick<Resident, "id" | "provider" | "model">[]; reasoning: Reasoning }
-  | { action: "retry"; controlRevision?: number; id: string; runner: Runner; permissions: Permissions; writeApproval?: WriteApproval }
+  | { action: "retry"; controlRevision?: number; id: string; runner: Runner; permissions: Permissions; writeGrant?: string; writeApproval?: WriteApproval }
   | { action: "pause" | "resume" | "stop"; id: string };
 
 export type Save = (operation: Action) => Promise<boolean>;

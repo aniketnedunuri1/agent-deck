@@ -364,3 +364,133 @@ test("native resume isolates only Codex's trust marker for the verified Git root
   assert.equal(readdirSync(home).filter(name=>name.startsWith("project-trust-")).length,1);
   assert.match(readFileSync(join(a,".codex/config.toml"),"utf8"),/mcp_servers/);
 });
+
+test("native worktree trust is explicit, scoped to agent and repository, and revocable across tasks and retries",async t=>{
+  const {a,b,thread,mutate,state,task,last,send,add,revoke,calls}=await fixture(t,{write:true});
+  add(b);
+  const taskId=task(b).id, prompt="check this project";
+  const once={taskId,cwd:b,prompt};
+  send(b,prompt);
+  assert.equal(state(b).writeGrant,null);
+  assert.throws(()=>send(b,"not yet trusted",{writeApproval:undefined}));
+  mutate({action:"stop",id:last(b).id});
+  const retry={action:"retry",id:last(b).id,runner:"native",project:b,permissions:last(b).permissions};
+  mutate({...retry,writeApproval:{...once,remember:true}});
+  const writeGrant=state(b).writeGrant;
+  assert.ok(writeGrant && typeof writeGrant==="string");
+  const trusted={writeGrant,writeApproval:undefined};
+  assert.equal(state(a).writeGrant,null);
+  assert.throws(()=>send(a,"wrong project",trusted));
+  const other=mutate({action:"create",profile:{...state(a).agents[0],name:"Other",folder:b}});
+  const otherState=(await import("./residents.mjs?"+randomUUID())).snapshot;
+  assert.equal(otherState(other,b).writeGrant,null);
+  assert.equal(otherState(thread,b).writeGrant,writeGrant);
+  assert.throws(()=>send(b,"wrong agent",{...trusted,thread:other,taskId:otherState(other,b).tasks[0].id}));
+  const sibling=mutate({action:"newTask",thread,project:b,title:"also trusted",generalId:taskId});
+  send(b,"second task",{...trusted,taskId:sibling});
+  send(b,"continue",trusted);
+  const remove={action:"revokeWrite",thread,project:b,writeGrant};
+  mutate(remove);
+  assert.equal(state(b).writeGrant,null);
+  assert.ok(state(b).turns.every(turn=>turn.status==="stopped"));
+  assert.throws(()=>send(b,"stale tab",trusted));
+  assert.throws(()=>mutate({...retry,writeGrant}));
+  send(b,prompt,{writeApproval:{...once,remember:true}});
+  const next=state(b).writeGrant;
+  assert.ok(next && next!==writeGrant);
+  assert.throws(()=>mutate(remove));
+  mutate({...retry,writeGrant:next});
+  revoke(b);
+  add(b);
+  assert.equal(state(b).writeGrant,null);
+  assert.throws(()=>send(b,"stale after re-adding",{...trusted,writeGrant:next}));
+  assert.equal(calls("turn/start").length,0);
+});
+
+test("a trusted task still requires one decision per native command and revocation cancels pending approval",async t=>{
+  const {a,b,thread,mutate,state,task,last,send,add,calls,mode,run}=await fixture(t,{write:true});
+  add(b);
+  mode("command");
+  const taskId=task(a).id, prompt="run checks";
+  send(a,prompt,{writeApproval:{taskId,cwd:a,prompt,remember:true}});
+  const writeGrant=state(a).writeGrant;
+  const decisions=()=>calls(undefined).filter(message=>message.id==="cmd").map(message=>message.result.decision);
+  const seen=new Set();
+  for (const allow of [true,false,null]) {
+    if (seen.size) send(a,"continue checks",{writeApproval:undefined,writeGrant});
+    await run(async until=>{
+      await until(()=>state(a).approvals.length || last(a).status==="failed");
+      const [pending]=state(a).approvals;
+      assert.ok(pending,last(a).error);
+      assert.equal(pending.command,"npm test");
+      assert.equal(pending.cwd,task(a).worktree.path);
+      assert.equal(pending.taskId,taskId);
+      assert.ok(pending.expires>Date.now());
+      assert.ok(!seen.has(pending.id));
+      seen.add(pending.id);
+      assert.deepEqual(state(b).approvals,[]);
+      const decision={action:"decideCommand",thread,project:a,taskId,id:pending.id,controlRevision:0,allow:true};
+      assert.throws(()=>mutate({...decision,controlRevision:1}));
+      assert.throws(()=>mutate({...decision,taskId:task(b).id,project:b}));
+      assert.throws(()=>mutate({...decision,allow:"true"}));
+      if (allow===null) mutate({action:"revokeWrite",thread,project:a,writeGrant});
+      else mutate({...decision,allow});
+      assert.throws(()=>mutate(decision));
+      await until(()=>!state().capacity.running);
+      assert.deepEqual(state(a).approvals,[]);
+      assert.equal(last(a).status,allow===null ? "stopped":"completed",last(a).error);
+    });
+    if (allow===true) assert.deepEqual(decisions(),["accept"]);
+    if (allow===false) assert.deepEqual(decisions(),["accept","decline"]);
+  }
+  assert.equal(decisions().filter(value=>value==="accept").length,1);
+  assert.equal(calls("thread/resume").length,2);
+  assert.equal(state(a).writeGrant,null);
+});
+
+test("native workspace writes fail closed before a model turn when command review is delegated",async t=>{
+  const {a,task,send,mode,run,calls,last,state}=await fixture(t,{write:true});
+  mode("wrongReviewer");
+  const prompt="run tests";
+  send(a,prompt,{writeApproval:{taskId:task(a).id,cwd:a,prompt,remember:true}});
+  await run();
+  assert.equal(last(a).status,"failed");
+  assert.equal(calls("thread/start")[0].approvalsReviewer,"user");
+  assert.equal(calls("turn/start").length,0);
+  assert.deepEqual(state(a).approvals,[]);
+});
+
+test("a trusted checkout cannot be redirected to another account or another repository at the same path",async t=>{
+  const {a,send,task,state,run,calls,last}=await fixture(t,{write:true});
+  const prompt="check the checkout";
+  send(a,prompt,{writeApproval:{taskId:task(a).id,cwd:a,prompt,remember:true}});
+  const writeGrant=state(a).writeGrant;
+  assert.ok(writeGrant);
+  const auth=join(process.env.CODEX_HOME,"auth.json");
+  const original=readFileSync(auth,"utf8");
+  writeFileSync(auth,original.replace('"workspace"','"different"'));
+  assert.equal(state(a).writeGrant,null);
+  assert.throws(()=>send(a,"different account",{writeGrant,writeApproval:undefined}));
+  writeFileSync(auth,original);
+  assert.equal(state(a).writeGrant,writeGrant);
+  rmSync(a,{recursive:true});
+  repo(a,"replacement");
+  assert.equal(state(a).writeGrant,null);
+  assert.throws(()=>send(a,"different repository",{writeGrant,writeApproval:undefined}));
+  await run();
+  assert.equal(last(a).status,"failed");
+  assert.equal(calls("spawn").length,0);
+});
+
+test("a disconnect while awaiting command approval clears the request without replay",async t=>{
+  const {a,send,task,state,mode,run,calls,last}=await fixture(t,{write:true});
+  mode("commandDisconnect");
+  const prompt="test offline";
+  send(a,prompt,{writeApproval:{taskId:task(a).id,cwd:a,prompt,remember:true}});
+  await run();
+  assert.equal(last(a).status,"failed");
+  assert.deepEqual(state(a).approvals,[]);
+  assert.equal(task(a).native.state,"blocked");
+  assert.equal(calls("turn/start").length,1);
+  assert.ok(calls(undefined).every(message=>message.result?.decision!=="accept"));
+});

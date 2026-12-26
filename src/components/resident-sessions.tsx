@@ -39,7 +39,7 @@ export function useSessionRoster() {
 
 function category(row: SessionSummary) {
   if (row.status === "running") return "running";
-  if (row.control !== "agent" || row.status === "blocked") return "input";
+  if (row.control !== "agent" || row.status === "blocked" || row.status === "approval") return "input";
   if (row.status === "failed") return "error";
   if (["idle", "queued", "paused"].includes(row.status)) return "waiting";
   return row.status;

@@ -18,6 +18,7 @@ import { initWorktrees, prepareWorktree, validateWorktree, getWorktree, finishWo
 import { routePrompt } from "./resident-routing.mjs";
 import { changeTask, ensureGeneral, factsFor, installTasks, projectFor, taskContext, taskForSend, tasksFor } from "./resident-tasks.mjs";
 import { authorizeSend, changeControl, dispatchable, installSessions, invalidateSessions, sessionControl, sessionRows } from "./resident-sessions.mjs";
+import { activeGrant, checkWrite, decideCommand, installApprovals, pendingCommands, rememberWrites, requestCommand, revokeWrites } from "./resident-approvals.mjs";
 export { ControlConflict } from "./resident-sessions.mjs";
 
 const cloud = process.env.DECK_WORKSPACE && realpathSync(process.env.DECK_WORKSPACE);
@@ -111,6 +112,7 @@ function open() {
   });
   if (missing("turns","runner")) transaction(db,()=>installThreads(db));
   if (missing("turns","controllerRevision")) transaction(db,()=>installSessions(db));
+  if (missing("turns","writeGrant")) transaction(db,()=>installApprovals(db));
   installProjects(db);
   initWorktrees(db);
   return db;
@@ -196,7 +198,9 @@ export function snapshot(thread,requestedProject,controller) {
       if (memory===2 || memory===4) counts.pressure = memory===2 ? "elevated" : "critical";
       const delegations = direct ? delegationsFor(db,thread,project) : [];
       for (const turn of turns) turn.permissions = savedScope(turn);
-      return {project:direct ? project : null,personal:cloud ? null : personalDefaults(), host:hostInfo(), delegations, settings:settings(db), agents, rooms, turns, tasks, facts, online, capacity:{...counts,memoryLimited},
+      const writeGrant=direct && !cloud ? activeGrant(db,thread,project,accountKey) : null;
+      const approvals=direct && online && !cloud ? pendingCommands(db,thread,project,now) : [];
+      return {writeGrant,approvals,project:direct ? project : null,personal:cloud ? null : personalDefaults(), host:hostInfo(), delegations, settings:settings(db), agents, rooms, turns, tasks, facts, online, capacity:{...counts,memoryLimited},
         expected: pending(db) || process.env.DECK_MANAGED_WORKER === "1"};
     }, true);
   } finally {
@@ -298,7 +302,7 @@ function enqueue(db, thread, members, prompt, source, now, request=randomUUID(),
   }
   const cliOnly = settings(db).cliOnly;
   const insert = db.prepare(`INSERT INTO turns(id,thread,taskId,agent,request,prompt,source,createdAt,provider,model,
-    effort,reason,local,status,answer,error,permissions,profileModel,runner,accountKey,controllerRevision) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
+    effort,reason,local,status,answer,error,permissions,profileModel,runner,accountKey,controllerRevision,writeGrant) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
   for (const [index,agent] of members.entries()) {
     const profile = JSON.parse(db.prepare("SELECT profile FROM agents WHERE id=?").get(agent).profile);
     if (expectedRoutes) {
@@ -312,7 +316,7 @@ function enqueue(db, thread, members, prompt, source, now, request=randomUUID(),
     if (route.local) {
       // One snapshot per request, even in rooms. Never seed context or consume a run.
       insert.run(randomUUID(),thread,taskId,agent,request,prompt,source,now,profile.provider,"",
-        "",route.reason,1,"completed",statusText(db,thread,taskId,options.project),"",null,profile.model,"exec",null,controlRevision);
+        "",route.reason,1,"completed",statusText(db,thread,taskId,options.project),"",null,profile.model,"exec",null,controlRevision,null);
       return;
     }
     check(!cliOnly || profile.provider !== "compatible","CLI only is enabled. Switch the API agent to a CLI before sending.");
@@ -324,10 +328,20 @@ function enqueue(db, thread, members, prompt, source, now, request=randomUUID(),
     if (retry) verifyPermissions(scope,savedScope(retry));
     verifyPermissions(scope,options.permissions);
     checkServers(scope);
-    if (scope.files==="write") {
+    let grantId=null;
+    const project=options.project ?? profile.folder;
+    if (options.writeGrant!==undefined) {
+      check(runner==="native" && scope.files==="write" && !options.writeApproval,"Review workspace permissions.");
+      checkWrite(db,agent,project,options.writeGrant,key,scope);
+      grantId=options.writeGrant;
+    } else if (scope.files==="write") {
       const approval = options.writeApproval;
-      check(approval?.taskId===taskId && approval.cwd===(options.project ?? profile.folder) && approval.prompt===prompt,
+      check(approval?.taskId===taskId && approval.cwd===project && approval.prompt===prompt,
         "Review and approve the repository, task and exact message for this workspace write.");
+      if (approval.remember===true) {
+        check(runner==="native","Project trust requires a direct native session.");
+        grantId=rememberWrites(db,agent,project,key,scope);
+      }
     }
     let model = retry?.model ?? profile.model;
     let {effort,reason} = route;
@@ -339,12 +353,18 @@ function enqueue(db, thread, members, prompt, source, now, request=randomUUID(),
       if (!effort && defaults.effort) { effort=defaults.effort; reason+=" · Personal effort"; }
     }
     insert.run(randomUUID(),thread,taskId,agent,request,prompt,source,now,profile.provider,model,
-      effort,reason,0,route.blocked ? "failed":"queued","",route.blocked || "",JSON.stringify(scope),profile.model,runner,key,controlRevision);
+      effort,reason,0,route.blocked ? "failed":"queued","",route.blocked || "",JSON.stringify(scope),profile.model,runner,key,controlRevision,grantId);
   }
 }
 
 function apply(db, body, now) {
   const {action} = body ?? {};
+  if (action==="decideCommand" && !cloud) return decideCommand(db,body,now);
+  if (action==="revokeWrite" && !cloud) {
+    const thread=field(body.thread,"agent",64,true);
+    revokeWrites(db,thread,field(body.project,"project",4096,true),field(body.writeGrant,"grant",64,true));
+    return thread;
+  }
   if (["intervene","renewControl","returnControl"].includes(action)) return changeControl(db,body,now);
   if (action==="addProject" || action==="revokeProject") {
     const thread = field(body.thread,"agent",64,true);
@@ -361,7 +381,10 @@ function apply(db, body, now) {
       }
       const project = grantProject(db,agent,folder,dataDir);
       ensureGeneral(db,thread,project);
-    } else revokeProject(db,thread,folder);
+    } else {
+      revokeWrites(db,thread,folder);
+      revokeProject(db,thread,folder);
+    }
     return thread;
   }
   if (action === "resetNative") {
@@ -435,6 +458,10 @@ function apply(db, body, now) {
       const pending = db.prepare("SELECT 1 FROM turns WHERE thread=? AND status IN ('queued','running') LIMIT 1");
       check(!pending.get(id) && !hasPendingDelegation(db,id) && !rooms.some(room=>pending.get(room.id)),
         "Finish or stop pending direct, delegated and group turns before switching projects.");
+    }
+    if (prev && (moved || prev.provider!==next.provider || prev.runner!==next.runner ||
+        JSON.stringify(prev.permissions)!==JSON.stringify(next.permissions))) {
+      for (const project of projectsFor(db,prev)) revokeWrites(db,id,project);
     }
     if (prev && (moved || prev.provider!==next.provider)) {
       invalidateSessions(db,id,prev.folder,now);
@@ -545,6 +572,7 @@ function acquire(db, owner, now) {
       ON CONFLICT(singleton) DO UPDATE SET owner=excluded.owner,seen=excluded.seen WHERE seen<=?`)
     .run(owner,now,now-leaseMs).changes) return false;
   db.exec("INSERT OR IGNORE INTO host(singleton) VALUES(1); UPDATE host SET memoryLimited=0");
+  db.exec("DELETE FROM command_reviews");
   for (const turn of db.prepare("SELECT taskId,permissions,runner FROM turns WHERE status='running'").all()) {
     if (turn.runner==="native") blockNative(db,turn.taskId);
     if (savedScope(turn).files==="write") finishWorktree(db,turn.taskId,"interrupted","");
@@ -573,7 +601,7 @@ function schedule(db, now) {
 // lock. Parallelism is opt-in via Native direct tasks. A room, routine,
 // delegated job or classic CLI turn still uses the original agent-wide lock.
 function candidate(db, now) {
-  return db.prepare(`${dispatchable} SELECT t.id AS job,t.taskId,t.thread,t.agent,t.provider,t.model,t.prompt,t.source,t.permissions,t.profileModel,t.runner,t.accountKey,a.* FROM eligible t JOIN agents a ON t.agent=a.id
+  return db.prepare(`${dispatchable} SELECT t.id AS job,t.taskId,t.thread,t.agent,t.provider,t.model,t.prompt,t.source,t.permissions,t.profileModel,t.runner,t.accountKey,t.writeGrant,a.* FROM eligible t JOIN agents a ON t.agent=a.id
     WHERE a.paused=0
     AND (a.runDay IS NOT ? OR json_extract(a.profile,'$.dailyLimit') IS NULL
       OR a.attempts < json_extract(a.profile,'$.dailyLimit'))
@@ -607,6 +635,7 @@ function verifyLaunch(db,agent,row) {
   verifyPermissions(scope,expected.scope);
   check(row.runner===expected.runner,"Session runner changed.");
   if (row.runner==="native") checkNative(db,row.taskId,row.accountKey);
+  if (row.writeGrant!=null) checkWrite(db,row.agent,row.project,row.writeGrant,row.accountKey,scope);
   checkServers(scope);
   check(agent.provider===row.provider && agent.model===(row.profileModel ?? row.model) &&
     (agent.model===row.model || (!agent.model && scope.config==="personal")),
@@ -712,6 +741,9 @@ async function perform(db, work, controller, runTurn, now) {
     }
     if (turn.runner==="native") {
       input.native = nativeSession(db,dataDir,project,input);
+      if (turn.permissions.files==="write") {
+        input.requestCommand=request=>requestCommand(db,input,request,now);
+      }
       // Destination and revision come from the claimed task, never the model.
       const revision=input.task.revision;
       input.onCheckpoint=patch=>{

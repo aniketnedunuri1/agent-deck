@@ -151,7 +151,7 @@ export async function runTurn(input) {
       ...["multi_agent","multi_agent_v2","daemon_auto_start","hooks","apps","plugins","shell_snapshot",
         "image_generation","browser_use","computer_use","memories","skill_mcp_dependency_install",
         "external_agent_memory_import","mcp_connection_sharing"].flatMap(name=>["--disable",name]),
-      "-c",'web_search="disabled"',"-c",'approval_policy="never"',"-c",'model_provider="openai"',
+      "-c",'web_search="disabled"',"-c",'model_provider="openai"',
       "-c","sandbox_workspace_write.network_access=false",
       "-c","sandbox_workspace_write.exclude_tmpdir_env_var=true","-c","sandbox_workspace_write.exclude_slash_tmp=true",
     ];

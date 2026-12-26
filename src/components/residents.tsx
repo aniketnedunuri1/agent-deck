@@ -16,7 +16,7 @@ import { Companion } from "./party";
 import { DelegationBar, HostPicker } from "./resident-delegation";
 import { canSend, SessionBar, tabController } from "./resident-sessions";
 import { ProjectBar } from "./resident-projects";
-import { PermissionFields, restricted, WorktreeDetails, WriteReview, type Review } from "./resident-permissions";
+import { CommandInbox, PermissionFields, ProjectTrust, restricted, WorktreeDetails, WriteReview, type Review } from "./resident-permissions";
 import { describeRoute, previewRoutes, providers, RateReply, RouteBar, RunDetails } from "./resident-routing";
 import { NativeSession, ProjectFacts, Remember, TaskBar } from "./resident-tasks";
 import { Tag } from "./tag";
@@ -422,6 +422,7 @@ function Conversation({ data, current, task, choose, chooseProject, edit, save, 
   const directCodex = agent?.provider === "codex" && data.personal && !helpers.has(task.id) ? agent : undefined;
   const runner = directCodex?.runner ?? "exec";
   const permissions = directCodex?.permissions ?? restricted;
+  const writeGrant = runner === "native" && permissions.files === "write" ? data.writeGrant : null;
   const blocked = runner === "native" && task.native?.state === "blocked";
   const personal = permissions.config === "personal" ? data.personal : null;
   const preview = previewRoutes(members, draft, task.reasoning, data.settings.cliOnly, permissions, personal ?? undefined, runner);
@@ -475,6 +476,9 @@ function Conversation({ data, current, task, choose, chooseProject, edit, save, 
     const operation = { action: "retry" as const, controlRevision: target?.control?.revision, id: turn.id, runner: turn.runner, permissions: turn.permissions };
     if (turn.permissions.files !== "write") return void save(operation);
     if (!target || !agent) return;
+    if (data.writeGrant && turn.runner === "native" && !helpers.has(target.id)) {
+      return void save({ ...operation, writeGrant: data.writeGrant });
+    }
     const writeApproval = { taskId: target.id, cwd: data.project ?? agent.folder, prompt: turn.prompt };
     setReview({ operation: { ...operation, writeApproval }, task: target, route: describeRoute(turn, turn.effort, turn.reason) });
   }
@@ -501,6 +505,7 @@ function Conversation({ data, current, task, choose, chooseProject, edit, save, 
       runner, reasoning: task.reasoning, permissions: local ? restricted : permissions,
       expectedPersonal: !local && personal ? { model: personal.model, effort: personal.effort } : undefined };
     if (!local && agent && permissions.files === "write") {
+      if (writeGrant) return submit({ ...operation, writeGrant });
       const writeApproval = { taskId, cwd: data.project ?? agent.folder, prompt };
       return setReview({ operation: { ...operation, writeApproval }, task, route: preview.labels[0] });
     }
@@ -540,6 +545,9 @@ function Conversation({ data, current, task, choose, chooseProject, edit, save, 
     {agent?.provider === "codex" && data.personal && data.project &&
       <ProjectBar key={JSON.stringify([agent.folder, agent.model, agent.permissions, agent.runner])}
         agent={agent} project={data.project} choose={chooseProject} save={save} busy={busy} />}
+    {agent && data.project && !!data.approvals?.length &&
+      <CommandInbox key={data.project} agent={agent} project={data.project} tasks={data.tasks} requests={data.approvals}
+        busy={busy} save={save} />}
     {!activity && <TaskBar data={data} task={task} busy={busy} save={save} jump={jump}
       choose={id => { follow.current = true; setSource(undefined); choose(id); }} />}
 
@@ -614,18 +622,24 @@ function Conversation({ data, current, task, choose, chooseProject, edit, save, 
             {agent.provider === "compatible" ? <><Cpu className="size-3.5" />Chat only</> :
               <span title={task.worktree?.path ?? data.project ?? agent.folder} className="flex min-w-0 items-center gap-1">
                 <Folder className="size-3.5 shrink-0" /><span className="truncate">{task.worktree ? "Worktree · " + task.worktree.path.split("/").pop() : !secondary && agent.folder.endsWith(agent.id) ? "Agent workspace" : (data.project ?? agent.folder).split("/").pop() || "/"}</span>
-                <span className="shrink-0">{permissions.files === "write" ? "· Review first" : "· Read only"}</span>
+                {writeGrant && data.project
+                  ? <ProjectTrust key={writeGrant} agent={agent} project={data.project} writeGrant={writeGrant} busy={busy} save={save} />
+                  : <span className="shrink-0">{permissions.files === "write" ? "· Review first" : "· Read only"}</span>}
               </span>}
             <span className="ml-auto shrink-0 font-mono" title={agent.dailyLimit === null ? "Runs today (UTC) · No daily limit" : "Runs used today (UTC)"}>
               {agent.runsToday}{agent.dailyLimit === null ? (agent.runsToday === 1 ? " run" : " runs") : "/" + agent.dailyLimit} today
             </span>
           </> : <span className="mr-auto flex min-w-0 items-center gap-1 truncate"><ChevronsRight className="size-4" />{members.length} replies per message</span>}
-          <Button type="submit" aria-label="Send message" title={!preview.local && permissions.files === "write" ? "Review workspace write" : "Send message"} size="icon" disabled={busy || !canSend(task) || !draft.trim() || !!preview.warning || (blocked && !preview.local)}><ArrowUp /></Button>
+          <Button type="submit" aria-label="Send message" title={!preview.local && !writeGrant && permissions.files === "write" ? "Review workspace write" : "Send message"} size="icon" disabled={busy || !canSend(task) || !draft.trim() || !!preview.warning || (blocked && !preview.local)}><ArrowUp /></Button>
         </div>
       </form>
     </div>}
     {review && <WriteReview review={review} busy={busy} cancel={() => setReview(undefined)}
-      approve={() => void submit(review.operation)} />}
+      trustAgent={agent?.runner === "native" && agent.permissions.files === "write" && data.personal &&
+        !helpers.has(review.task.id) && review.operation.runner === "native" ? agent.name : undefined}
+      approve={remember => void submit(remember
+        ? { ...review.operation, writeApproval: { ...review.operation.writeApproval, remember } }
+        : review.operation)} />}
   </section>;
 }
 

@@ -115,6 +115,7 @@ export type Delegation = {
   activity: string;
 };
 export type Snapshot = {
+  folderOnly: boolean;
   writeGrant: string | null;
   approvals: CommandApproval[];
   project: string | null;
@@ -133,7 +134,7 @@ export type Snapshot = {
 };
 type ExpectedRoute = Pick<Profile, "folder" | "provider" | "model" | "runner" | "permissions">;
 export type Action =
-  | { action: "revokeWrite"; thread: string; project: string; writeGrant: string }
+  | { action: "revokeWrite" | "limitFolder"; thread: string; project: string; writeGrant: string }
   | { action: "decideCommand"; thread: string; project: string; taskId: string; id: string; allow: boolean; controlRevision: number }
   | { action: "intervene" | "renewControl" | "returnControl"; thread: string; taskId: string; project: string; controlRevision: number }
   | { action: "addProject"; thread: string; folder: string; expectedRoute: ExpectedRoute }

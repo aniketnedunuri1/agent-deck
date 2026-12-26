@@ -1,5 +1,6 @@
 // One private stdio process per attempt. The durable unit is the Codex
 // thread, never a shared daemon or a terminal. Protocol checked on 0.180.0.
+import path from "node:path";
 import { spawn } from "node:child_process";
 import { realpathSync } from "node:fs";
 import { commandKind, ProviderLimitError } from "./agent-runner.mjs";
@@ -108,17 +109,31 @@ function itemActivity(item,completed,onActivity) {
   }
 }
 
-export async function runNative({agent,turn,signal,onActivity,onUsage,onCheckpoint,requestCommand,verifyLaunch,native,env,flags,prompt}) {
+export async function runNative({agent,turn,signal,onActivity,onUsage,onCheckpoint,requestCommand,folderOnly,runtime,verifyLaunch,native,env,flags,prompt}) {
   signal.throwIfAborted();
   verifyLaunch();
   const cwd = agent.folder;
   const write = agent.permissions.files==="write";
-  const review = write && turn.source==="user" && turn.thread===agent.id && typeof requestCommand==="function";
+  const review = !folderOnly && write && turn.source==="user" && turn.thread===agent.id && typeof requestCommand==="function";
   const approval = review ? {approvalPolicy:"on-request",approvalsReviewer:"user"} : {approvalPolicy:"never"};
   const home = realpathSync(/* turbopackIgnore: true */ env.CODEX_HOME);
   const args = ["app-server","--stdio","--forced-login-method","chatgpt","--strict-config",...flags];
   args.push("-c","approval_policy="+JSON.stringify(approval.approvalPolicy));
   if (review) args.push("-c",'approvals_reviewer="user"');
+  if (folderOnly) {
+    // Use the same named profile at startup, resume and turn start. Passing
+    // the legacy sandboxPolicy back would lose the read restrictions.
+    const bin=path.dirname(runtime?.node ?? process.execPath);
+    const npm=path.resolve(bin,"../lib/node_modules/npm");
+    const roots=[bin,npm,"/System/Library/OpenSSL"].map(p=>JSON.stringify(p)+'="read"');
+    // Codex's minimal macOS profile also exposes shared /tmp.
+    if (process.platform==="darwin") roots.push('"/private/tmp"="none"');
+    const fs=['":minimal"="read"','":project_roots"="write"',...roots].join(",");
+    args.push("-c",'default_permissions="deck"',"-c","permissions.deck.filesystem={"+fs+"}",
+      "-c","permissions.deck.network.enabled=false","-c","allow_login_shell=false",
+      "-c","shell_environment_policy.set.PATH="+JSON.stringify(bin+":/usr/bin:/bin"),
+      "-c","shell_environment_policy.set.TMPDIR="+JSON.stringify(cwd));
+  }
   const child=spawn("codex",args,{cwd:env.HOME,env,detached:true,stdio:["pipe","pipe","ignore"]});
   const closed=new Promise(resolve=>child.once("close",resolve));
   child.on("error",()=>child.stdout.destroy());
@@ -225,7 +240,7 @@ export async function runNative({agent,turn,signal,onActivity,onUsage,onCheckpoi
     }
     const previous=native.open({email:account.email,workspaceName:account.workspaceName,userId});
     checkpoint=taskCheckpoint(onCheckpoint,credentials.accessToken,previous);
-    const options={cwd,...approval,sandbox:write?"workspace-write":"read-only",
+    const options={cwd,...approval,...(folderOnly ? {permissions:"deck"} : {sandbox:write?"workspace-write":"read-only"}),
       modelProvider:"openai",model:turn.model || undefined};
     verifyLaunch();
     const result=previous
@@ -233,13 +248,17 @@ export async function runNative({agent,turn,signal,onActivity,onUsage,onCheckpoi
         "Codex thread unavailable. Start a fresh thread from the checkpoint.")
       : await request("thread/start",{...options,ephemeral:false,dynamicTools:checkpoint ? [checkpoint.tool] : undefined},"Cannot start a native Codex thread.");
     checkThread(result,previous,cwd,turn.model,write,approval);
+    if (folderOnly && (result.activePermissionProfile?.id!=="deck" || result.activePermissionProfile.extends!=null)) {
+      throw Error("Codex did not confirm folder isolation. No prompt was sent.");
+    }
     threadId=result.thread.id;
     native.bind(threadId,result.model);
     onActivity(previous ? "Resumed Codex thread" : "Started Codex thread");
     verifyLaunch();
+    if (folderOnly) prompt="Work only in this task folder. Run checks directly without escalation. For Next.js use npm run build -- --webpack because Turbopack needs sockets. TCP listeners and outside files are restricted. Report blocked checks once and continue with independent checks. Do not weaken tests or change isolation.\n\n"+prompt;
     if (review) prompt="Run routine commands in the sandbox first. If a necessary local check is blocked (for example, a test server needs loopback), request approval for the exact command from the worktree root using require_escalated. Never request a persistent rule or retry a denied command. All other restrictions still apply.\n\n"+prompt;
     if (checkpoint) prompt=checkpoint.instruction+"\n\n"+prompt;
-    const started=await request("turn/start",{threadId,cwd,...approval,sandboxPolicy:result.sandbox,
+    const started=await request("turn/start",{threadId,cwd,...approval,...(folderOnly ? {permissions:"deck"} : {sandboxPolicy:result.sandbox}),
       model:result.model,effort:turn.effort || undefined,input:[{type:"text",text:prompt,text_elements:[]}]},
       "Codex turn rejected. Check the model, effort and login before retrying.");
     turnId=started.turn?.id;

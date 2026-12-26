@@ -138,11 +138,11 @@ type ProjectAccess = {
   agent: Resident; project: string; busy: boolean; save: Save;
 };
 
-export function ProjectTrust({ agent, project, writeGrant, busy, save }: ProjectAccess & { writeGrant: string }) {
+export function ProjectTrust({ agent, project, folderOnly, writeGrant, busy, save }: ProjectAccess & { folderOnly: boolean; writeGrant: string }) {
   return <Dialog>
     <DialogTrigger asChild>
       <Button type="button" variant="ghost" size="xs" title="Manage automatic workspace writes">
-        <ShieldCheck />Trusted
+        <ShieldCheck />{folderOnly ? "Folder only" : "Trusted"}
       </Button>
     </DialogTrigger>
     <DialogContent className="max-h-[92dvh] overflow-y-auto wrap-anywhere">
@@ -151,6 +151,10 @@ export function ProjectTrust({ agent, project, writeGrant, busy, save }: Project
         <DialogDescription>{agent.name} can edit and test in isolated worktrees across direct tasks in this repository.</DialogDescription>
       </DialogHeader>
       <code className="text-xs">{project}</code>
+      {folderOnly ? <p>Codex commands use the task worktree and system tools. Network access and unsandboxed commands are disabled.</p>
+        : <Button variant="outline" disabled={busy} onClick={() => save({
+          action: "limitFolder", thread: agent.id, project, writeGrant,
+        })}>Limit commands to this folder</Button>}
       <p>Revoking trust stops pending work using this approval. Existing edits stay on disk. Future runs will ask first.</p>
       <DialogFooter>
         <DialogClose asChild><Button variant="ghost" disabled={busy}>Cancel</Button></DialogClose>

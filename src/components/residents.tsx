@@ -628,7 +628,7 @@ function Conversation({ data, current, task, choose, chooseProject, edit, save, 
               <span title={task.worktree?.path ?? data.project ?? agent.folder} className="flex min-w-0 items-center gap-1">
                 <Folder className="size-3.5 shrink-0" /><span className="truncate">{task.worktree ? "Worktree · " + task.worktree.path.split("/").pop() : !secondary && agent.folder.endsWith(agent.id) ? "Agent workspace" : (data.project ?? agent.folder).split("/").pop() || "/"}</span>
                 {writeGrant && data.project
-                  ? <ProjectTrust key={writeGrant} agent={agent} project={data.project} writeGrant={writeGrant} busy={busy} save={save} />
+                  ? <ProjectTrust folderOnly={data.folderOnly} key={writeGrant} agent={agent} project={data.project} writeGrant={writeGrant} busy={busy} save={save} />
                   : <span className="shrink-0">{permissions.files === "write" ? "· Review first" : "· Read only"}</span>}
               </span>}
             <span className="ml-auto shrink-0 font-mono" title={agent.dailyLimit === null ? "Runs today (UTC) · No daily limit" : "Runs used today (UTC)"}>

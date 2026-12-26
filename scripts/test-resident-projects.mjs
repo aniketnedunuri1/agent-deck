@@ -494,3 +494,33 @@ test("a disconnect while awaiting command approval clears the request without re
   assert.equal(calls("turn/start").length,1);
   assert.ok(calls(undefined).every(message=>message.result?.decision!=="accept"));
 });
+
+test("folder-only grants fence one project and reject escalation on resume",async t=>{
+  const {a,b,thread,mutate,state,task,last,send,add,calls,mode,run}=await fixture(t,{write:true});
+  add(b);
+  const prompt="check this repository";
+  send(a,prompt,{writeApproval:{taskId:task(a).id,cwd:a,prompt,remember:true}});
+  const writeGrant=state(a).writeGrant;
+  const limit={action:"limitFolder",thread,project:a,writeGrant};
+  assert.throws(()=>mutate({...limit,project:b}));
+  assert.throws(()=>mutate(limit));
+  mutate({action:"stop",id:last(a).id});
+  mutate(limit);
+  assert.equal(state(a).folderOnly,true);
+  assert.equal(state(b).folderOnly,false);
+  for (const type of ["command","command","missingProfile"]) {
+    mode(type);
+    send(a,"test",{writeGrant,writeApproval:undefined});
+    await run();
+    assert.equal(last(a).status,type==="missingProfile"?"failed":"completed",last(a).error);
+  }
+  assert.equal(calls("turn/start").length,2);
+  for (const method of ["thread/start","thread/resume","turn/start"]) {
+    for (const params of calls(method)) {
+      assert.equal(params.permissions,"deck");
+      assert.equal(params.approvalPolicy,"never");
+      assert.ok(!params.sandbox && !params.sandboxPolicy);
+    }
+  }
+  assert.deepEqual(calls(undefined).filter(m=>m.id==="cmd").map(m=>m.result.decision),["decline","decline"]);
+});

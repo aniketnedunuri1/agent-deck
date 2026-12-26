@@ -113,6 +113,7 @@ function open() {
   if (missing("turns","runner")) transaction(db,()=>installThreads(db));
   if (missing("turns","controllerRevision")) transaction(db,()=>installSessions(db));
   if (missing("turns","writeGrant")) transaction(db,()=>installApprovals(db));
+  db.exec("CREATE TABLE IF NOT EXISTS folder_limits(grantId TEXT PRIMARY KEY REFERENCES write_grants(id) ON DELETE CASCADE)");
   installProjects(db);
   initWorktrees(db);
   return db;
@@ -200,7 +201,8 @@ export function snapshot(thread,requestedProject,controller) {
       for (const turn of turns) turn.permissions = savedScope(turn);
       const writeGrant=direct && !cloud ? activeGrant(db,thread,project,accountKey) : null;
       const approvals=direct && online && !cloud ? pendingCommands(db,thread,project,now) : [];
-      return {writeGrant,approvals,project:direct ? project : null,personal:cloud ? null : personalDefaults(), host:hostInfo(), delegations, settings:settings(db), agents, rooms, turns, tasks, facts, online, capacity:{...counts,memoryLimited},
+      const folderOnly=!!writeGrant && !!db.prepare("SELECT 1 FROM folder_limits WHERE grantId=?").get(writeGrant);
+      return {folderOnly,writeGrant,approvals,project:direct ? project : null,personal:cloud ? null : personalDefaults(), host:hostInfo(), delegations, settings:settings(db), agents, rooms, turns, tasks, facts, online, capacity:{...counts,memoryLimited},
         expected: pending(db) || process.env.DECK_MANAGED_WORKER === "1"};
     }, true);
   } finally {
@@ -360,6 +362,15 @@ function enqueue(db, thread, members, prompt, source, now, request=randomUUID(),
 function apply(db, body, now) {
   const {action} = body ?? {};
   if (action==="decideCommand" && !cloud) return decideCommand(db,body,now);
+  if (action==="limitFolder" && !cloud) {
+    const {thread,project,writeGrant}=body;
+    check(writeGrant && activeGrant(db,thread,project,accountKey)===writeGrant,"Review the current project grant.");
+    check(!db.prepare(`SELECT 1 FROM turns t JOIN tasks k ON t.taskId=k.id
+      WHERE k.thread=? AND k.project=? AND t.status IN ('running','queued')`).get(thread,project),
+      "Finish or stop pending turns before limiting folder access.");
+    db.prepare("INSERT OR IGNORE INTO folder_limits VALUES(?)").run(writeGrant);
+    return thread;
+  }
   if (action==="revokeWrite" && !cloud) {
     const thread=field(body.thread,"agent",64,true);
     revokeWrites(db,thread,field(body.project,"project",4096,true),field(body.writeGrant,"grant",64,true));
@@ -742,7 +753,9 @@ async function perform(db, work, controller, runTurn, now) {
     if (turn.runner==="native") {
       input.native = nativeSession(db,dataDir,project,input);
       if (turn.permissions.files==="write") {
-        input.requestCommand=request=>requestCommand(db,input,request,now);
+        input.folderOnly=!!db.prepare(`SELECT 1 FROM folder_limits l JOIN write_grants g ON l.grantId=g.id
+          WHERE g.agent=? AND g.project=?`).get(turn.agent,project);
+        if (!input.folderOnly) input.requestCommand=request=>requestCommand(db,input,request,now);
       }
       // Destination and revision come from the claimed task, never the model.
       const revision=input.task.revision;

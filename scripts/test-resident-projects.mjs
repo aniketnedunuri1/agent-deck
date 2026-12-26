@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -318,4 +318,49 @@ test("a resumed engineering task syncs, selects Node and prepares local npm depe
   assert.match(last(a).error,/No matching Node/);
   assert.equal(calls("turn/start").length,2);
   assert.equal(task(a).native.state,"ready");
+});
+
+test("native resume isolates only Codex's trust marker for the verified Git root",async t=>{
+  const {a,b,send,run,task,last,calls,add}=await fixture(t,{write:true});
+  const linked=join(process.env.HOME,"approved linked project");
+  execFileSync("git",["worktree","add","--detach",linked,"HEAD"],{cwd:a,stdio:"pipe"});
+  // Start from a linked source, as when the operator uses a PR worktree.
+  const project=linked;
+  add(project);
+  const native=join(process.env.DECK_RESIDENTS_DIR,"local","native");
+  const marker=dir=>'[projects."'+dir+'"]\ntrust_level = "trusted"\n';
+  send(project,"first");
+  await run();
+  assert.equal(last(project).status,"completed",last(project).error);
+  const home=join(native,readdirSync(native)[0]);
+  const config=join(home,".codex","config.toml");
+  const thread=calls("thread/start").length;
+  for (const value of [marker(b),marker(a)+'model = "private_setting"\n',marker(a)+marker(b),'broken = "private_setting']) {
+    writeFileSync(config,value);
+    send(project,"verify");
+    await run();
+    assert.match(last(project).error,/Unexpected config.toml/);
+    assert.doesNotMatch(last(project).error,/private_setting/);
+    assert.equal(readFileSync(config,"utf8"),value);
+    assert.equal(task(project).native.state,"ready");
+  }
+  rmSync(config);
+  symlinkSync(join(a,".codex/config.toml"),config);
+  send(project,"link");
+  await run();
+  assert.match(last(project).error,/Unexpected config.toml/);
+  rmSync(config);
+  assert.equal(calls("turn/start").length,1);
+  for (let i=0;i<2;i++) {
+    writeFileSync(config,marker(a),{mode:0o600});
+    send(project,"continue");
+    await run();
+    assert.equal(last(project).status,"completed",last(project).error);
+    assert.equal(existsSync(config),false);
+    assert.equal(calls("thread/resume").at(-1).threadId,calls("turn/start")[0].threadId);
+  }
+  assert.equal(calls("thread/start").length,thread);
+  assert.equal(calls("turn/start").length,3);
+  assert.equal(readdirSync(home).filter(name=>name.startsWith("project-trust-")).length,1);
+  assert.match(readFileSync(join(a,".codex/config.toml"),"utf8"),/mcp_servers/);
 });

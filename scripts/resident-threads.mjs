@@ -2,8 +2,10 @@
 // native thread ID. No client or outbound assignment can select one.
 import { createHash } from "node:crypto";
 import { hostname } from "node:os";
-import { lstatSync, mkdirSync, realpathSync } from "node:fs";
+import { lstatSync, mkdirSync, readFileSync, realpathSync, renameSync } from "node:fs";
 import path from "node:path";
+import { parse } from "smol-toml";
+import { projectTrustRoot } from "./resident-worktree.mjs";
 import { nativeCredentials } from "./resident-codex.mjs";
 
 const digest = value=>createHash("sha256").update(JSON.stringify(value)).digest("hex");
@@ -50,6 +52,33 @@ export function blockNative(db,taskId) {
     WHERE taskId=? AND state='ready'`).run(taskId);
 }
 
+// App Server writes this marker when starting a workspace-write thread.
+// Move only its single, task-related entry out of the configuration search
+// path before restarting the process. Never grant trust from a previous run.
+function isolateTrustMarker(home,cwd) {
+  const file = path.join(home,".codex","config.toml");
+  const stat = lstatSync(/* turbopackIgnore: true */ file,{throwIfNoEntry:false});
+  if (!stat) return;
+  const invalid = "Unexpected config.toml in the private native session directory. Check the task configuration before retrying.";
+  if (!stat.isFile() || stat.nlink!==1 || stat.size>16384) throw Error(invalid);
+  try {
+    const data = readFileSync(/* turbopackIgnore: true */ file);
+    const config = parse(data.toString("utf8"));
+    const [dir] = Object.keys(config.projects ?? {});
+    if (!dir || JSON.stringify(config)!==JSON.stringify({projects:{[dir]:{trust_level:"trusted"}}}) ||
+        (dir!==cwd && dir!==projectTrustRoot(cwd))) throw Error();
+    // Only replace an identical backup, never follow an existing link.
+    const backup = path.join(home,"project-trust-"+createHash("sha256").update(data).digest("hex")+".toml");
+    const prev = lstatSync(/* turbopackIgnore: true */ backup,{throwIfNoEntry:false});
+    if (prev && (!prev.isFile() || prev.size!==stat.size ||
+        !readFileSync(/* turbopackIgnore: true */ backup).equals(data))) throw Error();
+    renameSync(/* turbopackIgnore: true */ file,backup);
+  } catch {
+    // Parser diagnostics can contain secrets.
+    throw Error(invalid);
+  }
+}
+
 export function nativeSession(db,root,project,{turn,agent,verifyLaunch}) {
   const {taskId} = turn;
   const {accountKey:key} = db.prepare("SELECT accountKey FROM turns WHERE id=?").get(turn.id);
@@ -61,11 +90,12 @@ export function nativeSession(db,root,project,{turn,agent,verifyLaunch}) {
     mkdirSync(/* turbopackIgnore: true */ dir,{recursive:true,mode:0o700});
     if (realpathSync(/* turbopackIgnore: true */ dir)!==dir) throw Error("Invalid native session directory.");
   }
-  for (const name of ["config.toml","auth.json","hooks.json","rules"]) {
+  for (const name of ["auth.json","hooks.json","rules"]) {
     if (lstatSync(/* turbopackIgnore: true */ path.join(home,".codex",name),{throwIfNoEntry:false})) {
       throw Error("Unexpected configuration in the private native session directory.");
     }
   }
+  isolateTrustMarker(home,agent.folder);
   const saved = db.prepare("SELECT * FROM native_sessions WHERE taskId=?").get(taskId);
   let binding;
   return {

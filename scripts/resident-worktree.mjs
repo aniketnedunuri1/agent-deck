@@ -51,6 +51,15 @@ function repository(cwd) {
   return {common:canonical(path.resolve(cwd,common)),admin,head,branch};
 }
 
+// Codex records the main checkout for linked worktrees, even when the
+// approved source is itself a linked worktree. This is never a launch path.
+export function projectTrustRoot(cwd) {
+  try {
+    const common = canonical(path.resolve(cwd,git(cwd,["rev-parse","--git-common-dir"])));
+    if (path.basename(common)===".git") return path.dirname(common);
+  } catch { /* A direct read-only project may have no Git metadata. */ }
+}
+
 function marker(file) {
   const stat = lstatSync(/* turbopackIgnore: true */ file);
   if (!stat.isFile() || stat.size>8192) throw Error("Invalid worktree metadata.");

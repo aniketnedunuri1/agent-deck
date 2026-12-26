@@ -14,7 +14,9 @@ function repo(folder, label) {
   const git=(...args)=>execFileSync("git",args,{cwd:folder,stdio:"pipe"});
   git("init","-q");
   writeFileSync(join(folder,"README"),label+"\n");
-  git("add","README");
+  mkdirSync(join(folder,".codex"));
+  writeFileSync(join(folder,".codex/config.toml"),'[mcp_servers.fixture]\nurl="http://127.0.0.1:1/mcp"\n');
+  git("add","README",".codex/config.toml");
   git("-c","user.name=Fixture","-c","user.email=test@example.invalid","commit","-qm","initial");
   writeFileSync(join(folder,"README"),"uncommitted "+label+"\n");
 }
@@ -104,6 +106,8 @@ test("one Forge edits two repositories concurrently, retains stopped edits and r
     assert.equal(readFileSync(join(folder,"README"),"utf8"),"uncommitted "+label+"\n");
     assert.equal(readFileSync(join(tree.path,"README"),"utf8"),label+"\n");
     assert.ok(!existsSync(join(folder,"native-edit.txt")));
+    assert.ok(existsSync(join(folder,".codex/config.toml")));
+    assert.ok(!existsSync(join(tree.path,".codex/config.toml")));
   }
   const turnA=calls("turn/start").find(c=>c.cwd===alpha.path);
   const turnB=calls("turn/start").find(c=>c.cwd===beta.path);

@@ -133,3 +133,30 @@ test("refuse substituted Git metadata before previewing or reusing a workspace",
   writeFileSync(path.join(admin,"config.worktree"),"[core]\nworktree = "+cwd);
   assert.throws(()=>validateWorktree(db,"one",cwd,root),/missing or changed/);
 });
+
+test("retry isolates a previously checked-out config but preserves modified files and symlinks",t=>{
+  const {db,git,root,cwd,temp} = fixture(t);
+  const name = ".codex/config.toml";
+  const content = '[mcp_servers.fixture]\nurl="http://127.0.0.1:1/mcp"\n';
+  mkdirSync(path.join(cwd,".codex"));
+  writeFileSync(path.join(cwd,name),content);
+  git(cwd,"add",name);
+  git(cwd,"-c","user.name=Fixture","-c","user.email=fixture@example.invalid","commit","-m","config");
+  const tree = prepareWorktree(db,"one",cwd,root);
+  const file = path.join(tree,name);
+  assert.equal(existsSync(file),false);
+  assert.equal(git(tree,"status","--porcelain"),"");
+  git(tree,"update-index","--no-skip-worktree",name);
+  git(tree,"restore","--",name);
+  writeFileSync(file,"changed");
+  prepareWorktree(db,"one",cwd,root);
+  assert.equal(readFileSync(file,"utf8"),"changed");
+  writeFileSync(file,content);
+  prepareWorktree(db,"one",cwd,root);
+  assert.equal(existsSync(file),false);
+  assert.equal(git(tree,"status","--porcelain"),"");
+  renameSync(path.join(tree,".codex"),path.join(temp,"prior"));
+  symlinkSync(path.join(cwd,".codex"),path.join(tree,".codex"));
+  prepareWorktree(db,"one",cwd,root);
+  assert.equal(readFileSync(path.join(cwd,name),"utf8"),content);
+});

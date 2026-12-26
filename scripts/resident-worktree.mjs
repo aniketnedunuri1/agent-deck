@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync } from "node:fs";
 import path from "node:path";
 import { redactSecrets } from "./resident-codex.mjs";
 
@@ -78,12 +78,39 @@ export function validateWorktree(db,taskId,cwd,root) {
   return verify(row,cwd,path.join(canonical(root),"worktrees"));
 }
 
+// Omit only an unchanged, tracked project config in a verified detached
+// checkout. Never load its plugins/MCP, touch the source checkout or discard
+// edits on retry. Leave other layers to the provider's fail-closed check.
+function omitProjectConfig(dir,base) {
+  const name = ".codex/config.toml";
+  const file = path.join(dir,name);
+  const stat = lstatSync(/* turbopackIgnore: true */ file,{throwIfNoEntry:false});
+  if (!stat?.isFile() || canonical(file)!==file) return;
+  const entry = git(dir,["ls-tree",base,"--",name]);
+  const blob = /^100644 blob ([a-f0-9]+)\t/.exec(entry)?.[1];
+  if (!blob || (stat.mode & 0o111) ||
+      git(dir,["ls-files","--stage","--",name])!==`100644 ${blob} 0\t${name}` ||
+      git(dir,["hash-object","--no-filters","--",name])!==blob) return;
+  // The per-worktree index keeps the omission out of status and commits.
+  // Retain the original outside the checkout even if a concurrent edit races us.
+  const saved = mkdtempSync(path.join(path.dirname(dir),".project-config-"));
+  git(dir,["update-index","--skip-worktree","--",name]);
+  try {
+    renameSync(/* turbopackIgnore: true */ file,path.join(saved,"config.toml"));
+  } catch {
+    git(dir,["update-index","--no-skip-worktree","--",name]);
+    throw Error("Unable to isolate the task’s Codex configuration.");
+  }
+}
+
 export function prepareWorktree(db,taskId,cwd,root) {
   if (!db.prepare("SELECT 1 FROM tasks WHERE id=? AND project=?").get(taskId,cwd)) {
     throw Error("Task does not belong to this repository.");
   }
-  if (getWorktree(db,taskId)) {
+  const existing = getWorktree(db,taskId);
+  if (existing) {
     const dir = validateWorktree(db,taskId,cwd,root);
+    omitProjectConfig(dir,existing.base);
     db.prepare("UPDATE resident_worktrees SET state='running' WHERE taskId=?").run(taskId);
     return dir;
   }
@@ -102,6 +129,7 @@ export function prepareWorktree(db,taskId,cwd,root) {
   verify({project:cwd,path:dir,admin,base},cwd,parent,source);
   db.prepare(`INSERT INTO resident_worktrees(taskId,project,path,admin,base,state)
     VALUES(?,?,?,?,?,'running')`).run(taskId,cwd,dir,admin,base);
+  omitProjectConfig(dir,base);
   return dir;
 }
 

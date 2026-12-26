@@ -60,6 +60,8 @@ Implemented on `feature/resident-permissions` from `a200706` after PR #11. See t
 
 - [ ] Build a shared desktop and mobile inbox for supported Codex approvals. Show the agent, task, target and exact action. Bind each decision to one pending request. Reject stale, revoked and duplicate approvals. Verify denial, disconnect and recovery.
 - [ ] Offer read-only access, isolated worktrees and explicitly approved direct checkout editing. Show existing edits and warn about conflicts before direct writes. Keep worktrees the default for parallel edits. Verify personal MCP, skills and plugins individually. Disable actions that cannot honor review. Require separate approval for external actions and delivery.
+- [ ] Automate Git worktree management. Let the operator select a repository once. Create a task branch and isolated worktree from the intended base (normally `main`), then reuse them across restarts. Sync with the base branch when safe, respecting network approvals. Pause on conflicts or unexpected changes. Preserve the operator’s checkout and unrelated work.
+- [ ] Prepare a pull request from the tested changes. Require explicit approval before pushing or opening the PR and separate approval before merging. After merge or task closure, automatically clean up only Agent Deck’s own worktrees and branches when all work is safely preserved. Test dirty files, unpushed commits, concurrent tasks, interrupted cleanup and recovery.
 
 #### 5.6.5 — Context-aware routing
 

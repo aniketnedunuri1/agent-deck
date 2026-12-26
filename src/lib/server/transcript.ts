@@ -9,6 +9,7 @@ const cap = (s: string, n = 4000) => (s.length > n ? s.slice(0, n) + `\n… (${s
 function toolInputSummary(name: string, input: any): string {
   if (input == null) return "";
   if (typeof input === "string") return input;
+  if (name === "Skill" && typeof input.skill === "string") return input.skill;
   const pick = input.command ?? input.cmd ?? input.file_path ?? input.path ?? input.pattern ?? input.url ?? input.query ?? input.description;
   if (typeof pick === "string") return pick;
   return JSON.stringify(input, null, 2);
@@ -66,23 +67,33 @@ function parseClaude(entries: any[], includeSidechain: boolean): ChatItem[] {
     const ts = e.timestamp ? Date.parse(e.timestamp) : undefined;
     const content = e.message?.content;
     if (e.type === "user") {
-      if (typeof content === "string") {
-        if (e.isMeta || content.startsWith("<local-command-caveat") || content.startsWith("<system-reminder")) continue;
-        const cmd = content.match(/<command-name>([^<]+)<\/command-name>/);
-        out.push({ kind: "user", messageId: e.uuid, text: cmd ? cmd[1] : content, ts });
-      } else if (Array.isArray(content)) {
-        // One bubble per message: image placeholders first, then the typed text.
-        const parts: string[] = [];
-        let images = 0;
-        for (const b of content) {
-          if (b.type === "text" && !e.isMeta && !b.text.startsWith("<system-reminder") && !b.text.startsWith("Base directory for this skill"))
-            parts.push(b.text);
-          else if (b.type === "image") images++;
-          else if (b.type === "tool_result") out.push({ kind: "result", callId: b.tool_use_id, toolError: b.is_error === true, text: cap(resultText(b.content), 3000), ts });
+      const blocks = typeof content === "string" ? [{ type: "text", text: content }] : content;
+      if (!Array.isArray(blocks)) continue;
+      const parts: string[] = [];
+      let images = 0;
+      let skill: string | undefined;
+      for (const b of blocks) {
+        if (b.type === "tool_result") {
+          out.push({ kind: "result", callId: b.tool_use_id, toolError: b.is_error === true, text: cap(resultText(b.content), 3000), ts });
+        } else if (b.type === "image") images++;
+        else if (b.type === "text") {
+          const body = b.text.trimStart();
+          if (body.startsWith("Base directory for this skill")) {
+            skill = body.split("\n", 1)[0].trim().replace(/\/+$/, "").split("/").pop();
+            continue;
+          }
+          if (e.isMeta || /^<(system-reminder|local-command-)/.test(body)) continue;
+          const command = body.startsWith("<command-") && body.match(/<command-name>([^<]+)<\/command-name>/);
+          if (command) {
+            const args = body.match(/<command-args>([\s\S]*?)<\/command-args>/)?.[1];
+            parts.push([command[1], args].filter(Boolean).join(" "));
+          } else parts.push(b.text);
         }
-        const text = imagePrompt(parts, images).trim();
-        if (text) out.push({ kind: "user", messageId: e.uuid, text, ts });
       }
+      const text = imagePrompt(parts, images).trim();
+      if (text) out.push({ kind: "user", messageId: e.uuid, text, ts });
+      if (skill && !out.slice(-2).some(item => item.callId && item.name === "Skill" && item.text === skill))
+        out.push({ kind: "tool", name: "Skill", text: skill, ts });
     } else if (e.type === "assistant" && Array.isArray(content)) {
       for (const b of content) {
         if (b.type === "text" && b.text.trim()) out.push({ kind: "assistant", finalReply: e.message?.stop_reason === "end_turn", text: b.text, ts });
@@ -102,17 +113,24 @@ function parseCodex(entries: any[]): ChatItem[] {
     if (p.type === "message" && (p.role === "user" || p.role === "assistant")) {
       const parts: string[] = [];
       let images = 0;
+      const skills: string[] = [];
       for (const block of p.content ?? []) {
+        if (p.role === "user" && block.text?.trimStart().startsWith("<skill>")) {
+          const name = block.text.match(/<name>([^<]+)<\/name>/)?.[1]?.trim();
+          if (name) skills.push(name);
+          continue;
+        }
         // Codex logs project instructions as user input alongside the environment.
         if (p.role === "user" && typeof block.text === "string" &&
             /^# AGENTS\.md instructions for [^\n]+\n\s*<INSTRUCTIONS>/.test(block.text.trimStart())) continue;
         if (p.role === "user" && block.type === "input_image") images++;
         else if (typeof block.text === "string" && !(p.role === "user" && /^<\/?image(?:\s[^>]*)?>$/.test(block.text.trim())))
-          parts.push(block.text);
+          parts.push(p.role === "user" ? block.text.replace(/\[(\$[\w.:-]+)\]\([^\n)]*\/SKILL\.md\)/g, "$1") : block.text);
       }
       const text = imagePrompt(parts, images);
-      if (!text.trim() || (p.role === "user" && /^<(?:environment_context|permissions instructions|skills_instructions|user_instructions|turn_aborted|subagent_notification)(?:[ >])/.test(text.trimStart()))) continue;
-      out.push({ kind: p.role, messageId: p.id, finalReply: p.phase === "final_answer", text, ts });
+      if (text.trim() && !(p.role === "user" && /^<(?:environment_context|permissions instructions|skills_instructions|user_instructions|turn_aborted|subagent_notification)(?:[ >])/.test(text.trimStart())))
+        out.push({ kind: p.role, messageId: p.id, finalReply: p.phase === "final_answer", text, ts });
+      for (const name of skills) out.push({ kind: "tool", name: "Skill", text: name, ts });
     } else if (p.type === "function_call" || p.type === "custom_tool_call" || p.type === "local_shell_call") {
       let input: any = p.arguments ?? p.input ?? p.action;
       if (typeof input === "string") {

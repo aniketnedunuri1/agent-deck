@@ -5,7 +5,7 @@ import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
 import { transcriptPaths } from "@/lib/transcript-paths";
 import remarkGfm from "remark-gfm";
 import { toast } from "sonner";
-import { ArrowUp, ChevronRight, Copy, Hash, History, Image as ImageIcon, ImagePlus, Link2, Loader2, OctagonX, SquareArrowOutUpRight, Wrench, X } from "lucide-react";
+import { ArrowUp, Sparkles, ChevronRight, Copy, Hash, History, Image as ImageIcon, ImagePlus, Link2, Loader2, OctagonX, SquareArrowOutUpRight, Wrench, X } from "lucide-react";
 import { RenameChat } from "./rename-session";
 import { SessionGraph } from "./session-graph";
 import { ShipProject } from "./ship-project";
@@ -13,7 +13,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Textarea } from "@/components/ui/textarea";
+import { PromptInput, PromptText } from "./prompt-input";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { AgentMark, StatusPill } from "@/components/deck";
 import { act, ago, refocusApp, shortPath, DISPLAY, displayState, type ClientSession } from "@/lib/client";
@@ -31,12 +31,14 @@ export function SessionDetail({
   now,
   onClose,
   onChanged,
+  onRead,
 }: {
   session: ClientSession;
   home: string;
   now: number;
   onClose: () => void;
   onChanged: () => void;
+  onRead: () => void;
 }) {
   const [items, setItems] = React.useState<ChatItem[] | null>(null);
   const [draft, setDraft] = React.useState(() => drafts.get(s.key) ?? "");
@@ -52,7 +54,9 @@ export function SessionDetail({
   const pinned = React.useRef(true);
   const fileInput = React.useRef<HTMLInputElement>(null);
   const agent = agentInfo(s.agent);
+  const canResume = !s.live && !!agent.resume && !!s.sessionId;
   const canMessage = s.live && !!s.terminalId;
+  const resuming = canResume && pending.some(p => now - p.at < 15_000);
 
   const loadTranscript = React.useCallback(async () => {
     if (!s.hasTranscript) return;
@@ -123,7 +127,7 @@ export function SessionDetail({
   };
 
   const uploading = attachments.some((a) => !a.path);
-  const canSend = canMessage && !sending && !uploading && (!!draft.trim() || attachments.length > 0);
+  const canSend = (canMessage || (canResume && !resuming && !attachments.length)) && !sending && !uploading && (!!draft.trim() || attachments.length > 0);
 
   const send = async () => {
     if (!canSend || sendLock.current) return;
@@ -135,7 +139,10 @@ export function SessionDetail({
     setSending(true);
     pinned.current = true;
     setPending((current) => [...current, p]);
-    const ok = await run({ action: "send", terminalId: s.terminalId, text, images: atts.map((a) => a.path) });
+    const ok = canResume
+      ? await run({ action: "resume", prompt: text })
+      : await run({ action: "send", text, images: atts.map((a) => a.path) });
+    if (ok && canResume) refocusApp();
     if (ok) {
       setPending((current) => current.map((message) => message.id === p.id ? { ...message, sending: false } : message));
       if (drafts.get(s.key) === text) drafts.delete(s.key);
@@ -151,6 +158,9 @@ export function SessionDetail({
   return (
     <section
       className="relative flex w-full min-w-0 flex-col border-l lg:w-[52%] lg:max-w-3xl lg:shrink-0"
+      onPointerDown={onRead}
+      onKeyDownCapture={onRead}
+      onWheel={onRead}
       onDragEnter={(e) => {
         if (!canMessage || !e.dataTransfer.types.includes("Files")) return;
         dragDepth.current++;
@@ -223,7 +233,7 @@ export function SessionDetail({
               <TooltipContent>Press Esc in that terminal</TooltipContent>
             </Tooltip>
           )}
-          {!s.live && agent.resume && s.sessionId && (
+          {canResume && !resuming && !sending && (
             <Button variant="ghost" size="sm" className="text-muted-foreground" onClick={async () => {
                 if (await run({ action: "resume" }, "Resuming…")) refocusApp();
               }}>
@@ -339,9 +349,9 @@ export function SessionDetail({
         </div>
       </div>
 
-      {s.live && (
+      {(s.live || canResume) && (
         <div className="shrink-0 border-t p-3">
-          {!s.terminalId && <LinkTerminal session={s} onLinked={onChanged} />}
+          {s.live && !s.terminalId && <LinkTerminal session={s} onLinked={onChanged} />}
           <div className="rounded-lg border bg-background focus-within:ring-2 focus-within:ring-ring/30">
             {attachments.length > 0 && (
               <div className="flex flex-wrap gap-2 px-3 pt-3">
@@ -362,7 +372,7 @@ export function SessionDetail({
                 ))}
               </div>
             )}
-            <Textarea
+            <PromptInput agent={s.agent} sessionKey={s.key}
               value={draft}
               onChange={(e) => {
                 const value = e.target.value;
@@ -383,9 +393,9 @@ export function SessionDetail({
                   send();
                 }
               }}
-              disabled={!canMessage}
+              aria-label={`Message ${agent.label}`}
               readOnly={sending}
-              placeholder={canMessage ? `Message ${agent.label}…` : "Link this session's Ghostty tab above to message it"}
+              placeholder={`Message ${agent.label}…`}
               className="max-h-40 min-h-[44px] resize-none border-0 bg-transparent shadow-none focus-visible:ring-0 dark:bg-transparent"
             />
             <div className="flex items-center gap-1 px-2 pb-2">
@@ -416,7 +426,8 @@ export function SessionDetail({
                 <TooltipContent>Attach images — or drag them in / paste</TooltipContent>
               </Tooltip>
               <span className="text-xs text-muted-foreground">
-                <kbd>⏎</kbd> send · <kbd>⇧⏎</kbd> newline
+                {resuming ? "Resuming conversation…" : canResume ? "Enter to resume and send" :
+                  !canMessage ? "Link the tab above to send" : <><kbd>⏎</kbd> send · <kbd>⇧⏎</kbd> newline</>}
               </span>
               <Button size="icon-sm" className="ml-auto" disabled={!canSend} onClick={send} aria-label="Send">
                 <ArrowUp className="size-4" />
@@ -446,7 +457,7 @@ function UserBubble({ text }: { text: string }) {
           ))}
         </div>
       )}
-      {body && <p className="whitespace-pre-wrap break-words">{body}</p>}
+      {body && <p className="whitespace-pre-wrap break-words"><PromptText text={body} /></p>}
     </div>
   );
 }
@@ -520,7 +531,7 @@ function PendingBubble({ p, hasTranscript }: { p: Pending; hasTranscript: boolea
             ))}
           </div>
         )}
-        {p.text && <p className="whitespace-pre-wrap break-words">{p.text}</p>}
+        {p.text && <p className="whitespace-pre-wrap break-words"><PromptText text={p.text} /></p>}
       </div>
       <span className="text-[11px] text-muted-foreground">{p.sending ? "Sending…" : hasTranscript ? "Sent to Ghostty · awaiting transcript" : "Sent to Ghostty"}</span>
     </div>
@@ -539,6 +550,7 @@ function Prop({ label, children }: { label: string; children: React.ReactNode })
 /** Group each tool call with its result so the chat reads as conversation, not a log. */
 function Transcript({ items, session, pending }: { items: ChatItem[]; session: ClientSession; pending: Pending[] }) {
   const blocks: ({ type: "pending"; message: Pending } | { type: "msg"; item: ChatItem } | { type: "tools"; calls: { call: ChatItem; result?: ChatItem }[] })[] = [];
+  const byId = new Map<string, { call: ChatItem; result?: ChatItem }>();
   let nextPending = 0;
   for (const it of items) {
     while (nextPending < pending.length && it.ts != null && pending[nextPending].at <= it.ts) {
@@ -546,13 +558,13 @@ function Transcript({ items, session, pending }: { items: ChatItem[]; session: C
     }
     const last = blocks[blocks.length - 1];
     if (it.kind === "tool") {
-      if (last?.type === "tools") last.calls.push({ call: it });
-      else blocks.push({ type: "tools", calls: [{ call: it }] });
+      const entry = { call: it };
+      if (it.callId) byId.set(it.callId, entry);
+      if (last?.type === "tools" && it.name !== "Skill" && last.calls[0].call.name !== "Skill") last.calls.push(entry);
+      else blocks.push({ type: "tools", calls: [entry] });
     } else if (it.kind === "result") {
-      if (last?.type === "tools") {
-        const open = last.calls.find((c) => !c.result);
-        if (open) open.result = it;
-      }
+      const open = it.callId ? byId.get(it.callId) : last?.type === "tools" && last.calls.find(c => !c.result);
+      if (open) open.result = it;
     } else blocks.push({ type: "msg", item: it });
   }
   for (const message of pending.slice(nextPending)) blocks.push({ type: "pending", message });
@@ -578,6 +590,16 @@ function Transcript({ items, session, pending }: { items: ChatItem[]; session: C
 
 function ToolGroup({ calls }: { calls: { call: ChatItem; result?: ChatItem }[] }) {
   const [open, setOpen] = React.useState(false);
+  const skill = calls[0].call;
+  if (skill.name === "Skill") {
+    return (
+      <div className="flex items-center gap-1.5 px-1.5 text-xs text-muted-foreground">
+        <Sparkles className="size-3.5 shrink-0 text-blue-500" />
+        {calls[0].result?.toolError ? "Skill failed" : "Invoked skill"}
+        <span className="truncate rounded bg-blue-500/10 px-1.5 py-0.5 font-medium text-blue-700 dark:text-blue-300">{skill.text}</span>
+      </div>
+    );
+  }
   // MCP tools are named "mcp__server__tool"; the last part is the readable bit.
   const names = [...new Set(calls.map((c) => (c.call.name ?? "").split("__").pop()))].slice(0, 4).join(", ");
   return (

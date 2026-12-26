@@ -69,3 +69,7 @@ export function displayState(s: Session, now: number) {
   if ((state === "waiting" || state === "completed") && s.finishedAt && now >= s.finishedAt && now - s.finishedAt < 30_000) return "done";
   return state;
 }
+
+export function hasUnreadReply(s: Session, seen?: number) {
+  return s.live && sessionState(s) === "waiting" && !!s.finishedAt && s.finishedAt !== seen;
+}

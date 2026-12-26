@@ -9,7 +9,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Textarea } from "@/components/ui/textarea";
+import { PromptInput } from "./prompt-input";
 import { resolveMode, previewUrl } from "../../scripts/qa-plan.mjs";
 import { reviewModes, teamAgents, type ReviewMode, type TeamAgent } from "@/lib/teams";
 import { teamRequest } from "./team-tasks";
@@ -142,7 +142,7 @@ export function NewSessionDialog({
             <Toggle checked={team} change={setTeam}><span className="sr-only">Add </span>Reviewer</Toggle>
           </DialogHeader>
           <div className="min-h-0 space-y-4 overflow-y-auto px-5 py-4">
-          <Textarea
+          <PromptInput agent={agent}
             id="prompt"
             aria-label={team ? "Team task" : "First message (optional)"}
             required={team}

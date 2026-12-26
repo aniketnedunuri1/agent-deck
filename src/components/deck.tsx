@@ -44,11 +44,11 @@ import { Tag } from "@/components/tag";
 import { CommandMenu } from "@/components/command-menu";
 import { NewSessionDialog } from "@/components/new-session-dialog";
 import { SessionDetail } from "@/components/session-detail";
-import { act, ago, shortPath, DISPLAY, displayState, sessionState, type ClientSession } from "@/lib/client";
+import { act, ago, shortPath, DISPLAY, displayState, sessionState, hasUnreadReply, type ClientSession } from "@/lib/client";
 import { AGENTS, agentInfo, type AgentId } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
-type Filter = { status: ReturnType<typeof sessionState> | "all" | "live"; agent: AgentId | "all" };
+type Filter = { status: ReturnType<typeof sessionState> | "all" | "live" | "unread"; agent: AgentId | "all" };
 type Meta = { installed: AgentId[]; recentDirs: string[]; home: string };
 
 const STATUS_ICONS: Record<keyof typeof DISPLAY, React.ComponentType<{ className?: string }>> = {
@@ -61,7 +61,14 @@ const STATUS_ICONS: Record<keyof typeof DISPLAY, React.ComponentType<{ className
 
 const visibleRowSelector = ".party-list > .party-card .party-row, .session-folder[open] .party-row";
 
+const readKey = "agent-deck.read-turns";
+
 export function Deck() {
+  const [read, setRead] = React.useState<Map<string, number>>(() => {
+    if (typeof window === "undefined") return new Map();
+    try { return new Map(JSON.parse(localStorage.getItem(readKey) ?? "[]")); }
+    catch { return new Map(); }
+  });
   const [sessions, setSessions] = React.useState<ClientSession[] | null>(null);
   const [dex, showDex] = React.useState("");
   const [partners, setPartners] = React.useState<Map<string,Partner>>(new Map());
@@ -220,15 +227,33 @@ export function Deck() {
   }
 
   const all = sessions ?? [];
+  const unread = new Set(all.filter(s => hasUnreadReply(s, read.get(s.key))).map(s => s.key));
+  function markRead(row: ClientSession) {
+    if (!unread.has(row.key) || !row.finishedAt) return;
+    const next = new Map([...read].filter(([key]) => all.some(s => s.live && s.key === key)));
+    next.set(row.key, row.finishedAt);
+    setRead(next);
+    try { localStorage.setItem(readKey, JSON.stringify([...next])); }
+    catch { /* Keep read markers for this window when storage is unavailable. */ }
+  }
+  function openSession(key: string) {
+    setSelected(key);
+    const row = all.find(s => s.key === key);
+    if (row) markRead(row);
+  }
   const term = query.trim().toLowerCase();
   const visible = all.filter(
     (s) =>
       (!term || [s.title, s.cwd, s.lastMessage, agentInfo(s.agent).label].some(value => value?.toLowerCase().includes(term))) &&
       (filter.agent === "all" || s.agent === filter.agent) &&
-      (filter.status === "all" || (filter.status === "live" ? s.live : sessionState(s) === filter.status)),
+      (filter.status === "all" || (filter.status === "unread" ? unread.has(s.key) :
+        filter.status === "live" ? s.live : sessionState(s) === filter.status)),
   );
   const priority = {input: -2, error: -1, running: 0, waiting: 1, stopped: 2, completed: 3};
   visible.sort((a,b) => {
+    if (filter.status === "unread" && sort !== "status") {
+      return (b.finishedAt! - a.finishedAt!) * (sort === "oldest" ? -1 : 1);
+    }
     if (sort === "status") return priority[sessionState(a)] - priority[sessionState(b)] || b.updatedAt - a.updatedAt;
     if (sort === "oldest") return a.updatedAt - b.updatedAt;
     return b.updatedAt - a.updatedAt;
@@ -241,6 +266,7 @@ export function Deck() {
     { id: "running", label: "Running", icon: Loader },
     { id: "input", label: "Needs input", icon: CircleAlert },
     { id: "error", label: "Error", icon: TriangleAlert },
+    { id: "unread", label: "Unread replies", icon: Inbox },
     { id: "waiting", label: "Idle", icon: Clock },
     { id: "stopped", label: "Stopped", icon: CirclePause },
     { id: "completed", label: "Completed", icon: CircleCheck },
@@ -276,7 +302,7 @@ export function Deck() {
             <p className="mt-4 px-3 pb-2 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">Status</p>
             {statusNav.map((n) => {
               const c =
-                n.id === "all" ? all.length : n.id === "live" ? count((s) => s.live) : count((s) => sessionState(s) === n.id);
+                n.id === "unread" ? unread.size : n.id === "all" ? all.length : n.id === "live" ? count((s) => s.live) : count((s) => sessionState(s) === n.id);
               return (
                 <NavRow
                   key={n.id}
@@ -285,7 +311,8 @@ export function Deck() {
                   icon={n.icon}
                   label={n.label}
                   count={c}
-                  dot={n.id !== "all" && n.id !== "live" ? DISPLAY[n.id].dot : undefined}
+                  hint={n.id === "unread" ? "Live chats with a reply you haven’t opened" : undefined}
+                  dot={n.id === "unread" ? "bg-emerald-500" : n.id !== "all" && n.id !== "live" ? DISPLAY[n.id].dot : undefined}
                   pulse={n.id === "running" && c > 0}
                 />
               );
@@ -407,7 +434,7 @@ export function Deck() {
               ) : visible.length === 0 ? (
                 <div className="flex flex-col items-center justify-center gap-3 py-24 text-center">
                   <Inbox className="size-8 text-muted-foreground/60" strokeWidth={1.5} />
-                  <p className="text-sm text-muted-foreground">{term ? "No matching sessions" : "No sessions here"}</p>
+                  <p className="text-sm text-muted-foreground">{term ? "No matching sessions" : filter.status === "unread" ? "You’re caught up" : "No sessions here"}</p>
                   <Button variant="outline" size="sm" onClick={() => term ? search("") : setNewOpen(true)}>
                     {term ? "Clear search" : "New task"}
                   </Button>
@@ -417,10 +444,11 @@ export function Deck() {
                   partners={partners}
                   onProfile={showDex}
                   sessions={visible}
+                  unread={unread}
                   grouped={filter.status === "live" && byFolder}
                   searching={!!term}
                   selected={selected}
-                  onSelect={setSelected}
+                  onSelect={openSession}
                   onDeleteChat={deleteChat}
                   refresh={load}
                   deleting={deleting}
@@ -436,6 +464,7 @@ export function Deck() {
           <SessionDetail
             key={current.key}
             session={current}
+            onRead={() => markRead(current)}
             home={meta.home}
             now={now}
             onClose={() => setSelected(null)}
@@ -450,7 +479,7 @@ export function Deck() {
         open={cmdOpen}
         onOpenChange={setCmdOpen}
         sessions={all}
-        onSelect={(k) => setSelected(k)}
+        onSelect={openSession}
         onNew={() => setNewOpen(true)}
         onFilter={(status) => setFilter((f) => ({ ...f, status }))}
       />
@@ -540,7 +569,7 @@ export function StatusPill({ status }: { status: keyof typeof DISPLAY }) {
 }
 
 function SessionList({
-  partners, onProfile, grouped, searching,
+  partners, onProfile, grouped, searching, unread,
   sessions,
   selected,
   onSelect,
@@ -550,6 +579,7 @@ function SessionList({
   now,
   home,
 }: {
+  unread: Set<string>;
   grouped: boolean;
   searching: boolean;
   partners: Map<string,Partner>;
@@ -564,7 +594,8 @@ function SessionList({
   home: string;
 }) {
   function renderSession(s: ClientSession) {
-    const state = displayState(s, now);
+    const isUnread = unread.has(s.key);
+    const state = isUnread ? "done" : displayState(s, now);
     const partner = s.partnerId && partners.get(s.partnerId);
     const info = partner && stats(partner);
     return (
@@ -576,16 +607,19 @@ function SessionList({
         <button className="party-row" aria-current={selected === s.key} onClick={() => onSelect(s.key)} title={s.title}>
           {!partner && <Companion id={s.key} active={state === "running"} state={state}/>}
           <span className="task">
-            <strong>{s.title}</strong>
+            <strong>
+              {unread.has(s.key) && <span className="mr-2 inline-block size-2 rounded-full bg-emerald-500" title="Unread reply"><span className="sr-only">Unread reply </span></span>}
+              {s.title}
+            </strong>
             <span>{s.lastRole === "user" && s.lastMessage ? "You: " : ""}{s.lastMessage || shortPath(s.cwd,home)}</span>
           </span>
           <span className="project" title={shortPath(s.cwd,home)}>
             <strong>{agentInfo(s.agent).label}</strong>
             <span><Folder size={12}/>{s.cwd?.split("/").pop() || "—"}</span>
           </span>
-          <span className="condition" data-state={state} title={DISPLAY[state].hint}>
-            <span>{DISPLAY[state].label}</span>
-            <small>{ago(s.updatedAt,now)}</small>
+          <span className="condition" data-state={state} title={isUnread ? "Open chat to read and reply" : DISPLAY[state].hint}>
+            <span>{isUnread ? "Unread" : DISPLAY[state].label}</span>
+            <small title={isUnread && s.finishedAt ? new Date(s.finishedAt).toLocaleString() : undefined}>{ago(isUnread && s.finishedAt ? s.finishedAt : s.updatedAt, now)}</small>
             {s.context != null && <meter title={`Estimated context remaining: ${s.context}%`} aria-label="Estimated context remaining" max={100} value={s.context} low={20} high={50} optimum={100}/>}
           </span>
           {s.live && !s.terminalId && <span className="unlinked" title="Not matched to a Ghostty tab">{s.tty || "Unlinked"}</span>}
@@ -632,6 +666,7 @@ function SessionList({
           <summary title={path}>
             <ChevronRight size={15}/><Folder size={16}/>
             <strong className="truncate">{name(path)}</strong>
+            {rows.some(row => unread.has(row.key)) && <span className="size-2 rounded-full bg-emerald-500" title="Unread replies" />}
             <span className="font-mono text-xs">{rows.length}</span>
             <small className="truncate">{shortPath(path, home)}</small>
           </summary>

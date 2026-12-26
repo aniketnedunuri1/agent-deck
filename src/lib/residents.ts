@@ -44,6 +44,7 @@ export type Resident = Profile & {
 
 export type Room = { id: string; name: string; members: string[] };
 export type SessionSummary = {
+  pinned: 0 | 1; archived: 0 | 1; general: 0 | 1;
   thread: string; taskId: string; project: string; title: string; owner: string;
   provider: Provider; updatedAt: number;
   control: "agent" | "operator" | "expired";
@@ -66,6 +67,8 @@ export type ForgeRoute = Pick<Resident, "id" | "provider" | "model" | "runner" |
   personal: Pick<Personal, "model" | "effort"> | null;
 };
 export type Task = {
+  pinned?: 0 | 1;
+  archived?: 0 | 1;
   forgeBrief?: string;
   control?: SessionControl;
   native: { model: string; state: "ready" | "blocked"; revision: number } | null;
@@ -161,6 +164,8 @@ export type Action =
   | { action: "create"; profile: Profile }
   | { action: "edit"; id: string; profile: Profile; expectedRoute: ExpectedRoute }
   | { action: "group"; name: string; members: string[] }
+  | { action: "organizeTask"; thread: string; project: string; id: string;
+      change: "pin" | "unpin" | "archive" | "restore" | "rename"; title?: string; expectedTitle?: string }
   | { action: "newTask"; thread: string; generalId: string; title: string; objective: string }
   | ({ action: "checkpoint" } & Omit<Task, "native" | "worktree" | "latestTurnId" | "reasoning">)
   | { action: "resetNative"; controlRevision?: number; thread: string; taskId: string; revision: number }

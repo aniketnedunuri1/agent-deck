@@ -35,7 +35,7 @@ async function request(id: string, body?: object) {
 
 function CloudAgents({ close }: { close: () => void }) {
   const roster = useSessionRoster();
-  return <Residents cloud roster={roster.rows} onClose={close} />;
+  return <Residents cloud roster={roster.rows} refreshRoster={roster.refresh} onClose={close} />;
 }
 
 export function CloudDeck({ remote }: { remote: boolean }) {

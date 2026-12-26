@@ -14,6 +14,7 @@ export function tabController() {
 export function useSessionRoster() {
   const [rows, update] = useState<SessionSummary[]>([]);
   const [unavailable, report] = useState(false);
+  const [revision, refresh] = useState(0);
   useEffect(() => {
     let disposed = false;
     let timer: ReturnType<typeof setTimeout>;
@@ -33,8 +34,8 @@ export function useSessionRoster() {
     }
     void poll();
     return () => { disposed = true; clearTimeout(timer); };
-  }, []);
-  return { rows, unavailable };
+  }, [revision]);
+  return { rows, unavailable, refresh: () => refresh(n => n + 1) };
 }
 
 function category(row: SessionSummary) {

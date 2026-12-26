@@ -54,6 +54,8 @@ function checkCapacity(db, parentTaskId, helpers) {
 }
 
 function link(db, parentTaskId, childTaskId, request, requestId = null) {
+  // Reopen the parent too, including when retrying a previous assignment.
+  db.prepare("UPDATE tasks SET archived=0 WHERE id=? AND archived=1").run(parentTaskId);
   db.prepare(`INSERT INTO delegations(turnId,parentTaskId,childTaskId,requestId)
     VALUES((SELECT id FROM turns WHERE request=? AND taskId=?),?,?,?)`)
     .run(request,childTaskId,parentTaskId,childTaskId,requestId);

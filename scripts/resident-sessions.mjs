@@ -1,7 +1,7 @@
 // Changes share the queue's BEGIN IMMEDIATE transaction. Expiration removes
 // authority, never the hold on agent work.
 import { createHash } from "node:crypto";
-import { taskForSend } from "./resident-tasks.mjs";
+import { sessionTitle, taskForSend } from "./resident-tasks.mjs";
 
 const leaseMs = 30_000;
 export class ControlConflict extends Error {}
@@ -110,8 +110,7 @@ export const dispatchable = `WITH eligible AS (
 // Never expose prompts, thread bindings, controller credentials or revoked tasks.
 export function sessionRows(db,now) {
   const rows=db.prepare(`SELECT k.id AS taskId,
-    CASE WHEN EXISTS (SELECT 1 FROM delegations d WHERE d.childTaskId=k.id)
-      THEN 'Delegated · ' || substr(k.id,1,8) ELSE k.title END AS title,k.thread,k.project,
+    ${sessionTitle} AS title,k.thread,k.project,k.general,k.pinned,k.archived,
     json_extract(a.profile,'$.name') AS owner,json_extract(a.profile,'$.provider') AS provider,
     a.paused, c.owner IS NOT NULL AS held,c.expires, n.state AS native,
     EXISTS(SELECT 1 FROM command_reviews r JOIN turns t ON t.id=r.turnId

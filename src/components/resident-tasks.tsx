@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { BookPlus, Copy, Ellipsis, Flag, GitBranch, GitFork, Hand, Plus, RefreshCcw } from "lucide-react";
+import { BookPlus, ChevronDown, Copy, Ellipsis, Flag, GitBranch, GitFork, Hand, Plus, RefreshCcw } from "lucide-react";
 import { toast } from "sonner";
 import type { Fact, Save, Snapshot, Task, Turn } from "@/lib/residents";
 import { canSend } from "./resident-sessions";
@@ -120,8 +120,8 @@ function TaskTools({ data, task, busy, save }: Controls & { data: Snapshot; task
   </>;
 }
 
-export function TaskBar({ data, task, choose, jump, busy, save }: Controls & Navigation & {
-  task: Task; choose: (id: string) => void;
+export function TaskBar({ data, task, choose, jump, busy, save, history }: Controls & Navigation & {
+  task: Task; choose: (id: string) => void; history?: () => void;
 }) {
   // Keep the revision that the operator started editing, even as snapshots refresh.
   const [editing, edit] = useState<Task>();
@@ -150,7 +150,12 @@ export function TaskBar({ data, task, choose, jump, busy, save }: Controls & Nav
   }
 
   return <div className="flex min-w-0 shrink-0 items-center gap-1 border-b px-3 py-1.5 sm:px-5">
-    <Select value={task.id} onValueChange={choose} disabled={busy}>
+    {history ? <Button variant="outline" size="sm" className="min-w-0 flex-1 justify-between font-normal sm:max-w-80"
+      aria-label="Task" aria-haspopup="dialog" title={task.title + " · View history"} disabled={busy} onClick={history}>
+      <span className="truncate">{task.title}</span>
+      {!!task.archived && <span className="text-xs text-muted-foreground">Archived</span>}
+      <ChevronDown className="text-muted-foreground" />
+    </Button> : <Select value={task.id} onValueChange={choose} disabled={busy}>
       <SelectTrigger size="sm" className="min-w-0 flex-1 *:data-[slot=select-value]:min-w-0 sm:max-w-80" aria-label="Task" title={task.title}>
         <SelectValue><span className="truncate">{task.title}</span></SelectValue>
       </SelectTrigger>
@@ -160,7 +165,7 @@ export function TaskBar({ data, task, choose, jump, busy, save }: Controls & Nav
           <span className="ml-auto shrink-0 text-xs text-muted-foreground capitalize">{states.get(t.id) ?? "idle"}</span>
         </SelectItem>)}
       </SelectContent>
-    </Select>
+    </Select>}
     <Button variant="ghost" size="sm" disabled={busy} onClick={() => edit({
       id: "", thread: task.thread, revision: 0, title: "", objective: "", progress: "",
       evidence: "", decisions: "", nextActions: "", latestTurnId: null, worktree: null, native: null, reasoning: "auto",
@@ -182,7 +187,7 @@ export function TaskBar({ data, task, choose, jump, busy, save }: Controls & Nav
             <DialogTitle>{editing.id ? "Task checkpoint" : "New task"}</DialogTitle>
             <DialogDescription>
               {editing.id ? "Carry these details into future turns, even when you change models."
-                : "Choose a unique name in this project. The first completed turn sets the objective if you leave it blank."}
+                : "This task gets its own chat and checkpoint in this project. Leave the objective blank to use your first completed request."}
               {group && " All group members share this task."}
               {editing.id && !group && data.agents.some(a => a.id === task.thread && a.runner === "native") &&
                 " Native Codex can update progress, evidence, pending decisions and next actions after a successful turn. Edits you save during a run take priority."}

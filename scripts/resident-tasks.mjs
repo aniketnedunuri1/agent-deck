@@ -60,7 +60,7 @@ const taskFields = `id,thread,title,objective,progress,evidence,decisions,nextAc
    ORDER BY coalesce(t.dispatchOrder,t.rowid) DESC LIMIT 1) AS latestTurnId`;
 
 export function tasksFor(db, thread, project) {
-  return db.prepare(`SELECT ${taskFields} FROM tasks WHERE thread=? AND project=?
+  return db.prepare(`SELECT ${taskFields},pinned,archived FROM tasks WHERE thread=? AND project=?
     ORDER BY general DESC,rowid`).all(thread,project);
 }
 
@@ -100,9 +100,54 @@ export function taskContext(db, turn) {
   return {task, facts:turn.thread===turn.agent ? factsFor(db,turn.thread,project) : []};
 }
 
+// A generated helper name can contain a private brief. Only a deliberately
+// renamed title may replace its public alias in cross-project history.
+export const sessionTitle = `CASE WHEN k.renamed=0 AND EXISTS (SELECT 1 FROM delegations d WHERE d.childTaskId=k.id)
+  THEN 'Delegated · ' || substr(k.id,1,8) ELSE k.title END`;
+
+function uniqueTitle(db,thread,project,title,id) {
+  if (db.prepare(`SELECT 1 FROM tasks WHERE thread=? AND project=? AND title=? COLLATE NOCASE AND id<>?`)
+      .get(thread,project,title,id)) throw new Error("Choose a distinct task name.");
+}
+
+// Runs under the same write lock as enqueue. Pinning and archiving do not
+// change the checkpoint revision, controller, worktree or provider thread.
+function organizeTask(db,body,field,thread,project) {
+  const id=field(body.id,"task",64,true);
+  const task=db.prepare(`SELECT k.general,k.archived,${sessionTitle} AS title
+    FROM tasks k WHERE k.id=? AND k.thread=? AND k.project=?`).get(id,thread,project);
+  if (!task || body.project!==project) throw Error("Task not found in this project.");
+  const {change}=body;
+  if (change==="pin" || change==="unpin") {
+    if (task.archived) throw Error("Restore this task before pinning it.");
+    db.prepare("UPDATE tasks SET pinned=? WHERE id=?").run(Number(change==="pin"),id);
+  } else if (change==="restore") {
+    db.prepare("UPDATE tasks SET archived=0 WHERE id=?").run(id);
+  } else if (change==="archive" || change==="rename") {
+    if (task.general) throw Error("General cannot be renamed or archived.");
+    if (db.prepare("SELECT 1 FROM turns WHERE taskId=? AND status IN ('queued','running') LIMIT 1").get(id)) {
+      throw Error("Finish or stop pending turns first.");
+    }
+    if (change==="archive") {
+      if (db.prepare(`SELECT 1 FROM delegations d JOIN turns t ON t.id=d.turnId
+          WHERE d.parentTaskId=? AND t.status IN ('queued','running') LIMIT 1`).get(id)) {
+        throw Error("Finish or stop pending delegations first.");
+      }
+      db.prepare("UPDATE tasks SET archived=1,pinned=0 WHERE id=?").run(id);
+    } else {
+      const title=field(body.title,"title",80,true);
+      if (body.expectedTitle!==task.title) throw Error("Task name changed. Review the current name.");
+      uniqueTitle(db,thread,project,title,id);
+      db.prepare("UPDATE tasks SET title=?,renamed=1,revision=revision+1 WHERE id=?").run(title,id);
+    }
+  } else throw Error("Unknown task change.");
+  return id;
+}
+
 export function changeTask(db, body, field) {
   const thread = field(body.thread,"thread",64,true);
   const project = projectFor(db,thread,body.project);
+  if (body.action === "organizeTask") return organizeTask(db,body,field,thread,project);
   if (body.action === "reasoning") {
     const id = field(body.id,"task",64,true);
     if (!["auto","default","low","medium","high"].includes(body.reasoning)) throw new Error("Invalid reasoning setting.");
@@ -117,8 +162,7 @@ export function changeTask(db, body, field) {
     const objective = field(body.objective ?? "","objective",2000);
     const creating = body.action === "newTask";
     const id = creating ? randomUUID() : field(body.id,"task",64,true);
-    if (db.prepare(`SELECT 1 FROM tasks WHERE thread=? AND project=? AND title=? COLLATE NOCASE AND id<>?`)
-        .get(thread,project,title,id)) throw new Error("Choose a distinct task name.");
+    uniqueTitle(db,thread,project,title,id);
     if (creating) {
       if (body.generalId !== undefined && body.generalId !== taskForSend(db,thread,undefined,body.project)) {
         throw new Error("The project changed. Reopen the conversation before creating a task.");
@@ -128,9 +172,9 @@ export function changeTask(db, body, field) {
       return id;
     }
     const fields = ["progress","evidence","decisions","nextActions"].map(key=>field(body[key],key,2000));
-    if (!Number.isInteger(body.revision) || !db.prepare(`UPDATE tasks SET title=?,objective=?,progress=?,evidence=?,
+    if (!Number.isInteger(body.revision) || !db.prepare(`UPDATE tasks SET renamed=renamed OR title<>?,title=?,objective=?,progress=?,evidence=?,
         decisions=?,nextActions=?,checkpointEdited=1,revision=revision+1 WHERE id=? AND thread=? AND project=? AND revision=?
-        AND (general=0 OR title=?)`).run(title,objective,...fields,id,thread,project,body.revision,title).changes) {
+        AND (general=0 OR title=?)`).run(title,title,objective,...fields,id,thread,project,body.revision,title).changes) {
       throw new Error("Task changed or unavailable. Reopen the checkpoint and try again.");
     }
     return id;

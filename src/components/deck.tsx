@@ -248,7 +248,8 @@ export function Deck() {
     if (row) markRead(row);
   }
   const term = query.trim().toLowerCase();
-  const residentList = roster.rows.filter(row => filter.agent === "all" || row.provider === filter.agent);
+  const listed = roster.rows.filter(row => !row.archived);
+  const residentList = listed.filter(row => filter.agent === "all" || row.provider === filter.agent);
   const visibleResidents = residentList.filter(row => matchesSession(row, filter.status) &&
     [row.title, row.project, row.owner, row.provider].some(value => value.toLowerCase().includes(term)));
   if (sort === "oldest") visibleResidents.reverse();
@@ -283,12 +284,12 @@ export function Deck() {
     { id: "completed", label: "Completed", icon: CircleCheck },
     { id: "all", label: "All sessions", icon: Layers },
   ];
-  const agentsShown = AGENTS.filter((a) => meta.installed.includes(a.id) || all.some((s) => s.agent === a.id) || roster.rows.some(row => row.provider === a.id));
+  const agentsShown = AGENTS.filter((a) => meta.installed.includes(a.id) || all.some((s) => s.agent === a.id) || listed.some(row => row.provider === a.id));
   const statusLabel = statusNav.find((n) => n.id === filter.status)!.label;
 
   if (residents) return (
     <div className="h-dvh overflow-hidden bg-background">
-      <Residents roster={roster.rows} initial={typeof residents === "object" ? residents : undefined} cloud={false} onClose={() => showResidents(false)}
+      <Residents roster={roster.rows} refreshRoster={roster.refresh} initial={typeof residents === "object" ? residents : undefined} cloud={false} onClose={() => showResidents(false)}
         onMission={(objective, folder) => setHandoff({objective, folder})} />
       {handoff && <Missions initial="new" monitor={monitor} close={() => setHandoff(undefined)}
         installed={meta.installed} folder={handoff.folder} home={meta.home} objective={handoff.objective.slice(0, 8000)} />}
@@ -325,7 +326,7 @@ export function Deck() {
             {statusNav.map((n) => {
               const terminals =
                 n.id === "unread" ? unread.size : n.id === "all" ? all.length : n.id === "live" ? count((s) => s.live) : count((s) => sessionState(s) === n.id);
-              const c = terminals + roster.rows.filter(row => matchesSession(row, n.id)).length;
+              const c = terminals + listed.filter(row => matchesSession(row, n.id)).length;
               return (
                 <NavRow
                   key={n.id}
@@ -348,7 +349,7 @@ export function Deck() {
               onClick={() => setFilter((f) => ({ ...f, agent: "all" }))}
               icon={Bot}
               label="All agents"
-              count={all.length + roster.rows.length}
+              count={all.length + listed.length}
             />
             {agentsShown.map((a) => (
               <NavRow
@@ -356,7 +357,7 @@ export function Deck() {
                 active={filter.agent === a.id}
                 onClick={() => setFilter((f) => ({ ...f, agent: a.id }))}
                 label={a.label}
-                count={count((s) => s.agent === a.id) + roster.rows.filter(row => row.provider === a.id).length}
+                count={count((s) => s.agent === a.id) + listed.filter(row => row.provider === a.id).length}
                 badge={<AgentMark agent={a.id} />}
               />
             ))}

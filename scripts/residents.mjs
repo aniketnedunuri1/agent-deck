@@ -105,6 +105,13 @@ function open() {
     try { transaction(db,()=>installDelegation(db)); }
     catch (error) { db.close(); throw error; }
   }
+  if (missing("tasks","archived")) transaction(db,()=>{
+    if (missing("tasks","archived")) db.exec(`
+      ALTER TABLE tasks ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE tasks ADD COLUMN archived INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE tasks ADD COLUMN renamed INTEGER NOT NULL DEFAULT 0;
+    `);
+  });
   if (missing("turns","permissions")) transaction(db,()=>{
     if (missing("turns","permissions")) db.exec(`
       ALTER TABLE turns ADD COLUMN permissions TEXT;
@@ -358,6 +365,8 @@ function enqueue(db, thread, members, prompt, source, now, request=randomUUID(),
     check(prior.thread === thread && prior.taskId === taskId && prior.prompt === prompt,"Request ID was already used.");
     return;
   }
+  // A new turn reopens the task. Duplicate requests above leave it archived.
+  db.prepare("UPDATE tasks SET archived=0 WHERE id=? AND archived=1").run(taskId);
   const {reasoning} = db.prepare("SELECT reasoning FROM tasks WHERE id=?").get(taskId);
   const context = source==="user" && isContinuation(prompt) ? continuationContext(db,taskId) : undefined;
   const expectedContext = retry ? retry.routeContext : options.expectedContext;
@@ -532,7 +541,7 @@ function apply(db, body, now) {
       "Choose a completed provider reply.");
     return id;
   }
-  if (["reasoning","newTask","checkpoint","remember","editFact","forget"].includes(action)) return changeTask(db,body,field);
+  if (["reasoning","newTask","organizeTask","checkpoint","remember","editFact","forget"].includes(action)) return changeTask(db,body,field);
   if (action === "settings") {
     const {provider,model,cliOnly,maxConcurrent=ceiling(db)} = body.settings ?? {};
     check(["codex","claude"].includes(provider) && typeof cliOnly === "boolean","Invalid CLI settings.");

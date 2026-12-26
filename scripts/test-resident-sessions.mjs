@@ -226,3 +226,91 @@ test("resume chat releases only an expired empty hold and leaves pending message
   assert.equal(state().turns.at(-1).status,"queued");
   assert.equal(state().tasks[0].control.state,"expired");
 });
+
+test("task history survives restart and preserves the project, checkpoint and completed chat",async t=>{
+  const {thread,project,other,send,mutate,state,taskId,listSessions}=await fixture(t);
+  mutate({action:"addProject",thread,folder:other});
+  const id=mutate({action:"newTask",title:"Launch",thread,project});
+  const organize=(change,extra={})=>mutate({action:"organizeTask",change,thread,id,project,...extra});
+  const row=()=>listSessions().find(s=>s.taskId===id);
+  assert.equal(row().general,0);
+  assert.equal(listSessions().find(s=>s.taskId===taskId).general,1);
+  assert.throws(()=>organize("pin",{project:other}),/not found/);
+  assert.throws(()=>organize("pin",{project:undefined}),/not found/);
+  assert.throws(()=>organize("archive",{id:taskId}),/General/);
+  assert.throws(()=>organize("rename",{id:taskId,title:"New",expectedTitle:"General"}),/General/);
+  organize("pin",{id:taskId});
+  assert.equal(state().tasks[0].pinned,1);
+  organize("unpin",{id:taskId});
+  assert.equal(state().tasks[0].pinned,0);
+  const requestId=randomUUID();
+  send("/status",{taskId:id,requestId});
+  const initial=state();
+  const saved=initial.tasks[1];
+  mutate({...saved,action:"checkpoint",progress:"Review ready"});
+  const prior=state().tasks[1];
+  organize("pin");
+  assert.equal(row().pinned,1);
+  assert.throws(()=>organize("rename",{title:"general",expectedTitle:"Launch"}),/distinct/);
+  assert.throws(()=>organize("rename",{title:" ",expectedTitle:"Launch"}),/Invalid title/);
+  organize("rename",{title:"Release",expectedTitle:"Launch"});
+  assert.throws(()=>organize("rename",{title:"Stale",expectedTitle:"Launch"}),/name changed/);
+  assert.throws(()=>mutate({...prior,action:"checkpoint"}),/Task changed/);
+  organize("archive");
+  send("/status",{taskId:id,requestId});
+  assert.throws(()=>organize("pin"),/Restore/);
+  assert.equal(row().archived,1);
+  assert.equal(row().pinned,0);
+  const restarted=await import("./residents.mjs?"+randomUUID());
+  const next=restarted.snapshot(thread,project);
+  assert.deepEqual({...next.tasks[1]},{...prior,revision:prior.revision+1,title:"Release",archived:1});
+  assert.deepEqual(next.turns,initial.turns);
+  organize("restore");
+  assert.equal(row().archived,0);
+  organize("archive");
+  send("Check release",{taskId:id});
+  assert.equal(row().archived,0);
+  assert.throws(()=>organize("archive"),/pending turns/);
+  assert.throws(()=>organize("rename",{title:"Other",expectedTitle:"Release"}),/pending turns/);
+});
+
+test("pending helpers keep parents visible and a custom name can replace a masked brief",async t=>{
+  const {thread,project,mutate,listSessions,state,snapshot}=await fixture(t);
+  const id=mutate({action:"newTask",thread,project,title:"Research"});
+  const helper=mutate({action:"create",profile:{name:"Helper",provider:"codex",model:"",folder:project,
+    instructions:"",memory:"",routine:"",intervalMinutes:0}});
+  const archive=()=>mutate({action:"organizeTask",thread,project,id,change:"archive"});
+  archive();
+  mutate({action:"delegate",thread,taskId:id,requestId:randomUUID(),prompt:"private helper brief",
+    expectedRoutes:[{id:helper,provider:"codex",model:""}]});
+  assert.equal(state().tasks[1].archived,0);
+  assert.throws(archive,/pending delegations/);
+  const {childTaskId,turnId}=state().delegations[0];
+  const row=()=>listSessions().find(s=>s.taskId===childTaskId);
+  const child=snapshot(helper).tasks[1];
+  mutate({...child,action:"checkpoint",progress:"Reviewing"});
+  assert.ok(!row().title.includes("private helper brief"));
+  mutate({action:"stop",id:turnId});
+  archive();
+  const change={action:"organizeTask",thread:helper,project,id:childTaskId};
+  mutate({...change,change:"rename",expectedTitle:row().title,title:"Follow-up"});
+  assert.equal(row().title,"Follow-up");
+  mutate({...change,change:"archive"});
+  mutate({action:"retry",id:turnId});
+  assert.equal(row().archived,0);
+  assert.equal(state().tasks[1].archived,0);
+});
+
+test("history migration preserves old tasks, queued turns and their checkpoints",async t=>{
+  const {thread,project,send,state,mutate,dataDir,listSessions}=await fixture(t);
+  const taskId=mutate({action:"newTask",thread,project,title:"Migrate",objective:"Keep working"});
+  send("test upgrade",{taskId});
+  const prior=state();
+  const db=new DatabaseSync(join(dataDir,"state.sqlite"));
+  try {
+    db.exec("ALTER TABLE tasks DROP COLUMN pinned; ALTER TABLE tasks DROP COLUMN archived; ALTER TABLE tasks DROP COLUMN renamed;");
+  } finally { db.close(); }
+  assert.deepEqual(state().tasks,prior.tasks);
+  assert.deepEqual(state().turns,prior.turns);
+  assert.equal(listSessions().find(row=>row.taskId===taskId).status,"queued");
+});

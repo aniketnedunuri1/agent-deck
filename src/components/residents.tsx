@@ -12,7 +12,8 @@ import { toast } from "sonner";
 import type { Action, Profile, Provider, Resident, Room, RuntimeSettings, Save, SessionSummary, Snapshot, Task, Turn } from "@/lib/residents";
 import { desktop } from "@/lib/client";
 import { cn } from "@/lib/utils";
-import { ConsoleLog, LiveStep, TaskLinks, working } from "./resident-console";
+import { ConsoleLog, LiveStep } from "./resident-console";
+import { TaskHistory, TaskLinks, working } from "./resident-history";
 import { Companion } from "./party";
 import { DelegationBar, HostPicker } from "./resident-delegation";
 import { canSend, SessionBar, tabController } from "./resident-sessions";
@@ -36,6 +37,7 @@ import { Textarea } from "./ui/textarea";
 type Props = {
   initial?: SessionSummary;
   roster?: SessionSummary[];
+  refreshRoster?: () => void;
   cloud: boolean;
   onClose: () => void;
   onMission?: (objective: string, folder: string) => void;
@@ -415,11 +417,11 @@ type ConversationProps = {
   task: Task; choose: (id: string) => void; chooseProject: (folder: string) => void;
   save: Save; busy: boolean; onMission: Props["onMission"]; back: () => void;
   visit: (thread: string, id: string, project?: string, turnId?: string) => void;
-  linkedTurn?: string; terminal: boolean; setTerminal: (value: boolean) => void;
+  history?: () => void; linkedTurn?: string; terminal: boolean; setTerminal: (value: boolean) => void;
   draft: string; changeDraft: (value: string) => void;
 };
 
-function Conversation({ terminal, setTerminal, data, current, task, choose, chooseProject, edit, save, busy, onMission, back, visit, linkedTurn, draft, changeDraft }: ConversationProps) {
+function Conversation({ history, terminal, setTerminal, data, current, task, choose, chooseProject, edit, save, busy, onMission, back, visit, linkedTurn, draft, changeDraft }: ConversationProps) {
   const [review, setReview] = useState<Review>();
   const [commandId, selectCommand] = useState<string>();
   const [activity, setActivity] = useState(false);
@@ -572,7 +574,7 @@ function Conversation({ terminal, setTerminal, data, current, task, choose, choo
     {agent && data.project && !!data.approvals?.length &&
       <CommandInbox key={data.project} agent={agent} project={data.project} tasks={data.tasks} requests={data.approvals} selected={commandId} select={selectCommand}
         busy={busy} save={save} />}
-    {!activity && <TaskBar key={"tasks-" + task.id} data={data} task={task} busy={busy} save={save} jump={jump}
+    {!activity && <TaskBar history={history} key={"tasks-" + task.id} data={data} task={task} busy={busy} save={save} jump={jump}
       choose={id => { follow.current = true; setSource(undefined); choose(id); }} />}
 
     {!activity && agent && data.project && <SessionBar task={task} project={data.project}
@@ -605,7 +607,8 @@ function Conversation({ terminal, setTerminal, data, current, task, choose, choo
             task.id === data.tasks[0].id ? current.name : task.title}</p>
           <p className="max-w-md text-sm leading-relaxed text-muted-foreground wrap-anywhere">
             {activity ? "Run details will appear here after the first message." : task.objective ? task.objective.slice(0, 240) : agent
-              ? agent.instructions.slice(0, 200) || "Send a task below. You can come back to this chat at any time."
+              ? task.id === data.tasks[0].id ? "Ask project questions here. Use New task for work you want to track separately."
+                : agent.instructions.slice(0, 200) || "Send a task below. You can come back to this chat at any time."
               : "Every agent responds once in order. Replies are shared with the other members."}
           </p>
         </div>}
@@ -674,12 +677,13 @@ function Conversation({ terminal, setTerminal, data, current, task, choose, choo
   </section>;
 }
 
-export function Residents({ roster = [], cloud, onClose, onMission, initial }: Props) {
+export function Residents({ roster = [], refreshRoster, cloud, onClose, onMission, initial }: Props) {
   const [thread, setThread] = useState(initial?.thread ?? "");
   const [project, setProject] = useState<string | undefined>(initial?.project);
   const destination = useRef<{ thread: string; id: string } | undefined>(
     initial && { thread: initial.thread, id: initial.taskId });
   const [terminal, setTerminal] = useState(false);
+  const [history, browse] = useState<{ thread: string; project?: string }>();
   const [navigation, navigate] = useState(0);
   const [linkedTurn, setLinkedTurn] = useState<string>();
   function select(thread: string, id?: string, folder?: string, turnId?: string) {
@@ -711,6 +715,7 @@ export function Residents({ roster = [], cloud, onClose, onMission, initial }: P
   const [selections, setSelections] = useState<Record<string, string>>({});
   const data = snapshot?.data;
   const current = data && [...data.agents, ...data.rooms].find(item => item.id === thread);
+  const historyAgent = data?.agents.find(a => a.id === history?.thread);
   const general = data?.tasks[0];
   const task = general && data?.tasks.find(t => t.id === (selections[general.id] || general.id));
   const choose = (project: string, id: string) => setSelections(old => ({ ...old, [project]: id }));
@@ -777,6 +782,7 @@ export function Residents({ roster = [], cloud, onClose, onMission, initial }: P
       ].includes(operation.action) ? { ...operation, project: data.project } : operation;
       const result = await request<{ id: string }>(thread, scoped);
       if (operation.action === "create" || operation.action === "group") select(result.id);
+      if (["organizeTask", "newTask", "checkpoint", "send", "retry"].includes(operation.action)) refreshRoster?.();
       if (operation.action === "newTask") choose(operation.generalId, result.id);
       if (operation.action === "settings") {
         configure(false);
@@ -814,7 +820,7 @@ export function Residents({ roster = [], cloud, onClose, onMission, initial }: P
           {data?.agents.map(agent => {
             const rows = roster.filter(row => row.thread === agent.id && agent.projects.includes(row.project));
             const live = rows.filter(working);
-            const latest = live[0] ?? rows.find(row => row.updatedAt);
+            const latest = live[0] ?? rows.find(row => row.updatedAt && !row.archived);
             return <div key={agent.id}><Button variant="ghost" aria-pressed={agent.id === thread}
             className="h-auto w-full justify-start gap-2 px-2 py-1.5 text-left aria-pressed:bg-sidebar-accent [&_.buddy]:size-9"
             onClick={() => latest ? select(agent.id, latest.taskId, latest.project) : select(agent.id)}>
@@ -827,7 +833,8 @@ export function Residents({ roster = [], cloud, onClose, onMission, initial }: P
             </span>
             {agent.nextRun && <CalendarClock className="size-3.5 text-muted-foreground" />}
           </Button>
-          <TaskLinks rows={thread === agent.id || !thread ? rows : live} selected={thread === agent.id ? task?.id : undefined}
+          <TaskLinks rows={rows} expanded={thread === agent.id || !thread} history={() => browse({ thread: agent.id })}
+            selected={thread === agent.id ? task?.id : undefined}
             open={row => select(row.thread, row.taskId, row.project)} />
           </div>; })}
           {!!data?.agents.length && <section className="mt-6 border-t pt-4">
@@ -868,6 +875,8 @@ export function Residents({ roster = [], cloud, onClose, onMission, initial }: P
         </footer>
       </aside>
       {thread ? current && snapshot?.thread === thread && snapshot.project === project && general && task ? <Conversation key={general.id + navigation} terminal={terminal} setTerminal={setTerminal}
+        history={roster.some(r => r.thread === thread && r.project === data?.project)
+          ? () => browse({ thread, project: snapshot.data.project ?? undefined }) : undefined}
         current={current} chooseProject={folder => { setLinkedTurn(undefined); setProject(folder); }} data={snapshot.data} task={task} choose={id => choose(general.id, id)}
         edit={(tab, jump) => edit({ group: false, agent: current as Resident, project: snapshot.data.project, tab, jump })} save={save} busy={busy}
         onMission={onMission && ((text, folder) => onMission(text, snapshot.data.project ?? folder))} visit={select} linkedTurn={linkedTurn} back={() => select("")} draft={drafts[task.id] || ""}
@@ -886,6 +895,10 @@ export function Residents({ roster = [], cloud, onClose, onMission, initial }: P
           </>}
         </section>}
     </div>
+    {historyAgent && <TaskHistory owner={historyAgent.name} project={history?.project}
+      rows={roster.filter(r => r.thread === historyAgent.id && historyAgent.projects.includes(r.project))}
+      busy={busy} save={save} selected={task?.id} close={() => browse(undefined)}
+      open={row => { browse(undefined); setTerminal(false); select(row.thread, row.taskId, row.project); }} />}
     {configuring && data && <Dialog open onOpenChange={open => { if (!busy) configure(open); }}>
       <DialogContent className="max-h-[94dvh] overflow-y-auto sm:max-w-md">
         <RuntimeForm settings={data.settings} save={save} busy={busy} />

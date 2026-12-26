@@ -119,6 +119,8 @@ Implemented on `feature/resident-permissions` from `a200706` after PR #11. See t
 
 ## Resume here
 
+**Task history follow-up** — [Task history](README.md#unified-sessions-and-intervention) keeps live tasks, pins, the current selection and one recent completion in the expanded sidebar. Search all approved projects or open the project picker from chat. Pin, rename, archive and restore persist across restarts. Archive preserves task data and worktrees. General remains the default conversation per project. Browser checks with 200 named tasks across two disposable projects covered desktop and mobile navigation, filters, pinning, renaming, archiving, restoration and opening a reply in another project. Node 24.13.1 passed 147 agent tests and 71 other tests, typecheck, targeted ESLint, the production build and desktop packaging.
+
 **Task visibility follow-up** — [Task navigation and logs](README.md#unified-sessions-and-intervention) add cross-project task links, live progress, local Native Codex event history and full replies in Activity. Task tools hold takeover, workspace changes, thread reset and eligible helper delegation. Empty expired holds require one explicit Resume chat action. Pending work retains the original takeover safeguards. Install the UI and worker together. No live Step 6 validation was performed.
 
 Node 24.13.1 passed 144 agent tests and 71 other tests, typecheck, targeted ESLint, the production build and desktop packaging. Desktop and mobile browser checks used two disposable projects and simulated Codex sessions to verify task switching, live logs, completed replies and idle hold recovery.

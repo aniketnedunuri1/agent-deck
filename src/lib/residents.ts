@@ -104,7 +104,7 @@ export type Snapshot = {
   host: { name: string; outbound: boolean; links: string[] };
   delegations: Delegation[];
   settings: RuntimeSettings;
-  capacity: { running: number; queued: number; memoryLimited: boolean };
+  capacity: { running: number; queued: number; memoryLimited: boolean; pressure?: "elevated" | "critical" };
   agents: Resident[];
   rooms: Room[];
   tasks: Task[];

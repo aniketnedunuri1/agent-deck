@@ -6,7 +6,7 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as sleep } from "node:timers/promises";
-import { executeTurn, hostMemory } from "./resident-execution.mjs";
+import { executeTurn, hostMemory, memorySample } from "./resident-execution.mjs";
 import { delegate, delegationsFor, hasPendingDelegation, installDelegation, linkRetry } from "./resident-delegation.mjs";
 import { installProjects, grantProject, revokeProject, projectsFor, selectedProject } from "./resident-projects.mjs";
 import { installThreads, accountKey, checkNative, nativeSession, nativeState, resetNative, blockNative } from "./resident-threads.mjs";
@@ -179,7 +179,9 @@ export function snapshot(thread,requestedProject) {
       const online = seen != null && seen > now - leaseMs;
       const counts = db.prepare(`SELECT count(*) FILTER (WHERE status='running') AS running,
         count(*) FILTER (WHERE status='queued') AS queued FROM turns WHERE status IN ('running','queued')`).get();
-      const memoryLimited = online && counts.queued > 0 && !!db.prepare("SELECT memoryLimited FROM host").get()?.memoryLimited;
+      const memory = online && (counts.queued || counts.running) ? db.prepare("SELECT memoryLimited FROM host").get()?.memoryLimited : 0;
+      const memoryLimited = counts.queued > 0 && (memory===1 || memory===4);
+      if (memory===2 || memory===4) counts.pressure = memory===2 ? "elevated" : "critical";
       const delegations = direct ? delegationsFor(db,thread,project) : [];
       for (const turn of turns) turn.permissions = savedScope(turn);
       return {project:direct ? project : null,personal:cloud ? null : personalDefaults(), host:hostInfo(), delegations, settings:settings(db), agents, rooms, turns, tasks, facts, online, capacity:{...counts,memoryLimited},
@@ -703,7 +705,7 @@ function finish(db,turn,{answer,error,durationMs,inputTokens,outputTokens,retryA
 // A single installation owns one lease. Each outbound poll acknowledges the
 // previous batch by listing every active or completed job. Never replay an
 // unacknowledged launch, even if the previous response was lost in transit.
-export function exchangeWorker({owner,sequence,jobs,availableMemory,workspace}, now=Date.now()) {
+export function exchangeWorker({owner,sequence,jobs,availableMemory,pressure,workspace}, now=Date.now()) {
   if (!hostInfo().outbound || workspace !== cloud || realpathSync(process.env.DECK_WORKSPACE) !== cloud) return;
   const db = open();
   try {
@@ -742,12 +744,12 @@ export function exchangeWorker({owner,sequence,jobs,availableMemory,workspace}, 
       schedule(db,now);
       const free = ceiling(db)-running;
       const ready = free>0 && !!candidate(db,now);
-      const slots = Math.min(free,memorySlots(availableMemory));
-      db.prepare("UPDATE host SET memoryLimited=?").run(Number(ready && slots===0));
+      const {slots,state} = memoryPolicy({availableMemory,pressure},ready);
+      db.prepare("UPDATE host SET memoryLimited=?").run(state);
       let lastBatch = previous?.lastBatch ?? 0;
       const work = [];
       if (ready && slots>0 && now-lastBatch>=1000) {
-        for (let i=0; i<slots; i++) {
+        for (let i=0; i<Math.min(free,slots); i++) {
           const item = claim(db,now);
           if (!item) break;
           work.push(item);
@@ -760,8 +762,13 @@ export function exchangeWorker({owner,sequence,jobs,availableMemory,workspace}, 
   } finally { db.close(); }
 }
 
-function memorySlots(bytes) {
-  return Math.min(2,Math.max(0,Math.floor((bytes/MiB-512)/256)));
+// Preserve legacy host.memoryLimited values 0/1 for normal and low byte
+// budgets. Store macOS warning/critical levels separately as 2/4.
+function memoryPolicy({availableMemory,pressure},ready) {
+  if (pressure==="critical") return {slots:0,state:4};
+  if (pressure==="elevated") return {slots:ready ? 1 : 0,state:2};
+  const slots = ready ? Math.min(2,Math.max(0,Math.floor((availableMemory/MiB-512)/256))) : 0;
+  return {slots,state:Number(ready && !slots)};
 }
 
 // Injection points let tests run an actual worker against a temporary DB without paid calls.
@@ -793,10 +800,10 @@ export async function runWorker(runTurn, {idleExit=false, signal, tickMs=1000, n
       // Sample outside the SQLite write lock. Leave 512 MiB headroom
       // and budget 256 MiB per new launch, at most two per heartbeat.
       const ready = active.size < ceiling(db) && !!candidate(db,time);
-      const slots = ready ? memorySlots(availableMemory()) : 0;
-      const limited = Number(ready && !slots);
+      const sample = ready || active.size ? memorySample(availableMemory()) : {};
+      const {slots,state} = memoryPolicy(sample,ready);
       db.prepare(`UPDATE host SET memoryLimited=? WHERE memoryLimited<>?
-        AND EXISTS (SELECT 1 FROM worker WHERE owner=?)`).run(limited,limited,owner);
+        AND EXISTS (SELECT 1 FROM worker WHERE owner=?)`).run(state,state,owner);
       for (let n=0; n<slots; n++) {
         const work = transaction(db, () => {
           if (active.size < ceiling(db) && db.prepare("SELECT 1 FROM worker WHERE owner=?").get(owner)) {

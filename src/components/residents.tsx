@@ -545,9 +545,11 @@ function Conversation({ data, current, task, choose, chooseProject, edit, save, 
     {!data.online && data.expected && active.length > 0 && <p role="status" className="px-4 pt-3 text-center text-xs text-muted-foreground">
       Waiting for the worker. If this continues, check the worker on your host.
     </p>}
-    {data.online && data.capacity.memoryLimited && active.some(t => t.status === "queued") &&
+    {data.online && active.length > 0 && (data.capacity.pressure || (data.capacity.memoryLimited && active.some(t => t.status === "queued"))) &&
       <p role="status" className="px-4 pt-3 text-center text-xs text-muted-foreground">
-        Low host memory. The worker will check again automatically.
+        {data.capacity.pressure === "elevated" ? "Elevated memory pressure. New runs start one per second."
+          : data.capacity.pressure === "critical" ? "Critical memory pressure. New runs will resume automatically when pressure drops."
+          : "Low host memory. The worker will check again automatically."}
       </p>}
     <div key={activity ? "activity" : task.id} ref={body} className="min-h-0 flex-1 overflow-y-auto"
       onScroll={e => { const el = e.currentTarget; follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80; }}>
@@ -765,7 +767,9 @@ export function Residents({ cloud, onClose, onMission }: Props) {
             <span>{data.capacity.running}/{data.settings.maxConcurrent} running</span>
             <span>{data.capacity.queued} queued</span>
           </div>}
-          {data?.online && !error && data.capacity.memoryLimited && <p role="status">Low memory may delay new runs.</p>}
+          {data?.online && !error && (data.capacity.pressure || data.capacity.memoryLimited) && <p role="status">
+            {data.capacity.pressure === "elevated" ? "Elevated memory pressure · Gradual starts" : "Low memory · New runs paused"}
+          </p>}
         </footer>
       </aside>
       {thread ? current && snapshot?.thread === thread && snapshot.project === project && general && task ? <Conversation key={general.id}

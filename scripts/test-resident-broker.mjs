@@ -174,3 +174,20 @@ test("outbound installations reject a queue under the checkout and never reserve
   const misconfigured=await load();
   assert.throws(()=>misconfigured.snapshot(),/outside the workspace/);
 });
+
+test("outbound macOS pressure paces concurrent starts and never bypasses critical holds",async t=>{
+  const {create,send,poll,first,snapshot}=await fixture(t);
+  for (const name of ["A","B","C"]) send(create(name));
+  const time=Date.now();
+  assert.equal((await poll({...first,pressure:"unknown"})).status,400);
+  const sample=async(sequence,pressure,jobs=[])=>{
+    const response=await poll({...first,sequence,pressure,jobs},{},time+sequence*1000);
+    return (await response.json()).work;
+  };
+  assert.deepEqual(await sample(1,"critical"),[]);
+  const firstBatch=await sample(2,"elevated");
+  assert.equal(firstBatch.length,1);
+  const jobs=[{id:firstBatch[0].turn.id,activity:"Running"}];
+  assert.equal((await sample(3,"elevated",jobs)).length,1);
+  assert.deepEqual(snapshot().capacity,{running:2,queued:1,memoryLimited:false,pressure:"elevated"});
+});

@@ -6,7 +6,7 @@ import { isAbsolute } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { runTurn as provider } from "./resident-provider.mjs";
 import { workerToken } from "./resident-broker.mjs";
-import { executeTurn, hostMemory } from "./resident-execution.mjs";
+import { executeTurn, hostMemory, memorySample } from "./resident-execution.mjs";
 
 const leaseGuardMs = 12_000; // Leave time to stop CLI processes before the server's 20s takeover.
 
@@ -63,7 +63,7 @@ export async function runOutbound({
     // Activity or results can arrive while fetch is pending. Only retire results
     // included in this exact request, after a matching acknowledgement.
     const jobs = Array.from(active, ([id,{activity,result}]) => ({id,activity,result}));
-    const body = JSON.stringify({owner,sequence:++sequence,workspace:config.workspace,availableMemory:availableMemory(),jobs});
+    const body = JSON.stringify({owner,sequence:++sequence,workspace:config.workspace,...memorySample(availableMemory()),jobs});
     const timeout = AbortSignal.timeout(Math.min(4000,timeLeft()));
     const sentAt = now();
     let response, data;

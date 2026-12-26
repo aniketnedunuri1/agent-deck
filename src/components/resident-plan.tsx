@@ -69,7 +69,8 @@ function Review({ proposal, task, data, busy, save }: Props & { proposal: Propos
       Remove private details. Dependencies control timing only. No history, notes, checkpoint, MCP grants or other replies are shared.</p>
     {steps.some(({ step }) => step.route && step.route.provider !== "compatible") &&
       <p className="text-xs text-amber-700 dark:text-amber-400">
-        CLI specialists can read files outside this project. Team plans don’t inherit Folder only.
+        Codex specialists have read-only commands scoped to this project.
+        {steps.some(({ step }) => step.route?.provider === "claude") && " Claude CLI may read outside this project."}
         {data.agents.some(a => a.id === task.thread && a.name.toLowerCase() === "commando") &&
           " For code changes, use Draft Forge request and review the folder grant."}
       </p>}

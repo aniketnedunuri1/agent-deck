@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
+import { nodeShellFlags } from "./resident-node.mjs";
 import { parse } from "smol-toml";
 
 export const efforts = ["none", "minimal", "low", "medium", "high", "xhigh"];
@@ -150,29 +151,57 @@ export async function approvedReads(permissions, signal, verifyLaunch) {
   }
 }
 
-// One local help probe per worker and PATH. Older CLIs cannot silently
-// downgrade a sandbox or skip a policy flag. No prompt reaches the probe.
+// Legacy --sandbox and sandboxPolicy discard the named profile's read
+// restrictions. Use the same policy for exec, native start, resume and turns.
+export function taskPermissions(cwd,write,runtime,skills) {
+  const name=write ? "deck" : "deck-read";
+  const node=runtime?.node ?? process.execPath;
+  const bin=path.dirname(node);
+  const npm=path.resolve(bin,"../lib/node_modules/npm");
+  const roots=['":minimal"="read"','":project_roots"='+JSON.stringify(write ? "write" : "read")];
+  for (const file of [bin,npm,"/System/Library/OpenSSL",skills]) {
+    if (file) roots.push(JSON.stringify(file)+'="read"');
+  }
+  // On macOS :minimal also exposes the shared temporary directory.
+  if (process.platform==="darwin") roots.push('"/private/tmp"="none"');
+  return {name,flags:[
+    "-c","default_permissions="+JSON.stringify(name),
+    "-c","permissions."+name+".filesystem={"+roots.join(",")+"}",
+    "-c","permissions."+name+".network.enabled=false",
+    ...nodeShellFlags({node},{PATH:"/usr/bin:/bin"}),
+    "-c","shell_environment_policy.set.TMPDIR="+JSON.stringify(cwd),
+  ]};
+}
+
+// One cached capability check per worker and PATH. Never fall back to
+// legacy read-only on CLIs without named permission profiles.
+function codexHelp(env,command) {
+  return new Promise((resolve,reject)=>{
+    const child=execFile("codex",[command,"--help"],{env,timeout:5000,killSignal:"SIGKILL"},(error,help)=>{
+      if (error) reject(Error("Cannot check Codex support. Check codex "+command+" --help on the worker."));
+      else resolve(help);
+    });
+    child.stdin?.end();
+  });
+}
 let probe;
 export async function checkCodexFlags(env, flags, effort) {
   if (effort && !efforts.includes(effort)) throw Error("Invalid reasoning effort.");
   if (!probe || probe.path !== env.PATH) {
-    const promise = new Promise((resolve, reject) => {
-      const child = execFile("codex", ["exec","--help"], {env,timeout:5000,killSignal:"SIGKILL"}, (error, help) => {
-        if (error) reject(Error("Cannot check Codex support. Check codex exec --help on the worker."));
-        else resolve(help);
-      });
-      child.stdin?.end();
-    });
+    const promise=Promise.all([codexHelp(env,"exec"),codexHelp(env,"sandbox")]);
     probe = {path:env.PATH,promise};
   }
   const current = probe;
   try {
-    const help = await current.promise;
+    const [help,sandbox] = await current.promise;
     const required = [...(effort ? ["--effort"] : []), "--sandbox","--model","--config", ...flags.filter(s=>s.startsWith("--"))];
     for (const flag of required) {
       if (!new RegExp("^\\s*(?:-\\w,\\s*)?"+flag+"(?:\\s|=|$)", "m").test(help)) {
         throw Error("Codex lacks "+flag+". Update the worker CLI.");
       }
+    }
+    if (!/^\s*(?:-P,\s*)?--permission-profile\s/m.test(sandbox)) {
+      throw Error("Codex lacks folder permissions. Update the worker CLI.");
     }
   } catch (error) {
     if (probe === current) probe = undefined;

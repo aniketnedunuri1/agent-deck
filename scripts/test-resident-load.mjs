@@ -93,8 +93,8 @@ test("ten read-only Codex processes share a cloud checkout and cancellation free
   for (const {args, cwd, output} of jobs) {
     assert.equal(cwd, workspace);
     assert.ok(args.includes("--ephemeral"));
-    assert.equal(args[args.indexOf("--sandbox") + 1], "read-only");
-    assert.ok(!args.includes("workspace-write"));
+    assert.equal(args.includes("--sandbox"), false);
+    assert.ok(args.includes('default_permissions="deck-read"'));
     assert.ok(!existsSync(output));
   }
   for (const i of threads.keys()) {

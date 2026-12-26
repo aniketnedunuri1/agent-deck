@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpath
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { DatabaseSync } from "node:sqlite";
 import { setTimeout as sleep } from "node:timers/promises";
 import { restricted } from "./resident-permissions.mjs";
 import { codexHelp } from "./fixtures/codex-help.mjs";
@@ -40,7 +41,7 @@ async function fixture(t,{write=false,dailyLimit=null,readRepo=false}={}) {
   const log=join(root,"native-calls.jsonl");
   const calls=method=>existsSync(log)?readFileSync(log,"utf8").trim().split("\n")
     .map(line=>JSON.parse(line)).filter(call=>call.method===method).map(call=>call.params ?? call):[];
-  const {mutate,snapshot,runWorker,currentLocation,checkPull}=await import("./residents.mjs?"+randomUUID());
+  const {mutate,snapshot,runWorker,currentLocation,checkPull,dataDir}=await import("./residents.mjs?"+randomUUID());
   const permissions=write?{...restricted,files:"write"}:restricted;
   const thread=mutate({action:"create",profile:{
     name:"Forge",instructions:"shared role",memory:"primary private notes",folder:a,runner:"native",permissions,
@@ -75,7 +76,14 @@ async function fixture(t,{write=false,dailyLimit=null,readRepo=false}={}) {
       await worker;
     }
   };
-  return {a,b,thread,currentLocation,checkPull,mutate,mode,calls,state,task,last,send,add,revoke,reset,run,snapshot};
+  // Existing installations can still have grants created before the folder default.
+  function legacyGrant(project) {
+    const id=state(project).writeGrant;
+    const db=new DatabaseSync(join(dataDir,"state.sqlite"));
+    try { assert.equal(db.prepare("DELETE FROM folder_limits WHERE grantId=?").run(id).changes,1); }
+    finally { db.close(); }
+  }
+  return {legacyGrant,a,b,thread,currentLocation,checkPull,mutate,mode,calls,state,task,last,send,add,revoke,reset,run,snapshot};
 }
 
 test("one Forge edits two repositories concurrently, retains stopped edits and resumes the right thread after restart",async t=>{
@@ -379,6 +387,7 @@ test("native worktree trust is explicit, scoped to agent and repository, and rev
   mutate({...retry,writeApproval:{...once,remember:true}});
   const writeGrant=state(b).writeGrant;
   assert.ok(writeGrant && typeof writeGrant==="string");
+  assert.equal(state(b).folderOnly,true);
   const trusted={writeGrant,writeApproval:undefined};
   assert.equal(state(a).writeGrant,null);
   assert.throws(()=>send(a,"wrong project",trusted));
@@ -409,11 +418,12 @@ test("native worktree trust is explicit, scoped to agent and repository, and rev
 });
 
 test("a trusted task still requires one decision per native command and revocation cancels pending approval",async t=>{
-  const {a,b,thread,mutate,state,task,last,send,add,calls,mode,run}=await fixture(t,{write:true});
+  const {legacyGrant,a,b,thread,mutate,state,task,last,send,add,calls,mode,run}=await fixture(t,{write:true});
   add(b);
   mode("command");
   const taskId=task(a).id, prompt="run checks";
   send(a,prompt,{writeApproval:{taskId,cwd:a,prompt,remember:true}});
+  legacyGrant(a);
   const writeGrant=state(a).writeGrant;
   const decisions=()=>calls(undefined).filter(message=>message.id==="cmd").map(message=>message.result.decision);
   const seen=new Set();
@@ -450,10 +460,11 @@ test("a trusted task still requires one decision per native command and revocati
 });
 
 test("native workspace writes fail closed before a model turn when command review is delegated",async t=>{
-  const {a,task,send,mode,run,calls,last,state}=await fixture(t,{write:true});
+  const {legacyGrant,a,task,send,mode,run,calls,last,state}=await fixture(t,{write:true});
   mode("wrongReviewer");
   const prompt="run tests";
   send(a,prompt,{writeApproval:{taskId:task(a).id,cwd:a,prompt,remember:true}});
+  legacyGrant(a);
   await run();
   assert.equal(last(a).status,"failed");
   assert.equal(calls("thread/start")[0].approvalsReviewer,"user");
@@ -484,10 +495,11 @@ test("a trusted checkout cannot be redirected to another account or another repo
 });
 
 test("a disconnect while awaiting command approval clears the request without replay",async t=>{
-  const {a,send,task,state,mode,run,calls,last}=await fixture(t,{write:true});
+  const {legacyGrant,a,send,task,state,mode,run,calls,last}=await fixture(t,{write:true});
   mode("commandDisconnect");
   const prompt="test offline";
   send(a,prompt,{writeApproval:{taskId:task(a).id,cwd:a,prompt,remember:true}});
+  legacyGrant(a);
   await run();
   assert.equal(last(a).status,"failed");
   assert.deepEqual(state(a).approvals,[]);
@@ -497,10 +509,11 @@ test("a disconnect while awaiting command approval clears the request without re
 });
 
 test("folder-only grants fence one project and reject escalation on resume",async t=>{
-  const {a,b,thread,mutate,state,task,last,send,add,calls,mode,run}=await fixture(t,{write:true});
+  const {legacyGrant,a,b,thread,mutate,state,task,last,send,add,calls,mode,run}=await fixture(t,{write:true});
   add(b);
   const prompt="check this repository";
   send(a,prompt,{writeApproval:{taskId:task(a).id,cwd:a,prompt,remember:true}});
+  legacyGrant(a);
   const writeGrant=state(a).writeGrant;
   const limit={action:"limitFolder",thread,project:a,writeGrant};
   assert.throws(()=>mutate({...limit,project:b}));
@@ -611,7 +624,7 @@ test("Fresh CLI reads a clean copy of an approved linked project and never loads
     const fs=require("node:fs"),args=process.argv;
     if(args.includes("--help")){console.log(${JSON.stringify(codexHelp)});process.exit(0);}
     const prompt=fs.readFileSync(0,"utf8");
-    if(!args.includes("read-only") || !args.includes("--ignore-user-config") ||
+    if(!args.includes('default_permissions="deck-read"') || !args.includes("--ignore-user-config") ||
       [".codex",".git","local.txt","unapproved-link"].some(f=>fs.existsSync(f)) ||
       fs.readFileSync("README","utf8").trim()!=="B" || !prompt.includes("Read-only snapshot of commit"))process.exit(2);
     fs.appendFileSync(__dirname+"/read-calls",process.cwd()+"\\n");
@@ -649,6 +662,15 @@ test("Fresh CLI reads a clean copy of an approved linked project and never loads
   assert.equal(readFileSync(join(root,"read-calls"),"utf8"),copy+"\n");
 });
 
+test("native read-only sessions refuse a missing profile before sending any prompt",async t=>{
+  const {a,send,run,last,calls,mode}=await fixture(t);
+  mode("missingProfile");
+  send(a,"read");
+  await run();
+  assert.match(last(a).error,/confirm folder isolation/);
+  assert.equal(calls("turn/start").length,0);
+});
+
 test("native read-only resume refreshes the same private checkout and cleans it after each turn",async t=>{
   const {a,send,run,last,calls,task}=await fixture(t,{readRepo:true});
   send(a,"inspect README");
@@ -657,7 +679,13 @@ test("native read-only resume refreshes the same private checkout and cleans it 
   const first=calls("turn/start")[0];
   assert.notEqual(first.cwd,a);
   assert.ok(!existsSync(first.cwd));
-  assert.equal(calls("thread/start")[0].sandbox,"read-only");
+  for (const method of ["thread/start","thread/resume","turn/start"]) {
+    for (const params of calls(method)) {
+      assert.equal(params.permissions,"deck-read");
+      assert.equal(params.approvalPolicy,"never");
+      assert.ok(!params.sandbox && !params.sandboxPolicy);
+    }
+  }
   send(a,"check again");
   await run();
   assert.equal(last(a).status,"completed",last(a).error);

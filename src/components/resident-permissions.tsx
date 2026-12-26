@@ -53,6 +53,7 @@ export function PermissionFields({ personal, value, change }: {
       </Select>
     </div>
     {personal && <div className="space-y-1 text-xs leading-relaxed text-muted-foreground wrap-anywhere">
+      <p>Codex commands can read the selected task folder, system tools and enabled skill copies. Other projects stay separate.</p>
       <p>Both modes keep your CLI login. Personal uses your model and effort when Agent Deck leaves them unset. Personal native chats can use your skills. Type $ or / to find one. Skill instructions never grant access to new tools or folders. Hooks and plugin runtimes stay off.</p>
       {value.files === "write" && <p>Approve edits and tests in an isolated Git worktree per run. Native sessions can remember your approval for each repository.</p>}
       {!personal.servers.length && <p>No eligible local MCP servers. Only approved loopback read_status actions are supported.</p>}
@@ -100,7 +101,7 @@ export function WriteReview({ review, busy, cancel, approve, trustAgent }: {
           {task.worktree && <>A clean worktree can advance from <code>{task.worktree.base.slice(0, 8)}</code> to the latest local commit on the same branch. Local edits stay in place. </>}
           Node projects use an installed runtime and prepare npm dependencies offline when available.
         </p>
-        {trustAgent && <p className="text-sm">Trusting this project lets {trustAgent} edit and test across direct tasks in this repository, including retries and future sessions. Revoke access from the message box.</p>}
+        {trustAgent && <p className="text-sm">Trusting this project lets {trustAgent} edit and test across direct tasks in this repository. Folder only blocks requests to run outside the sandbox. Revoke access from the message box.</p>}
         <p className="text-xs text-muted-foreground">{route}</p>
         <p className="max-h-[28dvh] overflow-y-auto rounded-md bg-muted p-3 whitespace-pre-wrap">{approval.prompt}</p>
       </div>

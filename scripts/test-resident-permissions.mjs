@@ -177,7 +177,7 @@ test("two simulated CLI turns edit and test independent task copies without chan
     const fs=require("node:fs");
     const input=fs.readFileSync(0,"utf8");
     const n=input.includes("first change")?1:2;
-    if (!args.includes("workspace-write") || require(process.cwd()+"/value.cjs")!==0) process.exit(1);
+    if (!args.includes('default_permissions="deck"') || require(process.cwd()+"/value.cjs")!==0) process.exit(1);
     fs.writeFileSync("value.cjs","module.exports="+n+"\\n");
     require("node:child_process").execFileSync(process.execPath,["-e","require('node:assert').equal(require('./value.cjs'),"+n+")"]);
     console.log(JSON.stringify({type:"item.completed",item:{type:"command_execution",command:"node --test",exit_code:0}}));

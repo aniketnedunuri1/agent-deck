@@ -193,7 +193,7 @@ export async function runAgent({agent, model="", effort="", resident=false, revi
   const select=model?["--model",model]:[];
   const args = agent === "codex"
     ? ["exec", ...(resident ? codexFlags : []), ...select, ...(effort ? ["--effort",effort] : []),
-       ...(onUsage || onActivity ? ["--json"] : []), "--color", "never", "--sandbox", review ? "read-only" : "workspace-write",
+       ...(onUsage || onActivity ? ["--json"] : []), "--color", "never", ...(resident ? [] : ["--sandbox", review ? "read-only" : "workspace-write"]),
        "--output-last-message", last, "-"]
     : ["--print", ...(resident ? ["--restricted", "--safe-mode", "--no-session-persistence", "--setting-sources", "", "--max-turns", "12"] : []), ...select, "--output-format", ...(onLimit || onActivity?["stream-json","--verbose"]:["json"]), "--strict-mcp-config",
        "--permission-mode", review ? "dontAsk" : "acceptEdits",

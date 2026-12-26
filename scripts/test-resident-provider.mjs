@@ -175,7 +175,7 @@ test("CLI providers restrict tools and credentials, use isolated reply files and
     assert.ok(args.includes("example-v1"));
     assert.ok(!args.includes("--effort"));
     if (id==="codex") {
-      assert.ok(args.includes("read-only") && args.includes("--ephemeral"));
+      assert.ok(args.includes('default_permissions="deck-read"') && args.includes("--ephemeral"));
       assert.ok(args.includes("--no-subagents") && args.includes("--ignore-user-config"));
       assert.equal(args[args.indexOf("--web-search")+1],"disabled");
       assert.ok(args.some((flag, i) => flag==="--disable" && args[i+1]==="multi_agent_v2"));
@@ -194,7 +194,8 @@ test("Codex effort uses one cached local capability check and never falls back",
   const stub = help => writeFile(path.join(tmp,"codex"), `#!${process.execPath}
     const fs = require("node:fs");
     const args = process.argv.slice(2);
-    if (args.join(" ") === "exec --help") {
+    if (args.join(" ") === "sandbox --help") { console.log(${JSON.stringify(codexHelp)}); }
+    else if (args.join(" ") === "exec --help") {
       fs.appendFileSync(__dirname+"/log","probe ");
       console.log(${JSON.stringify(help)});
     } else {

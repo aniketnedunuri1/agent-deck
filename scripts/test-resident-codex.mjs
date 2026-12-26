@@ -54,23 +54,40 @@ test("personal preferences only project safe defaults and preserve explicit over
   const {input,config,activity} = fixture(t);
   config(`model = "personal"
 model_reasoning_effort = "xhigh"
-developer_instructions = "private"
+developer_instructions = "CONFIDENTIAL_DATA"
 model_provider = "untrusted"
 sandbox_mode = "danger-full-access"
 [features]
 plugins = true
 hooks = true
 [mcp_servers.notallowed]
-command = "private"`);
+command = "CONFIDENTIAL_DATA"`);
   assert.deepEqual(personalDefaults(),{model:"personal",effort:"xhigh",servers:[]});
   const {args,prompt} = JSON.parse(await runTurn(input));
-  for (const arg of ["explicit","high","--ignore-user-config","--ignore-rules","workspace-write",
+  for (const arg of ["explicit","high","--ignore-user-config","--ignore-rules",'default_permissions="deck"',
     "hooks","apps","plugins","skill_mcp_dependency_install","sandbox_workspace_write.network_access=false",
     "sandbox_workspace_write.exclude_slash_tmp=true","sandbox_workspace_write.exclude_tmpdir_env_var=true",
     'approval_policy="never"','forced_login_method="chatgpt"']) assert.ok(args.includes(arg),arg);
   assert.match(prompt,/Edit and test/);
-  assert.doesNotMatch(JSON.stringify({args,prompt,activity}),/private|danger-full-access|personal|xhigh|untrusted/);
+  assert.doesNotMatch(JSON.stringify({args,prompt,activity}),/CONFIDENTIAL_DATA|danger-full-access|personal|xhigh|untrusted/);
   assert.ok(activity.includes("Tests passed (exit 0)"));
+});
+
+test("arbitrary new Codex profiles use a named folder sandbox for read and write",async t=>{
+  const {input,folder}=fixture(t);
+  for (const files of ["read","write"]) {
+    input.agent.permissions=input.turn.permissions={...input.turn.permissions,files};
+    const {args}=JSON.parse(await runTurn(input));
+    const name=files==="read" ? "deck-read" : "deck";
+    assert.ok(!args.includes("--sandbox"));
+    assert.ok(args.includes("default_permissions="+JSON.stringify(name)));
+    assert.ok(args.includes("permissions."+name+".network.enabled=false"));
+    assert.ok(args.includes("shell_environment_policy.set.TMPDIR="+JSON.stringify(folder)));
+    const fs=args.find(s=>s.startsWith("permissions."+name+".filesystem="));
+    assert.ok(fs.includes('":project_roots"='+JSON.stringify(files)));
+    assert.ok(fs.includes('":minimal"="read"') && !fs.includes('":root"'));
+    if (process.platform==="darwin") assert.ok(fs.includes('"/private/tmp"="none"'));
+  }
 });
 
 test("project layers, API credentials, stale grants, unsupported flags and parser diagnostics fail closed",async t=>{
@@ -84,11 +101,13 @@ test("project layers, API credentials, stale grants, unsupported flags and parse
   auth({auth_mode:"chatgpt"});
   const project = path.join(folder,".codex");
   mkdirSync(project);
-  writeFileSync(path.join(project,"config.toml"),'model_provider = "private"');
+  writeFileSync(path.join(project,"config.toml"),'model_provider = "CONFIDENTIAL_DATA"');
   await assert.rejects(runTurn(input),/Project/);
   rmSync(project,{recursive:true});
   stub(codexHelp.replace("--ignore-rules","--old"));
   await assert.rejects(runTurn(input),/lacks --ignore-rules/);
+  stub(codexHelp.replace("--permission-profile","--old"));
+  await assert.rejects(runTurn(input),/lacks folder permissions/);
   stub();
   await assert.rejects(runTurn({...input,verifyLaunch:undefined}),/Permissions/);
   await assert.rejects(runTurn({...input,verifyLaunch(){ throw Error("revoked"); }}),/revoked/);
@@ -108,7 +127,7 @@ test("reviewed loopback MCP only receives the pinned read, never write arguments
     const data = {
       initialize:{protocolVersion:"2025-06-18",capabilities:{tools:{}}},
       "tools/list":{tools:[{name:"send_message"},{name:"read_status",annotations:{readOnlyHint:safe}}]},
-      "tools/call":{content:[{type:"text",text:"healthy\npassword=private"}]},
+      "tools/call":{content:[{type:"text",text:"healthy\npassword=CONFIDENTIAL_DATA"}]},
     };
     if (!id) return res.writeHead(202).end();
     res.end(JSON.stringify({jsonrpc:"2.0",id,result:data[method]}));
@@ -125,7 +144,7 @@ enabled_tools = ["send_message"]
 [mcp_servers.keyed]
 url = "${url}"
 enabled_tools = ["read_status"]
-bearer_token_env_var = "private"`);
+bearer_token_env_var = "CONFIDENTIAL_DATA"`);
   assert.deepEqual(personalDefaults().servers,[]);
   process.env.DECK_MCP_READS = JSON.stringify({docs:url,danger:url,keyed:url});
   const {servers} = personalDefaults();
@@ -136,8 +155,8 @@ bearer_token_env_var = "private"`);
   input.turn.prompt = "send_message with private-argument";
   const {prompt,args} = JSON.parse(await runTurn(input));
   assert.match(prompt,/healthy/);
-  assert.ok(args.includes("read-only"));
-  assert.doesNotMatch(JSON.stringify({args,prompt:prompt.split("user:")[0]}),/password|private|127\.0\.0\.1/);
+  assert.ok(args.includes('default_permissions="deck-read"'));
+  assert.doesNotMatch(JSON.stringify({args,prompt:prompt.split("user:")[0]}),/password|CONFIDENTIAL_DATA|127\.0\.0\.1/);
   await assert.rejects(approvedReads({...scope,servers:["docs/send_message"]},input.signal),/approval changed/);
   await assert.rejects(approvedReads(scope,input.signal,()=>{throw Error("revoked during discovery");}),/unavailable/);
   safe = false;

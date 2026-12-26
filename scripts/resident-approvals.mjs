@@ -57,6 +57,7 @@ export function rememberWrites(db,agent,project,account,scope) {
   const id=randomUUID();
   db.prepare("INSERT INTO write_grants VALUES(?,?,?,?,?,?)")
     .run(agent,project,id,repository,account,JSON.stringify(scope));
+  db.prepare("INSERT INTO folder_limits VALUES(?)").run(id);
   return id;
 }
 

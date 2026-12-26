@@ -344,7 +344,7 @@ test("an interrupted assignment stays failed after restart until explicit retry"
 });
 
 test("whole-project writes, another project’s Folder only and replacement grants cannot authorize Forge",async t=>{
-  const {root,request,project,folder,profile,forge,mutate,snapshot,parent,child,drain}=await assignmentFixture(t,true);
+  const {root,dataDir,request,project,folder,profile,forge,mutate,snapshot,parent,child,drain}=await assignmentFixture(t,true);
   // Stand in only for repository identity. No Git mutation or provider runs.
   for (const dir of [project,folder]) mkdirSync(path.join(dir,".git"));
   writeFileSync(path.join(root,"git"),`#!/bin/sh
@@ -368,6 +368,11 @@ esac
   const other=grant(folder);
   limit(folder,other);
   const writeGrant=grant(project);
+  assert.equal(parent().forge.writeGrant,writeGrant);
+  // Simulate a legacy project grant that still permits host review.
+  const db=new DatabaseSync(path.join(dataDir,"state.sqlite"));
+  try { db.prepare("DELETE FROM folder_limits WHERE grantId=?").run(writeGrant); }
+  finally { db.close(); }
   assert.equal(parent().forge,null);
   assert.throws(()=>mutate(request),/Review Forge/);
   limit(project,writeGrant);

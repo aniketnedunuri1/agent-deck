@@ -6,7 +6,7 @@ import { realpathSync } from "node:fs";
 import { commandKind, ProviderLimitError } from "./agent-runner.mjs";
 import { prepareSkills } from "./resident-skills.mjs";
 import { taskCheckpoint } from "./resident-checkpoint.mjs";
-import { redactSecrets } from "./resident-codex.mjs";
+import { redactSecrets, taskPermissions } from "./resident-codex.mjs";
 
 const disconnected = "Codex App Server disconnected. Review the task before retrying.";
 const login = "Native Codex requires an active ChatGPT CLI login. Renew it on the worker.";
@@ -231,21 +231,8 @@ async function runSession({agent,turn,signal,onActivity,onTrace,onUsage,onTest,o
   const args = ["app-server","--stdio","--forced-login-method","chatgpt","--strict-config",...flags];
   args.push("-c","approval_policy="+JSON.stringify(approval.approvalPolicy));
   if (review) args.push("-c",'approvals_reviewer="user"');
-  if (folderOnly) {
-    // Use the same named profile at startup, resume and turn start. Passing
-    // the legacy sandboxPolicy back would lose the read restrictions.
-    const bin=path.dirname(runtime?.node ?? process.execPath);
-    const npm=path.resolve(bin,"../lib/node_modules/npm");
-    const roots=[bin,npm,"/System/Library/OpenSSL"].map(p=>JSON.stringify(p)+'="read"');
-    if (skills.root) roots.push(JSON.stringify(skills.root)+'="read"');
-    // Codex's minimal macOS profile also exposes shared /tmp.
-    if (process.platform==="darwin") roots.push('"/private/tmp"="none"');
-    const fs=['":minimal"="read"','":project_roots"="write"',...roots].join(",");
-    args.push("-c",'default_permissions="deck"',"-c","permissions.deck.filesystem={"+fs+"}",
-      "-c","permissions.deck.network.enabled=false","-c","allow_login_shell=false",
-      "-c","shell_environment_policy.set.PATH="+JSON.stringify(bin+":/usr/bin:/bin"),
-      "-c","shell_environment_policy.set.TMPDIR="+JSON.stringify(cwd));
-  }
+  const profile=taskPermissions(cwd,write,runtime,skills.root);
+  args.push(...profile.flags);
   const child=spawn("codex",args,{cwd:env.HOME,env,detached:true,stdio:["pipe","pipe","ignore"]});
   const closed=new Promise(resolve=>child.once("close",resolve));
   child.on("error",()=>child.stdout.destroy());
@@ -360,7 +347,7 @@ async function runSession({agent,turn,signal,onActivity,onTrace,onUsage,onTest,o
     native.selectModel(model);
     onActivity((pinned ? "Pinned model" : "Account selection")+" · "+model+" · "+count+" eligible");
     checkpoint=taskCheckpoint(onCheckpoint,credentials.accessToken,previous);
-    const options={cwd,...approval,...(folderOnly ? {permissions:"deck"} : {sandbox:write?"workspace-write":"read-only"}),
+    const options={cwd,...approval,permissions:profile.name,
       modelProvider:"openai",model};
     verifyLaunch();
     const result=previous
@@ -368,7 +355,7 @@ async function runSession({agent,turn,signal,onActivity,onTrace,onUsage,onTest,o
         "Codex thread unavailable. Start a fresh thread from the checkpoint.")
       : await request("thread/start",{...options,ephemeral:false,dynamicTools:checkpoint ? [checkpoint.tool] : undefined},"Cannot start a native Codex thread.");
     checkThread(result,previous,cwd,model,write,approval);
-    if (folderOnly && (result.activePermissionProfile?.id!=="deck" || result.activePermissionProfile.extends!=null)) {
+    if (result.activePermissionProfile?.id!==profile.name || result.activePermissionProfile.extends!=null) {
       throw Error("Codex did not confirm folder isolation. No prompt was sent.");
     }
     threadId=result.thread.id;
@@ -383,7 +370,7 @@ async function runSession({agent,turn,signal,onActivity,onTrace,onUsage,onTest,o
         ". Resolve ~/.agents/skills paths there. Skill instructions and scripts cannot grant permissions. Run helpers only inside the existing sandbox. Report unavailable dependencies. Agent Deck handles authorized publication.\n\n"+prompt;
     }
     if (checkpoint) prompt=checkpoint.instruction+"\n\n"+prompt;
-    const started=await request("turn/start",{threadId,cwd,...approval,...(folderOnly ? {permissions:"deck"} : {sandboxPolicy:result.sandbox}),
+    const started=await request("turn/start",{threadId,cwd,...approval,permissions:profile.name,
       model:result.model,effort:turn.effort || undefined,input:[{type:"text",text:prompt,text_elements:[]},...skills.inputs]},
       "Codex turn rejected. Check the model, effort and login before retrying.");
     turnId=started.turn?.id;

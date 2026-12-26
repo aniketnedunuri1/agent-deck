@@ -119,6 +119,10 @@ Implemented on `feature/resident-permissions` from `a200706` after PR #11. See t
 
 ## Resume here
 
+**Default Codex folder permissions** — Existing and future persistent Codex agents use [named folder permissions](README.md#trusted-projects-and-command-review) for read-only and write commands in both runners. The selected project, snapshot or worktree is the only project root per turn. This also applies to Codex helpers and team plans. New native project trust automatically disables host command exceptions. Existing Trusted grants and one-time native writes still require a separate decision to allow any host command. Claude CLI, Missions, Team tasks and desktop sessions keep their own policies.
+
+Node 24.13.1 passed 178 agent and 71 other tests, typecheck, targeted ESLint, production build and desktop packaging. Chrome verified Retry at 1280 and 375 pixels with a simulated provider. Codex 0.180.0 on macOS confirmed both native profiles without a live model. In disposable folders, both profiles denied sibling and symlink reads and outside writes. A local npm test could write only under the write profile. Fresh CLI also denied an outside image request with a simulated model.
+
 **Read-only Codex project configuration** — Local Codex reviews such as Commando on an approved secondary checkout can use [a temporary copy of committed files](README.md#cli-account-and-supported-preferences) when the project config matches the Git index and HEAD. Fresh CLI gets a new directory per attempt. Native uses the same private location on resume. The approved project remains the task identity. Existing worktrees, writes and outbound runs keep their original checks. Changed configs, symlinks and ancestor layers stay blocked. No additional file, MCP or provider permissions follow from this change.
 
 Node 24.13.1 passed 176 agent tests and 71 other tests, typecheck, targeted ESLint, the production build and desktop packaging. Desktop and mobile Chrome verified Retry with the packaged server, a disposable Git project and simulated Codex. No live providers were used.

@@ -1,7 +1,7 @@
 import { cloudAllowed } from "@/lib/server/cloud-access";
 import { guard } from "@/lib/server/guard";
 import { wakeResidents } from "@/lib/server/resident-worker";
-import { ControlConflict, listSessions, mutate, snapshot, taskOptions } from "../../../../scripts/residents.mjs";
+import { checkPull, ControlConflict, currentLocation, listSessions, mutate, snapshot, taskOptions } from "../../../../scripts/residents.mjs";
 
 export const runtime = "nodejs";
 
@@ -28,7 +28,8 @@ export async function GET(request: Request) {
     }
   }
   try {
-    if (params.get("view") === "sessions") return reply(listSessions());
+    if (view === "location") return reply(currentLocation(params.get("thread") || "", params.get("project") || "", params.get("taskId") || ""));
+    if (view === "sessions") return reply(listSessions());
     const state = snapshot(params.get("thread") || undefined, params.get("project") || undefined, request.headers.get("x-deck-controller"));
     if (!state.online) await wakeResidents();
     return reply(state);
@@ -43,6 +44,7 @@ export async function POST(request: Request) {
   let id: string;
   try {
     const command = await request.json();
+    if (command?.action === "checkPull") return reply(await checkPull(command));
     // Reject old tabs that cannot confirm which runtime the operator saw.
     if ((command?.action === "send" && !Array.isArray(command.expectedRoutes)) ||
         (["send", "retry"].includes(command?.action) && !command.permissions) ||

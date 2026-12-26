@@ -1,7 +1,8 @@
 import { useState } from "react";
 import { Folder, FolderPlus } from "lucide-react";
 import { desktop } from "@/lib/client";
-import type { Resident, Save } from "@/lib/residents";
+import type { Resident, Save, Task } from "@/lib/residents";
+import { TaskLocation } from "./resident-location";
 import { permissionLabel } from "./resident-permissions";
 import { Button } from "./ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "./ui/dialog";
@@ -10,10 +11,10 @@ import { Label } from "./ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui/select";
 
 type ProjectsProps = {
-  agent: Resident; project: string; choose: (folder: string) => void; busy: boolean; save: Save;
+  agent: Resident; task: Task; project: string; choose: (folder: string) => void; busy: boolean; save: Save;
 };
 
-export function ProjectBar({ agent, project, choose, busy, save }: ProjectsProps) {
+export function ProjectBar({ agent, task, project, choose, busy, save }: ProjectsProps) {
   const [dialog, setDialog] = useState<"add" | "revoke">();
   const [folder, setFolder] = useState("");
   const primary = project === agent.folder;
@@ -22,14 +23,14 @@ export function ProjectBar({ agent, project, choose, busy, save }: ProjectsProps
   const duplicate = adding && agent.projects.includes(path);
   const invalid = duplicate || !path.startsWith("/");
   const projectName = (dir: string) => dir.endsWith("/" + agent.id) ? "Agent workspace" : dir.split("/").pop() || "/";
-  return <div className="flex min-w-0 shrink-0 items-center gap-1 border-b px-3 py-1.5 sm:px-5">
+  return <div className="@container flex min-w-0 shrink-0 flex-wrap items-center gap-1 border-b px-3 py-1.5 sm:px-5">
     <Select value={project} onValueChange={choose} disabled={busy}>
       <SelectTrigger size="sm" aria-label="Project" title={project}
-        className="min-w-0 flex-1 *:data-[slot=select-value]:min-w-0 sm:max-w-xl">
+        className="min-w-0 flex-1 *:data-[slot=select-value]:min-w-0 @3xl:max-w-60">
         <SelectValue>
           <Folder className="size-3.5 text-muted-foreground" />
           <span className="truncate">{projectName(project)}</span>
-          {primary && <span className="shrink-0 text-xs text-muted-foreground">Primary</span>}
+          {primary && <span className="hidden shrink-0 text-xs text-muted-foreground @4xl:inline">Primary</span>}
         </SelectValue>
       </SelectTrigger>
       <SelectContent position="popper" align="start" className="max-w-[min(92vw,38rem)]">
@@ -41,6 +42,8 @@ export function ProjectBar({ agent, project, choose, busy, save }: ProjectsProps
         </SelectItem>)}
       </SelectContent>
     </Select>
+    <TaskLocation key={JSON.stringify([task.id, task.worktree?.base, task.worktree?.state, task.worktree?.delivery?.number, task.latestTurnId])}
+      task={task} project={project} write={agent.permissions.files === "write"} />
     <Button size="sm" variant="ghost" disabled={busy} onClick={() => { setFolder(""); setDialog("add"); }}>
       <FolderPlus />Add project
     </Button>

@@ -16,6 +16,7 @@ import { projectNode } from "./resident-node.mjs";
 import { prepareDependencies } from "./resident-dependencies.mjs";
 import { initWorktrees, prepareWorktree, validateWorktree, getWorktree, finishWorktree } from "./resident-worktree.mjs";
 import { capture, finishCleanup, prTarget, updateExistingPR, workspaceAction } from "./resident-delivery.mjs";
+import { localLocation, lookupPull } from "./resident-location.mjs";
 import { personalSkillNames } from "./resident-skills.mjs";
 import { isContinuation, routePrompt, suggestPR } from "./resident-routing.mjs";
 import { changeTask, continuationContext, ensureGeneral, factsFor, installTasks, projectFor, taskContext, taskForSend, tasksFor } from "./resident-tasks.mjs";
@@ -138,6 +139,10 @@ function open() {
   installProjects(db);
   installAssignments(db);
   initWorktrees(db);
+  db.exec(`CREATE TABLE IF NOT EXISTS resident_pull_checks(
+    project TEXT, repo TEXT, branch TEXT, number INTEGER, head TEXT, checkedAt INTEGER NOT NULL,
+    PRIMARY KEY(project,repo,branch)
+  )`);
   return db;
 }
 
@@ -342,6 +347,52 @@ function effective(db, profile, thread, agent, source, taskId) {
   if (cloud || profile.provider!=="codex" || thread!==agent || source!=="user" ||
       db.prepare("SELECT 1 FROM delegations WHERE childTaskId=?").get(taskId)) return {scope:restricted,runner:"exec"};
   return {scope:permissions(profile.permissions),runner:profile.runner ?? "exec"};
+}
+
+// A location check is always for one already approved local conversation.
+// Never run Git for an arbitrary path supplied by a caller.
+function taskLocation(db,thread,project,taskId) {
+  check(!cloud && typeof thread==="string" && typeof project==="string" && typeof taskId==="string" &&
+    project && taskId && db.prepare("SELECT 1 FROM agents WHERE id=?").get(thread),"Choose a local agent task.");
+  taskForSend(db,thread,taskId,project);
+  return localLocation(db,dataDir,taskId,project);
+}
+
+function savePullCheck(db,project,repo,branch,pull,checkedAt) {
+  db.prepare(`INSERT INTO resident_pull_checks(project,repo,branch,number,head,checkedAt) VALUES(?,?,?,?,?,?)
+    ON CONFLICT(project,repo,branch) DO UPDATE SET number=excluded.number,head=excluded.head,checkedAt=excluded.checkedAt
+    WHERE excluded.checkedAt>=resident_pull_checks.checkedAt`)
+    .run(project,repo,branch,pull?.number ?? null,pull?.head ?? null,checkedAt);
+}
+
+export function currentLocation(thread,project,taskId) {
+  const db=open();
+  try {
+    const location=taskLocation(db,thread,project,taskId);
+    if (!location?.repo || !location.branch) return location;
+    const pull=db.prepare("SELECT number,head,checkedAt FROM resident_pull_checks WHERE project=? AND repo=? AND branch=?")
+      .get(project,location.repo,location.branch);
+    return {...location,pull};
+  } finally { db.close(); }
+}
+
+export async function checkPull({thread,project,taskId,repo,branch},run) {
+  const db=open();
+  try {
+    const verify=()=>{
+      const location=taskLocation(db,thread,project,taskId);
+      check(repo && branch && location?.repo===repo && location.branch===branch,
+        "The project or branch changed. Reopen the task before checking GitHub.");
+    };
+    verify();
+    const checkedAt=Date.now();
+    // Only this explicit action can start a read. No SQLite transaction
+    // spans the network request, and revocation invalidates its response.
+    const pull=await lookupPull(repo,branch,run);
+    verify();
+    savePullCheck(db,project,repo,branch,pull,checkedAt);
+  } finally { db.close(); }
+  return currentLocation(thread,project,taskId);
 }
 
 // Resolve only an already granted direct task. No caller-provided Git URL,
@@ -1070,6 +1121,7 @@ async function perform(db, work, controller, runTurn, now, remote) {
       const {head}=await updateExistingPR(db,dataDir,approval,recheck,remote);
       approval.head=head;
       delete approval.issue;
+      savePullCheck(db,project,approval.repo,approval.branch,{number:approval.number,head},now());
     } catch(error) {
       approval.issue=error.message?.slice(0,400) || "Check GitHub and inspect the worktree before retrying.";
     } finally {

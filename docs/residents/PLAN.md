@@ -119,6 +119,10 @@ Implemented on `feature/resident-permissions` from `a200706` after PR #11. See t
 
 ## Resume here
 
+**Task location in chat** — The [project header](README.md#multiple-projects) shows the source branch and task commit distance. Open it for the verified task path, task branch, source and commit IDs. [Local comparisons](../../scripts/resident-location.mjs) use the recorded source where available. GitHub checks are explicit and read-only. Scoped results include the check time and can also come from a verified update to an existing PR. Opening chat does not fetch, synchronize, publish or start a model turn.
+
+Node 24.13.1 passed 161 agent tests, 71 other tests, typecheck, targeted ESLint, production build and desktop packaging. The installed app retained all task IDs, Folder only and the skill catalog. Browser checks at 375, 900 and 1280 pixels switched between a detached task one commit behind and a current managed task, using a disposable repository, temporary database and simulated GitHub CLI.
+
 **Personal skills and existing PR updates** — [Personal native chats](README.md#personal-skills) expose a filtered skill library and explicit skill mentions. Only instructions and supported helper files enter the private session. Plugin execution and additional connections remain disabled. [One operator approval](README.md#update-an-existing-pull-request) can cover one direct task and a tested update to a matching existing feature PR. The model cannot select or authorize the destination. No merge, deployment, checkout mutation or automatic retry follows. Keep host and worker versions aligned. Live CLI validation remains Step 6.
 
 Node 24.13.1 passed 157 agent tests and 71 other tests, typecheck, targeted ESLint, production build and desktop packaging. Desktop and mobile checks used a fake skill and temporary project. PR tests used simulated GitHub responses and a disposable Git remote. The installed app retained task IDs, Folder only and discovered the personal skill catalog. Live model use and a live worker push remain unverified.

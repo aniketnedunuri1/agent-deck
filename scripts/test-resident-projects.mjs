@@ -39,7 +39,7 @@ async function fixture(t,{write=false,dailyLimit=null}={}) {
   const log=join(root,"native-calls.jsonl");
   const calls=method=>existsSync(log)?readFileSync(log,"utf8").trim().split("\n")
     .map(line=>JSON.parse(line)).filter(call=>call.method===method).map(call=>call.params ?? call):[];
-  const {mutate,snapshot,runWorker}=await import("./residents.mjs?"+randomUUID());
+  const {mutate,snapshot,runWorker,currentLocation,checkPull}=await import("./residents.mjs?"+randomUUID());
   const permissions=write?{...restricted,files:"write"}:restricted;
   const thread=mutate({action:"create",profile:{
     name:"Forge",instructions:"shared role",memory:"primary private notes",folder:a,runner:"native",permissions,
@@ -74,7 +74,7 @@ async function fixture(t,{write=false,dailyLimit=null}={}) {
       await worker;
     }
   };
-  return {a,b,thread,mutate,mode,calls,state,task,last,send,add,revoke,reset,run};
+  return {a,b,thread,currentLocation,checkPull,mutate,mode,calls,state,task,last,send,add,revoke,reset,run};
 }
 
 test("one Forge edits two repositories concurrently, retains stopped edits and resumes the right thread after restart",async t=>{
@@ -536,4 +536,51 @@ test("revoking a project between workspace review and decision invalidates the p
   mutate({action:"revokeWrite",thread,project:a,writeGrant:state(a).writeGrant});
   assert.throws(()=>mutate({...cmd,decision}));
   assert.equal(existsSync(join(a,"native-edit.txt")),false);
+});
+
+test("chat locations use the approved project, remember verified PRs and fence stale lookups", async t=>{
+  const {a,b,thread,task,add,revoke,mutate,currentLocation,checkPull}=await fixture(t,{write:true});
+  const repo="example/fixture",branch="feature/one";
+  function git(dir,...args) {
+    return execFileSync("git",args,{cwd:dir,encoding:"utf8",stdio:"pipe"}).trim();
+  }
+  for (const dir of [a,b]) {
+    git(dir,"switch","-c",branch);
+    git(dir,"remote","add","origin","https://github.com/"+repo+".git");
+  }
+  add(b);
+  const id=task(a).id;
+  const other=task(b).id;
+  const request={thread,project:a,taskId:id,repo,branch};
+  const location=()=>currentLocation(thread,a,id);
+  const sha=git(a,"rev-parse","HEAD");
+  assert.equal(location().source,sha);
+  assert.equal(location().pull,undefined);
+  assert.throws(()=>currentLocation(thread,b,id));
+  let calls=0;
+  const read=async()=>{
+    calls++;
+    return JSON.stringify([{number:29,state:"open",head:{ref:branch,repo:{full_name:repo},sha},
+      base:{ref:"main",repo:{full_name:repo}}}]);
+  };
+  await assert.rejects(checkPull({...request,repo:"someone/else"},read));
+  await assert.rejects(checkPull({...request,branch:"main"},read));
+  assert.equal(calls,0);
+  const checked=await checkPull(request,read);
+  assert.equal(checked.pull.number,29);
+  assert.equal(checked.pull.head,sha);
+  const sibling=mutate({action:"newTask",thread,project:a,title:"Next"});
+  assert.equal(currentLocation(thread,a,sibling).pull.number,29);
+  assert.equal(currentLocation(thread,b,other).pull,undefined);
+  assert.equal(calls,1);
+  git(a,"switch","-c","feature/two");
+  assert.equal(location().pull,undefined);
+  git(a,"switch",branch);
+  await checkPull(request,async()=>"[]");
+  assert.equal(location().pull.number,null);
+  await assert.rejects(checkPull({...request,project:b,taskId:other},async()=>{
+    revoke(b);
+    return read();
+  }));
+  assert.throws(()=>currentLocation(thread,b,other));
 });

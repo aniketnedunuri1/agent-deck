@@ -44,7 +44,7 @@ export function capture(dir,base) {
   } finally { rmSync(temp,{recursive:true,force:true}); }
 }
 
-function origin(dir) {
+export function origin(dir) {
   requireState(!/^(url\.|http\.|credential\.|remote\.origin\.(?:proxy|mirror|receivepack|uploadpack)|protocol\.|push\.|fetch\.prune|core\.askpass|include(?:if)?\.)/im.test(
     git(dir,["config","--name-only","--list"])),"Unsupported repository network overrides.");
   const url=git(dir,["remote","get-url","--all","origin"]);

@@ -578,7 +578,7 @@ function Conversation({ history, terminal, setTerminal, data, current, task, cho
       </>}
     </div>
     {agent?.provider === "codex" && data.personal && data.project &&
-      <ProjectBar key={JSON.stringify([agent.folder, agent.model, agent.permissions, agent.runner])}
+      <ProjectBar task={task} key={JSON.stringify([agent.folder, agent.model, agent.permissions, agent.runner])}
         agent={agent} project={data.project} choose={chooseProject} save={save} busy={busy} />}
     {agent && data.project && !!data.approvals?.length &&
       <CommandInbox key={data.project} agent={agent} project={data.project} tasks={data.tasks} requests={data.approvals} selected={commandId} select={selectCommand}

@@ -676,3 +676,70 @@ test("existing PR revocation stops dispatch and uncertain pushes are never repea
   assert.equal(getWorktree(db,"one").base,request.base);
   assert.equal(readFileSync(path.join(dir,"new.txt"),"utf8"),"tested\n");
 });
+
+test("chat location tracks the verified task, recorded source and checkout branch independently",async t=>{
+  const {localLocation}=await import("./resident-location.mjs");
+  const {db,root,cwd,git,temp}=fixture(t);
+  const locate=(id="one",project=cwd)=>localLocation(db,root,id,project);
+  git(cwd,"branch","-m","feature/header");
+  git(cwd,"remote","add","origin","git@github.com:example/project.git");
+  const first=git(cwd,"rev-parse","HEAD");
+  assert.deepEqual(locate(),{branch:"feature/header",checkoutBranch:"feature/header",kind:"checkout",
+    taskBranch:null,source:first,base:first,path:cwd,repo:"example/project",ahead:0,behind:0});
+  assert.equal(locate("bad"),null);
+  assert.equal(locate("one",temp),null);
+  const dir=prepareWorktree(db,"one",cwd,root,()=>{},true);
+  const taskBranch=git(dir,"branch","--show-current");
+  git(cwd,"-c","user.name=Fixture","-c","user.email=test@example.invalid","commit","-am","next");
+  const second=git(cwd,"rev-parse","HEAD");
+  git(cwd,"checkout","-b","other",first);
+  assert.deepEqual(locate(),{branch:"feature/header",checkoutBranch:"other",kind:"managed",taskBranch,
+    source:second,base:first,path:dir,repo:"example/project",ahead:0,behind:1});
+  assert.equal(prepareWorktree(db,"one",cwd,root),dir);
+  assert.equal(locate().behind,0);
+  git(dir,"checkout","--detach",first);
+  assert.equal(locate(),null);
+});
+
+test("chat location compares a legacy detached task in a linked checkout and conceals unsafe origins",async t=>{
+  const {localLocation}=await import("./resident-location.mjs");
+  const {db,root,cwd,git,temp}=fixture(t);
+  const project=path.join(temp,"linked");
+  git(cwd,"worktree","add","-b","feature/example",project);
+  db.prepare("UPDATE tasks SET project=? WHERE id='one'").run(project);
+  git(project,"remote","add","origin","https://user:private@github.com/example/project.git");
+  const locate=()=>localLocation(db,root,"one",project);
+  const first=git(project,"rev-parse","HEAD");
+  const dir=prepareWorktree(db,"one",project,root);
+  db.exec("DELETE FROM resident_worktree_sync WHERE taskId='one'");
+  git(project,"-c","user.name=Fixture","-c","user.email=test@example.invalid","commit","--allow-empty","-m","next");
+  const second=git(project,"rev-parse","HEAD");
+  assert.deepEqual(locate(),{branch:"feature/example",checkoutBranch:"feature/example",kind:"detached",
+    source:second,base:first,path:dir,repo:null,ahead:0,behind:1,taskBranch:null});
+  git(project,"remote","set-url","origin","https://github.com/example/project.git");
+  assert.equal(locate().repo,"example/project");
+  git(project,"remote","set-url","--push","origin","https://github.com/fork/project.git");
+  assert.equal(locate().repo,null);
+  renameSync(dir,dir+"-moved");
+  assert.equal(locate(),null);
+});
+
+test("chat location only links an unambiguous same-repository open pull request",async()=>{
+  const {lookupPull}=await import("./resident-location.mjs");
+  const repo="example/project",branch="feature/ui",sha="a".repeat(40);
+  const head={repo:{full_name:repo},sha,ref:branch};
+  const pull={number:42,state:"open",head,base:{repo:{full_name:repo}}};
+  const run=rows=>lookupPull(repo,branch,async args=>{
+    assert.deepEqual(args,["api","--hostname","github.com","repos/example/project/pulls?state=open&head=example%3Afeature%2Fui"]);
+    return JSON.stringify(rows);
+  });
+  assert.deepEqual(await run([pull]),{number:42,head:sha});
+  assert.equal(await run([]),null);
+  assert.equal(await run([{...pull,state:"closed"},{...pull,head:{...head,repo:{full_name:"fork/project"}}},
+    {...pull,head:{...head,ref:"feature/other"}}]),null);
+  await assert.rejects(run([pull,{...pull,number:43}]),/Multiple/);
+  await assert.rejects(run([{...pull,head:{...head,sha:"bad"}}]),/Unexpected/);
+  await assert.rejects(run([{...pull,head:{...head,repo:{full_name:42}}}]),/Unexpected/);
+  await assert.rejects(lookupPull(repo,branch,()=>{throw Error("private");}),/^Error: Could not check GitHub\./);
+  await assert.rejects(lookupPull("../bad",branch,()=>assert.fail()),/Choose/);
+});

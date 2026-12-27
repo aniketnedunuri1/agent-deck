@@ -126,6 +126,8 @@ Implemented on `feature/resident-permissions` from `a200706` after PR #11. See t
 
 ## Resume here
 
+**Forge chat follow-up** — Direct Forge replies lead with the result or blocker. Long replies expand in place. Details contains run metadata, copy and rating controls, passed test output and full-run retries. The worker owns the automatic test badge. Failed and blocked checks keep the reason visible. Draft fix and Draft diagnosis fill the composer without sending a request. Activity retains the original reply. Tested on desktop and mobile with a simulated worker.
+
 **Step 6 completed on 2026-12-27.** Keep CLI-only routing, explicit provider selection and current effort rules. All eight answers met the [predefined evidence](STEP-6.md). Debug Auto took about four seconds longer than Medium in this sample. One pair per task cannot establish a reliable advantage. Step 7 requires a separate hosting decision.
 
 Fresh CLI 0.180.0 used the existing ChatGPT account and pinned gpt-6.3-astra on the four-file sample from the Step 6 draft based on 026df10. The first Setup A failed after 497 ms with no retained cause or usage. Excluded that run and started a clean evaluation with a separately approved retry. The seven follow-ups ran sequentially with no retries. Worker-reported counts follow. Quota changes were unknown throughout.

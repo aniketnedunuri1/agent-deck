@@ -78,6 +78,7 @@ test("task checkpoints and sourced facts survive the history window and CLI chan
   process.env = {...before, HOME:tmp, CODEX_HOME:tmp, PATH:tmp};
   t.after(async () => { process.env=before; await rm(tmp,{recursive:true,force:true}); });
   const data = input("codex");
+  data.agent.name = "Forge";
   data.turn.taskId = "task-one";
   data.task = {
     id:"task-one", thread:"a", title:"Review", objective:"Original goal", progress:"Inspected",
@@ -110,6 +111,8 @@ test("task checkpoints and sourced facts survive the history window and CLI chan
       assert.ok(prompt.includes(value));
     }
     assert.doesNotMatch(prompt,/overflow|source-16|response-4\.|unrelated|private context|private\/path/);
+    assert.match(prompt,/Lead with the result or blocker/);
+    assert.match(prompt,/does not create a Mission/);
     assert.ok(prompt.endsWith("user: Anything else?"));
   }
   data.task.thread = "other";

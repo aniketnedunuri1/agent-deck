@@ -15,7 +15,7 @@ const task={id:"demo",thread:agent.id,title:"General",control:{state:"agent",rev
   native:null,worktree:null,revision:1,evidence:"",decisions:"",nextActions:"",
   objective:"",progress:"",reasoning:"auto",latestTurnId:"failed"};
 const turn={id:"failed",taskId:task.id,thread:agent.id,agent:agent.id,permissions,runner:"native",
-  provider:"codex",source:"user",prompt:"Run checks",answer:"Review findings",status:"failed",trace:"npm test",
+  provider:"codex",source:"user",prompt:"Run checks",answer:"Review findings\n\nAutomatic Docker verification is pending.\n\n"+ "Technical evidence. ".repeat(25),status:"failed",trace:"npm test",
   sequence:1,local:0,model:agent.model,effort:"medium",reason:"Review",error:"Check failed",
   durationMs:1500,inputTokens:null,outputTokens:null,rating:null,
   activity:"Checking",createdAt:Date.now(),verification:{status:"failed",summary:"Check failed",output:"fixture"}};
@@ -58,6 +58,14 @@ try {
     await page.getByText("Persistent agents",{exact:true}).first().click();
     await page.getByRole("button",{name:/Forge/}).first().click();
     await page.getByText("Tests failed",{exact:true}).waitFor();
+    await page.getByText("Review findings",{exact:true}).waitFor();
+    assert.equal(await page.getByText(/Technical evidence/).isVisible(),false);
+    assert.equal(await page.getByText(/verification is pending/).isVisible(),false);
+    assert.equal(await button("Retry entire run").isVisible(),false);
+    await page.getByText("Show full reply",{exact:true}).click();
+    await page.getByText(/Technical evidence/).waitFor();
+    await button("Retry entire run").waitFor();
+    await page.getByText("Hide details",{exact:true}).click();
     await button("Draft fix").click();
     assert.match(await page.getByLabel("Message",{exact:true}).inputValue(),/fix/);
     await button("Approved folders").click();

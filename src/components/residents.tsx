@@ -363,14 +363,40 @@ function TestResult({ result, draftFix }: { result: NonNullable<Turn["verificati
     <div className="flex flex-wrap items-center gap-2">
       <FlaskConical className="size-3.5 shrink-0 text-muted-foreground" />
       <span role="status" className="min-w-0 flex-1 wrap-anywhere">{result.summary}</span>
-      {draftFix && result.status === "failed" &&
-        <Button variant="outline" size="xs" onClick={draftFix}><Wrench />Draft fix</Button>}
+      {draftFix && result.status !== "passed" &&
+        <Button variant="outline" size="xs" onClick={draftFix}><Wrench />{result.status === "blocked" ? "Draft diagnosis" : "Draft fix"}</Button>}
     </div>
     {result.output && <details>
       <summary className="w-fit cursor-pointer text-muted-foreground hover:text-foreground">Test output</summary>
       <pre tabIndex={0} className="mt-2 max-h-[36dvh] overflow-auto rounded-md bg-zinc-950 p-3 font-mono text-xs leading-5 whitespace-pre-wrap text-zinc-100 wrap-anywhere">{result.output}</pre>
     </details>}
   </div>;
+}
+
+// Keep the original reply available for copying, review and Activity. Older
+// messages may have been written before the worker finished verification.
+function ForgeReply({ turn, children }: { turn: Turn; children: ReactNode }) {
+  const [expanded, setExpanded] = useState(false);
+  const text = turn.verification && !turn.answer.includes("```")
+    ? turn.answer.replace(/^(?:[-*] )?Automatic Docker verification is pending\.?[ \t]*$/gim, "").trim()
+    : turn.answer;
+  const long = text.length > 420 || text.split("\n").length > 7;
+  const intro = text.split(/\n\s*\n/, 1)[0];
+  const preview = intro.length <= 320 && !intro.includes("```") ? intro : null;
+  const visible = long && !expanded ? preview : text;
+  return <>
+    {visible === null
+      ? <p className="line-clamp-3 text-sm whitespace-pre-wrap wrap-anywhere">{text.slice(0, 320)}…</p>
+      : visible && <Answer text={visible} />}
+    <details className="group space-y-2 text-xs text-muted-foreground"
+      onToggle={event => setExpanded(event.currentTarget.open)}>
+      <summary className="w-fit cursor-pointer py-1 hover:text-foreground">
+        <span className="group-open:hidden">{long ? "Show full reply" : "Details"}</span>
+        <span className="hidden group-open:inline">Hide details</span>
+      </summary>
+      {children}
+    </details>
+  </>;
 }
 
 function ResponseRow({ draftFix, planned, terminal, inspect, turn, agent, helper, retry, save, busy, onMission, activity, reviewCommand }: {
@@ -382,9 +408,25 @@ function ResponseRow({ draftFix, planned, terminal, inspect, turn, agent, helper
   const running = turn.status === "running";
   const waiting = holdReason(agent) || "Queued";
   const check = turn.verification;
+  const compact = !activity && !terminal && !turn.local && /^forge$/i.test(agent.name) && turn.thread === agent.id;
+  const actions = turn.answer && (
+    <div className="flex flex-wrap items-center gap-1 text-muted-foreground">
+      <Button variant="ghost" size="xs" onClick={async () => {
+        try { await navigator.clipboard.writeText(turn.answer); toast.success("Reply copied"); }
+        catch { toast.error("Clipboard unavailable. Select the reply to copy it."); }
+      }}><Copy />Copy</Button>
+      {!turn.local && turn.status === "completed" && <>
+        {turn.thread === agent.id && <Remember turn={turn} save={save} busy={busy} />}
+        {onMission && <Button size="xs" variant="ghost" onClick={() => onMission(turn.answer, agent.folder)}>
+          <MissionIcon />Draft mission
+        </Button>}
+        <RateReply turn={turn} busy={busy} save={save} />
+      </>}
+    </div>
+  );
   const badge = reviewCommand ? "Needs approval" : turn.status === "queued" ? waiting :
     running ? "Running" : check?.status === "blocked" ? "Tests blocked" : check?.status === "failed" ? "Tests failed" :
-    turn.status === "completed" ? (turn.prUpdate?.issue ? "Review PR" : check?.status === "passed" ? "Tests passed" : "Done") :
+    turn.status === "completed" ? (turn.prUpdate?.issue ? "Review PR" : check?.status === "passed" ? "Tests passed" : compact ? "Replied" : "Done") :
     turn.status === "failed" ? "Failed" : "Stopped";
   const color = running ? "blue" : check?.status === "blocked" ? "orange" :
     turn.status === "failed" || check?.status === "failed" ? "red" : turn.status === "completed" ? "green" : "gray";
@@ -398,13 +440,13 @@ function ResponseRow({ draftFix, planned, terminal, inspect, turn, agent, helper
         {(terminal || activity || !turn.local) &&
           <Tag className="h-auto min-h-5 whitespace-normal" color={color}>{badge}</Tag>}
         <time className="font-mono text-[11px] text-muted-foreground">{time(turn.createdAt)}</time>
-        {turn.status !== "completed" && (!planned || open) && <Button size="xs" variant="outline" disabled={busy} title={!open && check ? "Repeat the entire run with a new Codex turn" : undefined}
+        {turn.status !== "completed" && (!compact || !check || open) && (!planned || open) && <Button size="xs" variant="outline" disabled={busy} title={!open && check ? "Repeat the entire run with a new Codex turn" : undefined}
           onClick={() => open ? save({ action: "stop", id: turn.id }) : retry(turn)}>
           {open ? <><Square />Stop</> : <><RotateCcw />{check ? "Retry run" : "Retry"}</>}
         </Button>}
       </div>
       <PRResult turn={turn} />
-      <RunDetails turn={turn} activity={activity} helper={helper} />
+      {!compact && <RunDetails turn={turn} activity={activity} helper={helper} />}
       {activity && <p className="line-clamp-3 wrap-anywhere">{turn.prompt}</p>}
       {terminal ? <ConsoleLog turn={turn} live={running} /> : running ? <LiveStep turn={turn} open={inspect} /> :
         activity && (turn.trace || turn.activity) ? <details>
@@ -416,25 +458,22 @@ function ResponseRow({ draftFix, planned, terminal, inspect, turn, agent, helper
         <Answer text={turn.answer} />
       </details>}
       {reviewCommand && <Button size="sm" disabled={busy} onClick={reviewCommand}>Review command</Button>}
-      {check && <TestResult result={check} draftFix={draftFix} />}
+      {check && (!compact || check.status !== "passed") && <TestResult result={check} draftFix={draftFix} />}
       {turn.error && turn.error !== check?.summary && <p className="text-sm whitespace-pre-wrap text-destructive wrap-anywhere">{turn.error}</p>}
-      {!activity && turn.answer && <>
+      {compact && !open && <ForgeReply turn={turn}>
+        {check?.status === "passed" && check.output && <TestResult result={check} />}
+        <RunDetails turn={turn} activity={false} helper={helper} />
+        {actions}
+        {check && turn.status !== "completed" && !planned &&
+          <Button size="xs" variant="outline" disabled={busy} onClick={() => retry(turn)}>
+            <RotateCcw />Retry entire run
+          </Button>}
+      </ForgeReply>}
+      {!compact && !activity && turn.answer && <>
         {turn.local ? <p className="whitespace-pre-wrap wrap-anywhere">{turn.answer}</p> : /^```lead-plan\b/m.test(turn.answer) ?
           <details><summary className="cursor-pointer">Team proposal · show original reply</summary><Answer text={turn.answer} /></details>
           : <Answer text={turn.answer} />}
-        <div className="flex flex-wrap items-center gap-1 text-muted-foreground">
-          <Button variant="ghost" size="xs" onClick={async () => {
-            try { await navigator.clipboard.writeText(turn.answer); toast.success("Reply copied"); }
-            catch { toast.error("Clipboard unavailable. Select the reply to copy it."); }
-          }}><Copy />Copy</Button>
-          {!turn.local && turn.status === "completed" && <>
-            {turn.thread === agent.id && <Remember turn={turn} save={save} busy={busy} />}
-            {onMission && <Button size="xs" variant="ghost" onClick={() => onMission(turn.answer, agent.folder)}>
-              <MissionIcon />Draft mission
-            </Button>}
-            <RateReply turn={turn} busy={busy} save={save} />
-          </>}
-        </div>
+        {actions}
       </>}
     </div>
   </div>;
@@ -683,7 +722,8 @@ function Conversation({ history, terminal, setTerminal, data, current, task, cho
             task.id === data.tasks[0].id ? current.name : task.title}</p>
           <p className="max-w-md text-sm leading-relaxed text-muted-foreground wrap-anywhere">
             {activity ? "Run details will appear here after the first message." : task.objective ? task.objective.slice(0, 240) : agent
-              ? task.id === data.tasks[0].id ? "Ask project questions here. Use New task for work you want to track separately."
+              ? /^forge$/i.test(agent.name) ? "Describe what you want to build or fix."
+              : task.id === data.tasks[0].id ? "Ask project questions here. Use New task for work you want to track separately."
                 : agent.instructions.slice(0, 200) || "Send a task below. You can come back to this chat at any time."
               : "Every agent responds once in order. Replies are shared with the other members."}
           </p>
@@ -710,7 +750,9 @@ function Conversation({ history, terminal, setTerminal, data, current, task, cho
             </div>}
             <ResponseRow draftFix={!activity && !busy && !planChild && !blocked && canSend(task) &&
               !active.some(t => t.taskId === task.id) && turn.id === last?.id && permissions.files === "write" ? () => {
-                const followUp = "Investigate and fix the failing checks in this task’s worktree. Preserve existing edits and test coverage. Report any remaining failures.";
+                const followUp = turn.verification?.status === "blocked"
+                  ? "Diagnose the blocked checks using the last test output. Explain the next action in one sentence. Do not change permissions or retry the original task."
+                  : "Investigate and fix the failing checks in this task’s worktree. Preserve existing edits and test coverage. Report any remaining failures.";
                 if (draft.trim() && draft.trim() !== followUp) return toast.error("Finish your current draft first.");
                 changeDraft(followUp);
                 requestAnimationFrame(() => message.current?.focus());
@@ -739,7 +781,7 @@ function Conversation({ history, terminal, setTerminal, data, current, task, cho
           <SkillPicker thread={current.id} taskId={task.id} project={data.project} draft={draft}
             changeDraft={changeDraft} focus={() => message.current?.focus()} />}
         <Textarea ref={message} aria-label="Message" maxLength={16000} readOnly={busy || !canSend(task)} value={draft}
-          onChange={e => changeDraft(e.target.value)} placeholder={"Message " + current.name + "…"}
+          onChange={e => changeDraft(e.target.value)} placeholder={agent && /^forge$/i.test(agent.name) ? "What should Forge do?" : "Message " + current.name + "…"}
           className="max-h-[24dvh] min-h-14 resize-none border-0 shadow-none focus-visible:ring-0 dark:bg-transparent"
           onKeyDown={e => {
             if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {

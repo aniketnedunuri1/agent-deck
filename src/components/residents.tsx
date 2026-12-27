@@ -4,7 +4,7 @@ import { memo, useEffect, useLayoutEffect, useRef, useState, type ReactNode } fr
 import {
   Activity, ArrowLeft, ArrowUp, BookOpen, Bot, CalendarClock, ChevronLeft,
   ChevronsRight, Cloud, Copy, Cpu, Folder, Laptop, ListChecks, Map as MissionIcon, MessageSquare,
-  Pause, Play, Plus, RotateCcw, Settings2, Square, Terminal, Users,
+  Pause, Play, Globe, FlaskConical, Wrench, Plus, RotateCcw, Settings2, Square, Terminal, Users,
 } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -18,6 +18,8 @@ import { Companion } from "./party";
 import { DelegationBar, HostPicker } from "./resident-delegation";
 import { canSend, SessionBar, tabController } from "./resident-sessions";
 import { ProjectBar } from "./resident-projects";
+import { TaskLocation } from "./resident-location";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "./ui/dropdown-menu";
 import { CommandInbox, PermissionFields, ProjectTrust, restricted, WriteReview, type Review } from "./resident-permissions";
 import { SkillPicker } from "./resident-skill-picker";
 import { PRReview, PRResult, type PRRequest } from "./resident-pr";
@@ -356,14 +358,36 @@ const Answer = memo(function Answer({ text }: { text: string }) {
   </div>;
 });
 
-function ResponseRow({ planned, terminal, inspect, turn, agent, helper, retry, save, busy, onMission, activity, reviewCommand }: {
-  terminal: boolean; inspect: () => void; reviewCommand?: () => void;
+function TestResult({ result, draftFix }: { result: NonNullable<Turn["verification"]>; draftFix?: () => void }) {
+  return <div className="space-y-2 rounded-lg border bg-muted/20 px-3 py-2 text-xs">
+    <div className="flex flex-wrap items-center gap-2">
+      <FlaskConical className="size-3.5 shrink-0 text-muted-foreground" />
+      <span role="status" className="min-w-0 flex-1 wrap-anywhere">{result.summary}</span>
+      {draftFix && result.status === "failed" &&
+        <Button variant="outline" size="xs" onClick={draftFix}><Wrench />Draft fix</Button>}
+    </div>
+    {result.output && <details>
+      <summary className="w-fit cursor-pointer text-muted-foreground hover:text-foreground">Test output</summary>
+      <pre tabIndex={0} className="mt-2 max-h-[36dvh] overflow-auto rounded-md bg-zinc-950 p-3 font-mono text-xs leading-5 whitespace-pre-wrap text-zinc-100 wrap-anywhere">{result.output}</pre>
+    </details>}
+  </div>;
+}
+
+function ResponseRow({ draftFix, planned, terminal, inspect, turn, agent, helper, retry, save, busy, onMission, activity, reviewCommand }: {
+  draftFix?: () => void; terminal: boolean; inspect: () => void; reviewCommand?: () => void;
   planned: boolean; helper: boolean; retry: (turn: Turn) => void; turn: Turn; agent: Resident; save: Save; busy: boolean; activity: boolean;
   onMission: Props["onMission"];
 }) {
   const open = pending(turn);
   const running = turn.status === "running";
   const waiting = holdReason(agent) || "Queued";
+  const check = turn.verification;
+  const badge = reviewCommand ? "Needs approval" : turn.status === "queued" ? waiting :
+    running ? "Running" : check?.status === "blocked" ? "Tests blocked" : check?.status === "failed" ? "Tests failed" :
+    turn.status === "completed" ? (turn.prUpdate?.issue ? "Review PR" : check?.status === "passed" ? "Tests passed" : "Done") :
+    turn.status === "failed" ? "Failed" : "Stopped";
+  const color = running ? "blue" : check?.status === "blocked" ? "orange" :
+    turn.status === "failed" || check?.status === "failed" ? "red" : turn.status === "completed" ? "green" : "gray";
   return <div id={"turn-" + turn.id} tabIndex={-1}
     className="flex scroll-mt-4 gap-2.5 rounded-lg focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-ring">
     <div className="shrink-0 [&_.buddy]:size-9">{turn.local
@@ -372,13 +396,11 @@ function ResponseRow({ planned, terminal, inspect, turn, agent, helper, retry, s
       <div className="flex min-h-7 flex-wrap items-center gap-2">
         <span className="max-w-full truncate font-medium">{turn.local ? "Task status" : agent.name}</span>
         {(terminal || activity || !turn.local) &&
-          <Tag className="h-auto min-h-5 whitespace-normal" color={running ? "blue" : turn.status === "completed" ? "green" : turn.status === "failed" ? "red" : "gray"}>
-            {reviewCommand ? "Needs approval" : turn.status === "queued" ? waiting : turn.status === "completed" ? turn.prUpdate?.issue ? "Review PR" : "Done" : turn.status[0].toUpperCase() + turn.status.slice(1)}
-          </Tag>}
+          <Tag className="h-auto min-h-5 whitespace-normal" color={color}>{badge}</Tag>}
         <time className="font-mono text-[11px] text-muted-foreground">{time(turn.createdAt)}</time>
-        {turn.status !== "completed" && (!planned || open) && <Button size="xs" variant="outline" disabled={busy}
+        {turn.status !== "completed" && (!planned || open) && <Button size="xs" variant="outline" disabled={busy} title={!open && check ? "Repeat the entire run with a new Codex turn" : undefined}
           onClick={() => open ? save({ action: "stop", id: turn.id }) : retry(turn)}>
-          {open ? <><Square />Stop</> : <><RotateCcw />Retry</>}
+          {open ? <><Square />Stop</> : <><RotateCcw />{check ? "Retry run" : "Retry"}</>}
         </Button>}
       </div>
       <PRResult turn={turn} />
@@ -394,7 +416,8 @@ function ResponseRow({ planned, terminal, inspect, turn, agent, helper, retry, s
         <Answer text={turn.answer} />
       </details>}
       {reviewCommand && <Button size="sm" disabled={busy} onClick={reviewCommand}>Review command</Button>}
-      {turn.error && <p className="text-sm whitespace-pre-wrap text-destructive wrap-anywhere">{turn.error}</p>}
+      {check && <TestResult result={check} draftFix={draftFix} />}
+      {turn.error && turn.error !== check?.summary && <p className="text-sm whitespace-pre-wrap text-destructive wrap-anywhere">{turn.error}</p>}
       {!activity && turn.answer && <>
         {turn.local ? <p className="whitespace-pre-wrap wrap-anywhere">{turn.answer}</p> : /^```lead-plan\b/m.test(turn.answer) ?
           <details><summary className="cursor-pointer">Team proposal · show original reply</summary><Answer text={turn.answer} /></details>
@@ -458,7 +481,10 @@ function Conversation({ history, terminal, setTerminal, data, current, task, cho
     } : undefined;
   const directCodex = agent?.provider === "codex" && data.personal && !helpers.has(task.id) ? agent : undefined;
   const runner = directCodex?.runner ?? "exec";
-  const permissions = directCodex?.permissions ?? restricted;
+  const access = directCodex?.access?.find(a => a.folder === data.project);
+  const permissions = directCodex && access?.files === "read"
+    ? { ...directCodex.permissions, files: "read" as const }
+    : directCodex?.permissions ?? restricted;
   const writeGrant = runner === "native" && permissions.files === "write" ? data.writeGrant : null;
   const blocked = runner === "native" && task.native?.state === "blocked";
   const personal = permissions.config === "personal" ? data.personal : null;
@@ -495,7 +521,7 @@ function Conversation({ history, terminal, setTerminal, data, current, task, cho
   useLayoutEffect(() => {
     const el = body.current;
     if (el && follow.current && !activity) el.scrollTop = el.scrollHeight;
-  }, [activity, terminal, task.id, last?.id, last?.status, last?.answer, last?.activity, last?.trace, active.length, data.approvals?.length]);
+  }, [activity, terminal, task.id, last?.id, last?.status, last?.answer, last?.activity, last?.trace, last?.verification?.status, active.length, data.approvals?.length]);
   useLayoutEffect(() => {
     const el = body.current;
     if (!el || activity) return;
@@ -515,7 +541,11 @@ function Conversation({ history, terminal, setTerminal, data, current, task, cho
       toast.error("Review the task checkpoint and choose Fresh thread before retrying.");
       return;
     }
-    const operation = { action: "retry" as const, controlRevision: target?.control?.revision, id: turn.id, runner: turn.runner, permissions: turn.permissions };
+    const retryAccess = agent?.access?.find(a => a.folder === data.project);
+    if (turn.permissions.files === "write" && retryAccess?.files === "read") {
+      return toast.error("This project is now read only. Review Approved folders before retrying a write.");
+    }
+    const operation = { action: "retry" as const, accessRevision: helpers.has(turn.taskId) ? undefined : retryAccess?.revision, controlRevision: target?.control?.revision, id: turn.id, runner: turn.runner, permissions: turn.permissions };
     if (turn.permissions.files !== "write") return void save(operation);
     if (!target || !agent) return;
     if (data.writeGrant && turn.runner === "native" && !helpers.has(target.id)) {
@@ -543,7 +573,7 @@ function Conversation({ history, terminal, setTerminal, data, current, task, cho
     if (!lookup) attempt.current = { taskId, prompt, requestId };
     const expectedRoutes = members.map(({ id, provider, model }) => ({ id, provider, model }));
     const local = lookup || preview.local;
-    const operation = { action: "send" as const, controlRevision: task.control?.revision, thread: current.id, taskId, prompt, requestId, expectedRoutes,
+    const operation = { action: "send" as const, accessRevision: local ? undefined : access?.revision, controlRevision: task.control?.revision, thread: current.id, taskId, prompt, requestId, expectedRoutes,
       runner, reasoning: task.reasoning, permissions: local ? restricted : permissions,
       expectedContext: local ? undefined : context?.version,
       expectedPersonal: !local && personal ? { model: personal.model, effort: personal.effort } : undefined };
@@ -559,10 +589,10 @@ function Conversation({ history, terminal, setTerminal, data, current, task, cho
     }
     await submit(operation, lookup);
   }
-  return <section className="flex min-h-0 min-w-0 flex-1 flex-col">
-    <header className="app-drag flex min-w-0 shrink-0 items-center gap-2 border-b px-3 py-3 sm:px-5">
+  return <section className="@container/chat flex min-h-0 min-w-0 flex-1 flex-col">
+    <header className="app-drag flex min-w-0 shrink-0 items-center gap-1 border-b px-2 py-2 @md/chat:gap-2 @md/chat:px-4">
       <Button className="md:hidden" size="icon" aria-label="All agents" variant="ghost" onClick={back}><ChevronLeft /></Button>
-      <div className="hidden sm:block [&_.buddy]:size-10">
+      <div className="hidden @md/chat:block [&_.buddy]:size-9">
         {agent ? <Companion id={agent.id} active={active.some(t => t.status === "running")} /> : <Users className="size-5" />}
       </div>
       <div className="min-w-0 flex-1">
@@ -571,37 +601,55 @@ function Conversation({ history, terminal, setTerminal, data, current, task, cho
           ? [providers[agent.provider], agent.model || personal?.model || "CLI default", agent.paused && "Paused"].filter(Boolean).join(" · ")
           : members.map(a => a.name).join(" · ")}</p>
       </div>
-      {agent && <>
-        <Button variant="ghost" size="sm" disabled={busy} onClick={() => save({ action: agent.paused ? "resume" : "pause", id: agent.id })}
-          title={agent.paused ? "Resume queued work" : "Pause new runs. Active runs continue."}>
-          {agent.paused ? <><Play />Resume</> : <><Pause />Pause</>}
-        </Button>
-        <Button variant="ghost" size="icon" aria-label="Agent settings" title="Agent settings" onClick={() => edit("profile", jump)}><Settings2 /></Button>
-      </>}
+      <nav aria-label="Conversation views" className="flex items-center gap-0.5 rounded-lg bg-muted/50 p-0.5 text-muted-foreground">
+        {([
+          { label: "Chat", Icon: MessageSquare, selected: !activity && !terminal },
+          { label: "Terminal", Icon: Terminal, selected: terminal },
+          { label: "Activity", Icon: Activity, selected: activity },
+        ] as const).map(({ label, Icon, selected }) => (agent || label !== "Terminal") && <Button key={label}
+          size="sm" variant="ghost" aria-label={label} aria-pressed={selected}
+          title={label === "Terminal" ? "Read this task’s command log and replies" : label}
+          className={cn("px-2", selected && "bg-background text-foreground shadow-sm")}
+          onClick={() => {
+            follow.current = label !== "Activity";
+            setActivity(label === "Activity");
+            setTerminal(label === "Terminal");
+          }}>
+          <Icon /><span className={selected ? "hidden @sm/chat:inline" : "hidden @xl/chat:inline"}>{label}</span>
+          {label === "Activity" && active.length > 0 && <span className="font-mono text-xs">{active.length}</span>}
+        </Button>)}
+      </nav>
+      {agent && <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button variant="ghost" size="icon" aria-label="Agent settings" title="Agent settings"><Settings2 /></Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end" className="w-52">
+          <DropdownMenuItem onSelect={() => edit("profile", jump)}><Settings2 />Profile</DropdownMenuItem>
+          <DropdownMenuItem onSelect={() => edit("memory", jump)}><BookOpen />Memory</DropdownMenuItem>
+          {!secondary && <DropdownMenuItem onSelect={() => edit("routine", jump)}>
+            <CalendarClock />Routine{agent.nextRun && <span className="size-1.5 rounded-full bg-chart-2" />}
+          </DropdownMenuItem>}
+          <DropdownMenuSeparator />
+          <DropdownMenuItem disabled={busy} onSelect={() => void save({ action: agent.paused ? "resume" : "pause", id: agent.id })}
+            title={agent.paused ? "Resume queued work" : "Pause new runs. Active runs continue."}>
+            {agent.paused ? <><Play />Resume agent</> : <><Pause />Pause agent</>}
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>}
     </header>
-    <div className="flex shrink-0 items-center gap-1 overflow-x-auto border-b px-2 py-2 text-muted-foreground max-sm:[&_button]:px-1.5 sm:px-5">
-      <Button variant={!activity && !terminal ? "secondary" : "ghost"} size="sm" aria-pressed={!activity && !terminal}
-        onClick={() => { follow.current = true; setActivity(false); setTerminal(false); }}><MessageSquare />Chat</Button>
-      {agent && <Button variant={terminal ? "secondary" : "ghost"} size="sm" aria-pressed={terminal}
-        title="Read this task’s command log and replies"
-        onClick={() => { follow.current = true; setActivity(false); setTerminal(true); }}><Terminal />Terminal</Button>}
-      <Button variant={activity ? "secondary" : "ghost"} size="sm" aria-pressed={activity}
-        onClick={() => { setActivity(true); setTerminal(false); }}><Activity /><span>Activity</span>{active.length > 0 && <Tag color="blue">{active.length}</Tag>}</Button>
-      {agent && <>
-        <Button variant="ghost" size="sm" className="ml-auto" aria-label="Memory" onClick={() => edit("memory", jump)}><BookOpen /><span className="hidden sm:inline">Memory</span></Button>
-        {!secondary && <Button variant="ghost" size="sm" aria-label="Routine" title={agent.nextRun ? "Next run " + time(agent.nextRun) : "Set up a routine"}
-          onClick={() => edit("routine", jump)}><CalendarClock /><span className="hidden sm:inline">Routine</span>{agent.nextRun && <span className="size-1.5 rounded-full bg-chart-2" />}</Button>}
-      </>}
-    </div>
-    {agent?.provider === "codex" && data.personal && data.project &&
-      <ProjectBar task={task} key={JSON.stringify([agent.folder, agent.model, agent.permissions, agent.runner])}
-        agent={agent} project={data.project} choose={chooseProject} save={save} busy={busy} />}
+    {(!activity || (agent?.provider === "codex" && data.personal && data.project)) &&
+      <div className="flex min-w-0 shrink-0 flex-wrap items-center gap-1 border-b px-2 py-1.5 @md/chat:px-4">
+        {agent?.provider === "codex" && data.personal && data.project &&
+          <div className="min-w-0 flex-[1_1_10rem] @2xl/chat:max-w-64">
+            <ProjectBar key={JSON.stringify([agent.folder, agent.model, agent.permissions, agent.runner])}
+              agent={agent} project={data.project} choose={chooseProject} save={save} busy={busy} />
+          </div>}
+        {!activity && <TaskBar visit={visit} draftPlan={draftPlan} history={history} key={"tasks-" + task.id} data={data} task={task} busy={busy} save={save} jump={jump}
+          choose={id => { follow.current = true; setSource(undefined); choose(id); }} />}
+      </div>}
     {agent && data.project && !!data.approvals?.length &&
       <CommandInbox key={data.project} agent={agent} project={data.project} tasks={data.tasks} requests={data.approvals} selected={commandId} select={selectCommand}
         busy={busy} save={save} />}
-    {!activity && <TaskBar visit={visit} draftPlan={draftPlan} history={history} key={"tasks-" + task.id} data={data} task={task} busy={busy} save={save} jump={jump}
-      choose={id => { follow.current = true; setSource(undefined); choose(id); }} />}
-
     {!activity && agent && data.project && <SessionBar task={task} project={data.project}
       active={active.filter(t => t.taskId === task.id)} busy={busy} save={save}
       awaitingApproval={data.approvals?.some(r => r.taskId === task.id)} />}
@@ -648,7 +696,11 @@ function Conversation({ history, terminal, setTerminal, data, current, task, cho
             {activity && <Button size="xs" variant="link" className="max-w-full px-0" onClick={() => jump(turn)}>
               <span className="truncate">{data.tasks.find(t => t.id === turn.taskId)?.title}</span>
             </Button>}
-            {!activity && !duplicate && <div className="ml-auto w-fit max-w-[92%] rounded-lg bg-muted px-3.5 py-2.5 leading-relaxed whitespace-pre-wrap wrap-anywhere">
+            {!activity && turn.repair && <details className="rounded-lg bg-muted/40 px-3 py-2 text-xs text-muted-foreground wrap-anywhere">
+              <summary className="cursor-pointer font-medium text-foreground">Automatic fix · one extra Codex turn</summary>
+              <p className="mt-1">{turn.prompt}</p>
+            </details>}
+            {!activity && !turn.repair && !duplicate && <div className="ml-auto w-fit max-w-[92%] rounded-lg bg-muted px-3.5 py-2.5 leading-relaxed whitespace-pre-wrap wrap-anywhere">
               {turn.controllerRevision != null && <div className="mb-1 text-xs text-muted-foreground">Intervention</div>}
               {turn.source === "routine" && <div className="mb-1 flex items-center gap-1 text-xs text-muted-foreground"><CalendarClock className="size-3.5" />Routine</div>}
               {turn.prompt.startsWith(teamRequest) ? <details>
@@ -656,10 +708,16 @@ function Conversation({ history, terminal, setTerminal, data, current, task, cho
                 {turn.prompt}
               </details> : turn.prompt}
             </div>}
-            <ResponseRow planned={data.delegations.some(d => d.planSource && d.turnId === turn.id)} terminal={terminal} inspect={() => {
+            <ResponseRow draftFix={!activity && !busy && !planChild && !blocked && canSend(task) &&
+              !active.some(t => t.taskId === task.id) && turn.id === last?.id && permissions.files === "write" ? () => {
+                const followUp = "Investigate and fix the failing checks in this task’s worktree. Preserve existing edits and test coverage. Report any remaining failures.";
+                if (draft.trim() && draft.trim() !== followUp) return toast.error("Finish your current draft first.");
+                changeDraft(followUp);
+                requestAnimationFrame(() => message.current?.focus());
+              } : undefined} planned={data.delegations.some(d => d.planSource && d.turnId === turn.id)} terminal={terminal} inspect={() => {
                 follow.current = true; setSource(undefined); choose(turn.taskId); setActivity(false); setTerminal(true);
               }} reviewCommand={approval ? () => selectCommand(approval.id) : undefined} turn={turn} retry={retry} agent={byId.get(turn.agent)!} helper={helpers.has(turn.taskId)}
-              save={save} busy={busy} activity={activity} onMission={onMission} />
+              save={save} busy={busy || (!pending(turn) && !!turn.verification && active.some(t => t.taskId === turn.taskId))} activity={activity} onMission={onMission} />
           </article>;
         })}
       </div>
@@ -676,7 +734,7 @@ function Conversation({ history, terminal, setTerminal, data, current, task, cho
         pending={active.some(turn => turn.taskId === task.id)} />}
       <RouteBar task={task} codex={members.some(member => member.provider === "codex")} preview={preview}
         save={save} busy={busy || !canSend(task)} lookup={() => void send(true)} />
-      <form className="rounded-lg border focus-within:border-ring" onSubmit={e => { e.preventDefault(); void send(); }}>
+      <form className="@container rounded-xl border focus-within:border-ring" onSubmit={e => { e.preventDefault(); void send(); }}>
         {personal && runner === "native" && data.project && !busy && canSend(task) && !data.delegations.some(d => d.childTaskId === task.id) &&
           <SkillPicker thread={current.id} taskId={task.id} project={data.project} draft={draft}
             changeDraft={changeDraft} focus={() => message.current?.focus()} />}
@@ -697,13 +755,19 @@ function Conversation({ history, terminal, setTerminal, data, current, task, cho
                   ? <ProjectTrust folderOnly={data.folderOnly} key={writeGrant} agent={agent} project={data.project} writeGrant={writeGrant} busy={busy} save={save} />
                   : <span className="shrink-0">{permissions.files === "write" ? "· Review first" : "· Read only"}</span>}
               </span>}
-            <span className="ml-auto hidden shrink-0 font-mono sm:inline" title={agent.dailyLimit === null ? "Runs today (UTC) · No daily limit" : "Runs used today (UTC)"}>
+            {access?.internet && <span title="Web search and npm downloads enabled" aria-label="Internet enabled" role="img"><Globe className="size-3.5" /></span>}
+            {access?.verify && permissions.files === "write" && <span title="Automatic Docker tests enabled" aria-label="Automatic tests enabled" role="img"><FlaskConical className="size-3.5" /></span>}
+            <span className="ml-auto hidden shrink-0 font-mono @lg:inline" title={agent.dailyLimit === null ? "Runs today (UTC) · No daily limit" : "Runs used today (UTC)"}>
               {agent.runsToday}{agent.dailyLimit === null ? (agent.runsToday === 1 ? " run" : " runs") : "/" + agent.dailyLimit} today
             </span>
           </> : <span className="mr-auto flex min-w-0 items-center gap-1 truncate"><ChevronsRight className="size-4" />{members.length} replies per message</span>}
-          <Button type="submit" className="ml-auto sm:ml-0" aria-label="Send message" title={!preview.local && !writeGrant && permissions.files === "write" ? "Review workspace write" : "Send message"} size="icon" disabled={busy || !canSend(task) || !draft.trim() || !!preview.warning || (blocked && !preview.local)}><ArrowUp /></Button>
+          <Button type="submit" className="ml-auto @lg:ml-0" aria-label="Send message" title={!preview.local && !writeGrant && permissions.files === "write" ? "Review workspace write" : "Send message"} size="icon" disabled={busy || !canSend(task) || !draft.trim() || !!preview.warning || (blocked && !preview.local)}><ArrowUp /></Button>
         </div>
       </form>
+      {agent?.provider === "codex" && data.personal && data.project && <div className="mt-1 flex min-w-0 items-center">
+        <TaskLocation key={JSON.stringify([task.id, task.worktree?.base, task.worktree?.state, task.worktree?.delivery?.number, task.latestTurnId])}
+          task={task} project={data.project} write={permissions.files === "write"} />
+      </div>}
     </div>}
     {pr && <PRReview request={pr} cancel={() => reviewPR(undefined)} submit={operation => {
       reviewPR(undefined);
@@ -714,7 +778,7 @@ function Conversation({ history, terminal, setTerminal, data, current, task, cho
       void submit(operation);
     }} />}
     {review && <WriteReview review={review} busy={busy} cancel={() => setReview(undefined)}
-      trustAgent={agent?.runner === "native" && agent.permissions.files === "write" && data.personal &&
+      trustAgent={agent?.runner === "native" && permissions.files === "write" && data.personal &&
         !helpers.has(review.task.id) && review.operation.runner === "native" ? agent.name : undefined}
       approve={remember => void submit(remember
         ? { ...review.operation, writeApproval: { ...review.operation.writeApproval, remember } }

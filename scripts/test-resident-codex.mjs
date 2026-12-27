@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { createServer } from "node:http";
+import { fixtureServer } from "./fixtures/resident-http.mjs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { approvedReads, checkCodexWorkspace, personalDefaults, redactSecrets } from "./resident-codex.mjs";
@@ -119,7 +119,7 @@ test("reviewed loopback MCP only receives the pinned read, never write arguments
   const {config,input} = fixture(t);
   const requests = [];
   let safe = true;
-  const server = createServer(async (req,res)=>{
+  const origin = await fixtureServer(t,async (req,res)=>{
     let body = "";
     for await (const chunk of req) body+=chunk;
     const {id,method,params} = JSON.parse(body);
@@ -132,9 +132,7 @@ test("reviewed loopback MCP only receives the pinned read, never write arguments
     if (!id) return res.writeHead(202).end();
     res.end(JSON.stringify({jsonrpc:"2.0",id,result:data[method]}));
   });
-  await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));
-  t.after(()=>server.close());
-  const url = "http://127.0.0.1:"+server.address().port+"/mcp";
+  const url = origin+"/mcp";
   config(`[mcp_servers.docs]
 url = "${url}"
 enabled_tools = ["read_status"]

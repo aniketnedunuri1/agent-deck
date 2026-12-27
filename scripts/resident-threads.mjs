@@ -116,11 +116,15 @@ export function nativeSession(db,root,project,{turn,agent,verifyLaunch}) {
       if (digest(credentials.chatgptAccountId)!==key) throw Error("Codex account changed.");
       return credentials;
     },
-    open({email,workspaceName,userId}) {
+    open({email,workspaceName,userId,cwd,profile,approval}) {
       verifyLaunch();
       if (!email) throw Error("Cannot verify native ChatGPT account.");
-      binding = digest([hostname(),home,key,email,workspaceName,userId,turn.agent,taskId,project,agent.folder,
-        turn.provider,turn.runner,turn.model,turn.permissions]);
+      // Final cwd may be the task's private snapshot. Bind the exact selected
+      // profile and approval mode after workspace selection. An older digest
+      // cannot prove either and must use the explicit checkpoint handoff.
+      binding = digest(["workspace-v2",hostname(),home,key,email,workspaceName,userId,turn.agent,taskId,
+        project,agent.folder,cwd,turn.provider,turn.runner,turn.model,turn.permissions,
+        agent.accessPolicy,profile,approval]);
       if (saved?.threadId && saved.binding!==binding) throw Error(restart);
       return saved?.threadId ?? null;
     },

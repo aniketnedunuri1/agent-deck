@@ -83,7 +83,7 @@ async function fixture(t,{write=false,dailyLimit=null,readRepo=false}={}) {
     try { assert.equal(db.prepare("DELETE FROM folder_limits WHERE grantId=?").run(id).changes,1); }
     finally { db.close(); }
   }
-  return {legacyGrant,a,b,thread,currentLocation,checkPull,mutate,mode,calls,state,task,last,send,add,revoke,reset,run,snapshot};
+  return {legacyGrant,a,b,dataDir,thread,currentLocation,checkPull,mutate,mode,calls,state,task,last,send,add,revoke,reset,run,snapshot};
 }
 
 test("one Forge edits two repositories concurrently, retains stopped edits and resumes the right thread after restart",async t=>{
@@ -694,4 +694,99 @@ test("native read-only resume refreshes the same private checkout and cleans it 
   assert.equal(next.cwd,first.cwd);
   assert.ok(!existsSync(first.cwd));
   assert.equal(task(a).worktree,null);
+});
+
+test("primary folders reject private state, filesystem roots and redirected managed workspaces",async t=>{
+  const {a,b,dataDir,mutate,state,snapshot,add}=await fixture(t);
+  const profile=state().agents[0];
+  const create=folder=>mutate({action:"create",profile:{...profile,name:"Helper",folder}});
+  for (const folder of ["/",dataDir,process.env.DECK_RESIDENTS_DIR,process.env.HOME]) {
+    assert.throws(()=>create(folder),/outside Agent Deck state/);
+    assert.throws(()=>add(folder),/outside Agent Deck state/);
+  }
+  const link=join(dataDir,"workspaces");
+  symlinkSync(b,link);
+  assert.throws(()=>create(""),/managed workspace/);
+  assert.deepEqual(readdirSync(b),[]);
+  rmSync(link);
+  const id=create("");
+  const dedicated=snapshot(id).agents.find(agent=>agent.id===id).folder;
+  assert.equal(dedicated,join(dataDir,"workspaces",id));
+  assert.throws(()=>add(dedicated),/outside Agent Deck state/);
+  assert.throws(()=>create(dedicated),/outside Agent Deck state/);
+  assert.ok(create(a));
+});
+
+test("approved projects reject nested grants in either order including aliases and preserve siblings",async t=>{
+  const {a,b,mutate,state,add,revoke}=await fixture(t);
+  const child=join(a,"child"),other=join(b,"child");
+  mkdirSync(child);
+  mkdirSync(other);
+  symlinkSync(child,b+"-alias");
+  assert.throws(()=>add(child),/overlap/);
+  const alias=join(process.env.HOME,"PROJECT A","child");
+  if (existsSync(alias)) assert.throws(()=>add(alias),/overlap/);
+  assert.throws(()=>add(b+"-alias"),/overlap/);
+  const profile=state().agents[0];
+  assert.throws(()=>mutate({action:"create",profile:{...profile,folder:child}}),/overlap/);
+  add(other);
+  assert.throws(()=>add(b),/overlap/);
+  revoke(other);
+  add(b);
+  assert.deepEqual(state().agents[0].projects,[a,b]);
+});
+
+test("overlapping legacy approvals block queued and new work until revoked without deleting history",async t=>{
+  const {a,dataDir,thread,send,calls,task,last,state,revoke,run}=await fixture(t);
+  const child=join(a,"legacy");
+  mkdirSync(child);
+  const taskId=task(a).id;
+  send(a,"inspect");
+  const db=new DatabaseSync(join(dataDir,"state.sqlite"));
+  try { db.prepare("INSERT INTO resident_projects(agent,folder) VALUES(?,?)").run(thread,child); }
+  finally { db.close(); }
+  assert.throws(()=>send(a,"again"),/overlap/);
+  await run();
+  assert.match(last(a).error,/overlap/);
+  assert.equal(calls("spawn").length,0);
+  revoke(child);
+  assert.equal(task(a).id,taskId);
+  assert.equal(state(a).turns.length,1);
+  send(a,"after review");
+  assert.equal(last(a).status,"queued");
+});
+
+test("native snapshot to checkout transitions block incompatible resume and preserve previous work",async t=>{
+  const {a,send,run,last,calls,task,reset}=await fixture(t,{readRepo:true});
+  send(a,"inspect committed copy");
+  await run();
+  assert.equal(last(a).status,"completed",last(a).error);
+  assert.notEqual(calls("turn/start")[0].cwd,a);
+  rmSync(join(a,".codex/config.toml"));
+  send(a,"inspect checkout");
+  await run();
+  assert.match(last(a).error,/checkpoint/);
+  assert.equal(task(a).native.state,"blocked");
+  assert.equal(calls("thread/resume").length,0);
+  assert.equal(calls("turn/start").length,1);
+  reset(a);
+  send(a,"continue explicitly");
+  await run();
+  assert.equal(calls("turn/start").at(-1).cwd,a);
+});
+
+test("a legacy trusted thread cannot resume after the folder-only transition",async t=>{
+  const {a,thread,mutate,legacyGrant,send,run,calls,last,task,state}=await fixture(t,{write:true});
+  const prompt="establish legacy task";
+  send(a,prompt,{writeApproval:{taskId:task(a).id,cwd:a,prompt,remember:true}});
+  legacyGrant(a);
+  await run();
+  assert.equal(last(a).status,"completed",last(a).error);
+  const writeGrant=state(a).writeGrant;
+  mutate({action:"limitFolder",thread,project:a,writeGrant});
+  send(a,"after restriction",{writeGrant,writeApproval:undefined});
+  await run();
+  assert.match(last(a).error,/checkpoint/);
+  assert.equal(calls("thread/resume").length,0);
+  assert.equal(calls("turn/start").length,1);
 });

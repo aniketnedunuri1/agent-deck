@@ -92,9 +92,13 @@ for await (const line of createInterface({input:process.stdin})) {
         ? {type:"workspaceWrite",writableRoots:[],networkAccess:false,excludeTmpdirEnvVar:true,excludeSlashTmp:true}
         : {type:"readOnly",networkAccess:false};
       if (mode==="insecure") sandbox.networkAccess=true;
+      if (mode==="extraWritable") sandbox.writableRoots=[bin];
       result(id,{
         thread:{id:threadId,cwd,status:{type:"idle"},turns:[]},cwd,model:params.model || "mock-default",
-        activePermissionProfile:mode==="missingProfile" ? null : {id:params.permissions,extends:null},
+        runtimeWorkspaceRoots:mode==="missingRoots" ? undefined : mode==="extraRoot" ? [cwd,bin] : [cwd],
+        activePermissionProfile:mode==="missingProfile" ? null :
+          {id:mode==="wrongProfile" ? ":workspace" : params.permissions,
+            extends:mode==="inheritedProfile" ? ":workspace" : mode==="partialProfile" ? undefined : null},
         modelProvider:"openai",approvalPolicy:params.approvalPolicy,
         approvalsReviewer:mode==="wrongReviewer" ? "auto_review" : params.approvalsReviewer,sandbox,reasoningEffort:"medium",
       });

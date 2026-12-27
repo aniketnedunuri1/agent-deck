@@ -33,7 +33,9 @@ export type Profile = {
   intervalMinutes: number;
 };
 
+export type FolderAccess = { folder: string; files: "read" | "write"; internet: boolean; verify: boolean; revision: number };
 export type Resident = Profile & {
+  access?: FolderAccess[];
   projects: string[];
   id: string;
   paused: boolean;
@@ -63,6 +65,7 @@ type WorkspaceReview = { id: string; expires: number; review: {
   request: string; checkout: string; sourceBranch: string; control?: number; diff?: string; edits?: string; repo?: string; deleted?: string[];
 } };
 export type ForgeRoute = Pick<Resident, "id" | "provider" | "model" | "runner" | "permissions"> & {
+  access?: FolderAccess;
   writeGrant: string | null;
   personal: Pick<Personal, "model" | "effort"> | null;
 };
@@ -110,6 +113,8 @@ export type Fact = {
 export type PRPreview = { repo: string; branch: string; base: string; tree: string | null; diff?: string };
 export type PRUpdate = Omit<PRPreview, "diff"> & { number: number };
 export type Turn = {
+  repair?: boolean;
+  verification?: { status: "passed" | "failed" | "blocked"; summary: string; output: string };
   prUpdate?: Pick<PRUpdate, "repo" | "branch" | "number"> & { head?: string; issue?: string };
   controllerRevision?: number | null;
   sequence: number;
@@ -172,6 +177,7 @@ export type Snapshot = {
 };
 type ExpectedRoute = Pick<Profile, "folder" | "provider" | "model" | "runner" | "permissions">;
 export type Action =
+  | { action: "folderAccess"; thread: string; access: FolderAccess }
   | { action: "coordinate"; decision: "approve" | "pause" | "resume" | "cancel" | "save"; thread: string; taskId: string;
       project: string; source: string; controlRevision?: number; revision?: number; request?: string; plan?: Proposal;
       checkpointRevision?: number; summary?: string }
@@ -200,10 +206,10 @@ export type Action =
       sourceTurnId: string; prompt: string; requestId: string; route: ForgeRoute }
   | { action: "delegate"; controlRevision?: number; thread: string; taskId: string; prompt: string; requestId: string;
       expectedRoutes: Pick<Resident, "id" | "provider" | "model">[] }
-  | { action: "send"; prApproval?: PRUpdate; controlRevision?: number; thread: string; taskId: string; prompt: string; requestId: string;
+  | { action: "send"; accessRevision?: number; prApproval?: PRUpdate; controlRevision?: number; thread: string; taskId: string; prompt: string; requestId: string;
       runner: Runner; permissions: Permissions; expectedContext?: string; expectedPersonal?: Pick<Personal, "model" | "effort">; writeGrant?: string; writeApproval?: WriteApproval;
       expectedRoutes: Pick<Resident, "id" | "provider" | "model">[]; reasoning: Reasoning }
-  | { action: "retry"; controlRevision?: number; id: string; runner: Runner; permissions: Permissions; writeGrant?: string; writeApproval?: WriteApproval }
+  | { action: "retry"; accessRevision?: number; controlRevision?: number; id: string; runner: Runner; permissions: Permissions; writeGrant?: string; writeApproval?: WriteApproval }
   | { action: "pause" | "resume" | "stop"; id: string };
 
 export type Save = (operation: Action) => Promise<boolean>;

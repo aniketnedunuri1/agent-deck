@@ -172,7 +172,7 @@ export function assignForge(db,body,now,route,{enqueue,field,check}) {
     .run(taskId,child,sourceTurnId,requestId,JSON.stringify(route));
   const request="forge:"+requestId;
   enqueue(db,route.id,[route.id],prompt,"user",now,request,child,{
-    project,expectedRoutes:[route],reasoning:"auto",permissions:route.permissions,runner:route.runner,
+    project,accessRevision:route.access?.revision,expectedRoutes:[route],reasoning:"auto",permissions:route.permissions,runner:route.runner,
     expectedPersonal:route.personal,writeGrant:route.writeGrant ?? undefined,
   });
   link(db,taskId,child,request);

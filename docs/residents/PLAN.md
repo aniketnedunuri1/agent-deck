@@ -81,6 +81,13 @@ Implemented on `feature/resident-permissions` from `a200706` after PR #11. See t
 
 - [x] Let Commando propose a scoped assignment to Forge, track the resulting session and report linked results. Start with one reviewed brief per task. Verify cancellation, duplicate delivery and restart. Never transfer a parent’s private context or tool grants implicitly. Step 8 expands this into multi-agent planning, dependencies and budgets.
 
+### Step 5.7 — Folder access and independent verification
+
+- Apply one canonical project policy at grant and launch. Reject overlapping and private folders and recheck the final Native workspace, permission profile and approval mode on resume.
+- Let the operator limit each approved folder, opt into public web search and enable [isolated Node and browser checks](README.md#folder-access-and-automatic-verification).
+- Keep the task answer, current activity and verification result together. Show blocked checks separately from failed assertions. Offer one bounded repair under a reviewed Folder only grant and preserve the linked Forge result.
+- Keep host commands, additional projects, MCP and delivery under their existing approval boundaries. Verify real Docker and Chromium operation before calling this workflow validated on an operator machine.
+
 ### Step 6 — Validate real Codex tasks locally
 
 - [ ] Pick representative read-only tasks with verifiable answers, such as a setup review, a test coverage question and a debugging investigation. Record the expected evidence before running them.
@@ -119,6 +126,12 @@ Implemented on `feature/resident-permissions` from `a200706` after PR #11. See t
 
 ## Resume here
 
+**Step 5.7 · implementation on the PR #12 line, worker acceptance pending** — Based on `37dcafd`. See [folder access and automatic verification](README.md#folder-access-and-automatic-verification). Upgrade the server and worker together. The additive migration preserves tasks and checkpoints. Older Native bindings cannot prove the final workspace and policy, so recover them explicitly from the checkpoint. Resolve existing nested approvals before restarting affected tasks. Both optional switches default off. A reviewed Forge assignment pins its folder revision. Generic helpers, groups and routines keep their restricted routes.
+
+Node 24.13.1 verification used disposable databases, repositories and simulated providers. The standard agent suite passed 199 tests and hit four loopback `listen EPERM` failures. The normal full command stops at this suite. The separate in-memory HTTP run passed 203 agent and 71 other tests. TypeScript, targeted ESLint, shell syntax, whitespace checks and the Webpack production build passed. The default Turbopack build stalled. Chrome exercised the conversation fixture at desktop and phone widths, including the failure log, Draft fix and saving folder permissions. No installed app, real provider, personal credentials or live data were used.
+
+**Next acceptance check** — The environment blocked the Docker socket. The verifier tests simulated the Docker CLI and registry and exercised an actual offline npm install with a fixture tarball. On a worker with the trusted images and sandboxed Chromium, verify real TCP tests, the production browser script, cancellation, cleanup and the linked failure → repair → pass flow. Confirm current Codex App Server metadata offline before live rollout. Keep Step 6 live benchmarking and Step 7 hosting separate.
+
 **Default Codex folder permissions** — Existing and future persistent Codex agents use [named folder permissions](README.md#trusted-projects-and-command-review) for read-only and write commands in both runners. The selected project, snapshot or worktree is the only project root per turn. This also applies to Codex helpers and team plans. New native project trust automatically disables host command exceptions. Existing Trusted grants and one-time native writes still require a separate decision to allow any host command. Claude CLI, Missions, Team tasks and desktop sessions keep their own policies.
 
 Node 24.13.1 passed 178 agent and 71 other tests, typecheck, targeted ESLint, production build and desktop packaging. Chrome verified Retry at 1280 and 375 pixels with a simulated provider. Codex 0.180.0 on macOS confirmed both native profiles without a live model. In disposable folders, both profiles denied sibling and symlink reads and outside writes. A local npm test could write only under the write profile. Fresh CLI also denied an outside image request with a simulated model.
@@ -129,7 +142,7 @@ Node 24.13.1 passed 176 agent tests and 71 other tests, typecheck, targeted ESLi
 
 **Step 8 · Local team plans** — Forge implemented [team plans](README.md#team-plans-with-a-lead-agent) in an isolated task. The project header and task links let the operator follow work as it runs. The lead’s session stays active while specialists work. Approval pins the latest proposal, edited briefs and specialist routes. A single SQLite transaction reserves up to three delegation slots. The worker holds dependent steps until prerequisites complete. Failures stop descendants, including after lease recovery. The operator can save reviewed excerpts and links in the parent checkpoint without an extra model call.
 
-**Engineering handoff** — For implementation, Commando can propose [a reviewed Forge assignment](README.md#reviewed-forge-assignments) on a shared approved project. A team plan is for read-only checks. A specialist’s Fresh CLI may read beyond the project and does not inherit Folder only. Use a direct Forge task for an [approved existing PR update](README.md#update-an-existing-pull-request). There is still a manual handoff between a reviewed plan, engineering changes and delivery. Preserve separate operator approval for external actions. Step 6 live benchmarking and Step 7 hosting remain open.
+**Engineering handoff** — For implementation, Commando can propose [a reviewed Forge assignment](README.md#reviewed-forge-assignments) on a shared approved project. A team plan is for read-only checks. Persistent Codex specialists run under the restricted Fresh CLI `deck-read` profile. Other providers need their own isolation review. Use a direct Forge task for an [approved existing PR update](README.md#update-an-existing-pull-request). There is still a manual handoff between a reviewed plan, engineering changes and delivery. Preserve separate operator approval for external actions. Step 6 live benchmarking and Step 7 hosting remain open.
 
 One plan per task with one attempt per specialist. Dependencies control order only. The parent receives no automatic result sharing. Restart the worker and server together when upgrading.
 

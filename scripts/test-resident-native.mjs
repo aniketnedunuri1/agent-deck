@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
 import { randomUUID } from "node:crypto";
 import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -75,7 +76,7 @@ async function fixture(t, profile={}) {
     return runNative({...input,env:{HOME:home,CODEX_HOME:join(home,".codex"),PATH:root},
       flags:[],prompt:input.turn.prompt});
   });
-  return {mutate,thread,folder,auth,mode,calls,send,edit,run,runAdapter,task,latest,state,root};
+  return {mutate,thread,folder,auth,mode,calls,send,edit,run,runAdapter,task,latest,state,root,dataDir};
 }
 
 test("personal defaults exclude unrelated skill and plugin files",async t=>{
@@ -667,4 +668,52 @@ test("Folder only grants read access to disposable skill copies, never the host 
   assert.ok(args.includes("permissions.deck.network.enabled=false"));
   assert.equal(calls("turn/start")[0].params.approvalPolicy,"never");
   assert.ok(!existsSync(join(home,".agents","skills")));
+});
+
+test("native profile and workspace confirmation is mandatory on start and resume", async t=>{
+  const {mode,send,calls,runAdapter,task,latest,mutate,thread}=await fixture(t);
+  const failures=["missingProfile","wrongProfile","inheritedProfile","partialProfile",
+    "missingRoots","extraRoot","extraWritable","insecure"];
+  for (const value of failures) {
+    mode({mode:value});
+    send("probe start");
+    await runAdapter();
+    assert.equal(latest().status,"failed",value);
+    assert.match(latest().error,/isolation|sandbox or workspace/);
+    assert.equal(calls("turn/start").length,0);
+  }
+  for (const [index,value] of failures.entries()) {
+    mode({});
+    send("establish an authorized session");
+    await runAdapter();
+    assert.equal(latest().status,"completed",latest().error);
+    mode({mode:value});
+    send("probe resume");
+    await runAdapter();
+    assert.match(latest().error,/isolation|sandbox or workspace/);
+    assert.equal(calls("turn/start").length,index+1);
+    assert.equal(task().native.state,"blocked");
+    mutate({action:"resetNative",thread,taskId:task().id,revision:task().native.revision});
+  }
+});
+
+test("legacy native bindings require checkpoint recovery without resuming or replaying",async t=>{
+  const {send,runAdapter,latest,dataDir,calls,task,thread,mutate}=await fixture(t);
+  send("first review");
+  await runAdapter();
+  assert.equal(latest().status,"completed",latest().error);
+  const db=new DatabaseSync(join(dataDir,"state.sqlite"));
+  try { db.prepare("UPDATE native_sessions SET binding=? WHERE taskId=?").run("a".repeat(64),task().id); }
+  finally { db.close(); }
+  send("follow-up");
+  await runAdapter();
+  assert.match(latest().error,/checkpoint/);
+  assert.equal(task().native.state,"blocked");
+  assert.equal(calls("thread/resume").length,0);
+  assert.equal(calls("turn/start").length,1);
+  mutate({action:"resetNative",thread,taskId:task().id,revision:task().native.revision});
+  send("new task turn");
+  await runAdapter();
+  assert.equal(calls("thread/start").length,2);
+  assert.equal(calls("turn/start").length,2);
 });

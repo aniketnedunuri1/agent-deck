@@ -1,5 +1,5 @@
 import { invalidateSessions } from "./resident-sessions.mjs";
-import { realpathSync, statSync } from "node:fs";
+import { mkdirSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
 
 // Keep the existing primary folder authoritative on upgrade. Only explicit
@@ -21,23 +21,71 @@ export function selectedProject(agent,requested) {
   // The folder chooser can supply an alias such as /tmp on macOS.
   if (requested && path.isAbsolute(requested)) {
     try {
-      const folder = realpathSync(/* turbopackIgnore: true */ requested);
+      const folder = realpathSync.native(/* turbopackIgnore: true */ requested);
       if (agent.projects.includes(folder)) return folder;
     } catch { /* A removed project falls back to the primary view only. */ }
   }
   return agent.folder;
 }
 
-export function grantProject(db,agent,folder,dataDir) {
+// Check canonical paths at grant time and recheck stored paths at launch.
+// Leave invalid legacy grants visible for revocation without deleting history.
+function canonicalDirectory(folder) {
   if (!path.isAbsolute(folder) || !statSync(/* turbopackIgnore: true */ folder,{throwIfNoEntry:false})?.isDirectory()) {
     throw Error("Select an existing absolute project directory.");
   }
-  const canonical = realpathSync(/* turbopackIgnore: true */ folder);
-  const root = realpathSync(/* turbopackIgnore: true */ dataDir);
-  if (canonical===root || canonical.startsWith(root+path.sep) ||
-      root.startsWith(canonical+path.sep) || canonical===path.parse(canonical).root) {
+  return realpathSync.native(/* turbopackIgnore: true */ folder);
+}
+
+// Create one level at a time so an existing link cannot redirect the next mkdir.
+export function managedWorkspace(dataDir,id) {
+  let folder=canonicalDirectory(dataDir);
+  for (const part of ["workspaces",id]) {
+    if (!/^[a-z0-9_-]+$/i.test(part)) throw Error("Invalid workspace identifier.");
+    folder=path.join(folder,part);
+    try { mkdirSync(/* turbopackIgnore: true */ folder,{mode:0o700}); }
+    catch (error) { if (error.code!=="EEXIST") throw error; }
+    if (canonicalDirectory(folder)!==folder) throw Error("Invalid managed workspace directory.");
+  }
+  return folder;
+}
+
+const nested = (a,b)=>a.startsWith(b+path.sep) || b.startsWith(a+path.sep);
+
+function validate(db,id,folder,dataDir,primary) {
+  const root = canonicalDirectory(dataDir);
+  const managed = primary && folder===path.join(root,"workspaces",id);
+  if (folder===path.parse(folder).root || (!managed && (folder===root || nested(folder,root)))) {
     throw Error("Choose a project outside Agent Deck state.");
   }
+  // Sharing a canonical project is intentional (e.g. Commando and Forge).
+  // A parent grant, however, would include a separately scoped child project.
+  const projects=db.prepare(`SELECT json_extract(profile,'$.folder') AS folder FROM agents
+      WHERE json_extract(profile,'$.provider')='codex'
+    UNION SELECT folder FROM resident_projects`).all();
+  if (projects.some(other=>nested(folder,other.folder))) {
+    throw Error("Approved folders overlap. Choose separate folders or revoke the nested approval.");
+  }
+}
+
+export function validatePrimary(db,id,folder,dataDir) {
+  if (canonicalDirectory(folder)!==folder) throw Error("Primary project changed. Choose the folder again.");
+  validate(db,id,folder,dataDir,true);
+}
+
+export function checkProject(db,id,folder,dataDir) {
+  if (canonicalDirectory(folder)!==folder) throw Error("Project changed. Choose the folder again.");
+  const primary=db.prepare("SELECT json_extract(profile,'$.folder') AS folder FROM agents WHERE id=?").get(id);
+  if (!primary || (primary.folder!==folder &&
+      !db.prepare("SELECT 1 FROM resident_projects WHERE agent=? AND folder=?").get(id,folder))) {
+    throw Error("Project unavailable or revoked. Review approved projects.");
+  }
+  validate(db,id,folder,dataDir,primary.folder===folder);
+}
+
+export function grantProject(db,agent,folder,dataDir) {
+  const canonical = canonicalDirectory(folder);
+  validate(db,agent.id,canonical,dataDir,false);
   if (canonical===agent.folder) throw Error("That folder is already the primary project.");
   db.prepare("INSERT OR IGNORE INTO resident_projects VALUES(?,?)").run(agent.id,canonical);
   return canonical;

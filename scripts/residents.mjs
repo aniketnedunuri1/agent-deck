@@ -9,10 +9,12 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { executeTurn, hostMemory, memorySample } from "./resident-execution.mjs";
 import { attachPlans, coordinate, installPlans, planFor, planStep } from "./resident-plans.mjs";
 import { assignForge, assignmentFor, forgeBrief, installAssignments, delegate, delegationsFor, hasPendingDelegation, installDelegation, linkRetry } from "./resident-delegation.mjs";
-import { installProjects, grantProject, revokeProject, projectsFor, selectedProject } from "./resident-projects.mjs";
+import { installAccess, folderAccess, setAccess, forgetAccess } from "./resident-access.mjs";
+import { verificationDigest, verifyWorkspace } from "./resident-verification.mjs";
+import { managedWorkspace, validatePrimary, checkProject, installProjects, grantProject, revokeProject, projectsFor, selectedProject } from "./resident-projects.mjs";
 import { installThreads, accountKey, checkNative, nativeSession, nativeState, resetNative, blockNative } from "./resident-threads.mjs";
 import { restricted, permissions, verifyPermissions } from "./resident-permissions.mjs";
-import { personalDefaults } from "./resident-codex.mjs";
+import { redactSecrets, personalDefaults } from "./resident-codex.mjs";
 import { projectNode } from "./resident-node.mjs";
 import { prepareDependencies } from "./resident-dependencies.mjs";
 import { initWorktrees, prepareWorktree, validateWorktree, getWorktree, finishWorktree } from "./resident-worktree.mjs";
@@ -138,6 +140,13 @@ function open() {
   });
   db.exec("CREATE TABLE IF NOT EXISTS folder_limits(grantId TEXT PRIMARY KEY REFERENCES write_grants(id) ON DELETE CASCADE)");
   installProjects(db);
+  installAccess(db);
+  if (missing("turns","accessRevision")) transaction(db,()=>{
+    if (missing("turns","accessRevision")) db.exec(`
+      ALTER TABLE turns ADD COLUMN accessRevision INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE turns ADD COLUMN verification TEXT;
+    `);
+  });
   installAssignments(db);
   installPlans(db);
   initWorktrees(db);
@@ -206,7 +215,11 @@ export function snapshot(thread,requestedProject,controller) {
         ON json_extract(a.profile,'$.provider')=l.provider AND l.untilMs>? ORDER BY a.rowid`).all(now)
         .map(row=>({...resident(row,now),providerLimitedUntil:row.untilMs}));
       const rooms = db.prepare("SELECT * FROM rooms ORDER BY rowid").all().map(r=>({...r,members:JSON.parse(r.members)}));
-      for (const agent of agents) agent.projects = projectsFor(db,agent);
+      for (const agent of agents) {
+        agent.projects = projectsFor(db,agent);
+        if (!cloud && agent.provider==="codex")
+          agent.access=agent.projects.map(folder=>folderAccess(db,agent.id,folder,agent.permissions));
+      }
       const direct = agents.find(a=>a.id===thread);
       const project = direct ? selectedProject(direct,requestedProject)
         : rooms.some(r=>r.id===thread) ? projectFor(db,thread) : null;
@@ -217,7 +230,7 @@ export function snapshot(thread,requestedProject,controller) {
         task.native = nativeState(db,task.id);
       }
       const facts = direct ? factsFor(db,thread,project) : [];
-      const turns = project ? db.prepare(`SELECT ${turnFields},${!cloud && direct ? "trace,prUpdate," : ""}resolvedModel,controllerRevision,coalesce(dispatchOrder,rowid) AS sequence FROM turns WHERE thread=?
+      const turns = project ? db.prepare(`SELECT ${turnFields},${!cloud && direct ? "trace,prUpdate,verification,request LIKE 'repair:%' AS repair," : ""}resolvedModel,controllerRevision,coalesce(dispatchOrder,rowid) AS sequence FROM turns WHERE thread=?
         AND taskId IN (SELECT id FROM tasks WHERE thread=? AND project=?) ORDER BY rowid`).all(thread,thread,project) : [];
       const seen = db.prepare("SELECT seen FROM worker").get()?.seen;
       const online = seen != null && seen > now - leaseMs;
@@ -229,6 +242,10 @@ export function snapshot(thread,requestedProject,controller) {
       const delegations = direct ? delegationsFor(db,thread,project) : [];
       for (const turn of turns) {
         turn.permissions = savedScope(turn);
+        if (turn.repair) turn.repair=true;
+        else delete turn.repair;
+        if (turn.verification) turn.verification=JSON.parse(turn.verification);
+        else delete turn.verification;
         if (turn.prUpdate) {
           const {repo,branch,number,head,issue}=JSON.parse(turn.prUpdate);
           turn.prUpdate={repo,branch,number,head,issue};
@@ -288,8 +305,7 @@ function profile(input, id, previousLimit=null) {
   const routine = field(input.routine,"routine",4_000,!!intervalMinutes);
   let folder = cloud || field(input.folder,"folder",4096);
   if (!folder) {
-    folder = path.join(dataDir,"workspaces",id);
-    mkdirSync(folder,{recursive:true, mode:0o700});
+    folder = managedWorkspace(dataDir,id);
   }
   check(path.isAbsolute(folder) && statSync(/* turbopackIgnore: true */ folder,{throwIfNoEntry:false})?.isDirectory(),"Choose an existing absolute folder.");
   const scope = permissions(input.permissions);
@@ -297,7 +313,7 @@ function profile(input, id, previousLimit=null) {
   checkServers(scope);
   const runner = input.runner ?? "exec";
   check(runner==="exec" || (runner==="native" && !cloud && provider==="codex"),"Native sessions require local Codex.");
-  return {runner, permissions:scope, name, instructions, memory, routine, intervalMinutes, provider, model, dailyLimit, folder:realpathSync(/* turbopackIgnore: true */ folder)};
+  return {runner, permissions:scope, name, instructions, memory, routine, intervalMinutes, provider, model, dailyLimit, folder:realpathSync.native(/* turbopackIgnore: true */ folder)};
 }
 
 function checkServers(scope) {
@@ -321,6 +337,8 @@ function forgeRoute(db,thread,project) {
   const {id,profile}=matches[0];
   const {provider,runner,model,permissions:scope}=JSON.parse(profile);
   if (provider!=="codex" || runner!=="native" || scope.mcp!=="restricted") return null;
+  const access=folderAccess(db,id,project,scope);
+  scope.files=access.files;
   let writeGrant=null;
   if (scope.files==="write") {
     writeGrant=activeGrant(db,id,project,accountKey);
@@ -328,28 +346,34 @@ function forgeRoute(db,thread,project) {
   }
   const {model:defaultModel,effort}=personalDefaults();
   const personal=scope.config==="personal" ? {model:defaultModel,effort} : null;
-  return {id,provider,runner,model,permissions:scope,writeGrant,personal};
+  return {id,provider,runner,model,permissions:scope,writeGrant,personal,...(access.revision && {access})};
 }
 
 // Generic helpers remain restricted. Forge can only use its own reviewed
 // native route, even on a later follow-up, retry or worker restart.
 function effective(db, profile, thread, agent, source, taskId) {
+  const local=!cloud && profile.provider==="codex" && thread===agent && source==="user";
+  const folder=local && db.prepare("SELECT project FROM tasks WHERE id=? AND thread=?").get(taskId,thread)?.project;
+  const base=permissions(profile.permissions);
+  const access=folder ? folderAccess(db,agent,folder,base) : undefined;
+  const scope=access ? {...base,files:access.files} : base;
   const assignment=assignmentFor(db,taskId);
   if (assignment) {
     check(!cloud && thread===agent && assignment.id===agent && source==="user" &&
       profile.name.toLowerCase()==="forge" && profile.runner==="native" && profile.provider==="codex",
       "Forge assignment requires the reviewed local Native session.");
     checkRoute(profile,assignment);
-    verifyPermissions(profile.permissions,assignment.permissions);
+    verifyPermissions(scope,assignment.permissions);
+    check(access && access.revision===(assignment.access?.revision ?? 0),"Folder access changed. Review a new Forge assignment.");
     if (assignment.permissions.files==="write") {
       check(assignment.writeGrant && db.prepare("SELECT 1 FROM folder_limits WHERE grantId=?").get(assignment.writeGrant),
         "Forge requires its original Folder only approval.");
     }
-    return {scope:assignment.permissions,runner:assignment.runner,assignment};
+    return {scope:assignment.permissions,runner:assignment.runner,assignment,access};
   }
   if (cloud || profile.provider!=="codex" || thread!==agent || source!=="user" ||
       db.prepare("SELECT 1 FROM delegations WHERE childTaskId=?").get(taskId)) return {scope:restricted,runner:"exec"};
-  return {scope:permissions(profile.permissions),runner:profile.runner ?? "exec"};
+  return {scope:permissions(scope),runner:profile.runner ?? "exec",access};
 }
 
 // A location check is always for one already approved local conversation.
@@ -497,7 +521,7 @@ function enqueue(db, thread, members, prompt, source, now, request=randomUUID(),
     }
     if (retry) checkRoute(profile,{...retry,model:retry.profileModel ?? retry.model});
     // The initial delegation link is installed immediately after enqueue.
-    const {scope,runner,assignment} = effective(db,profile,thread,agent,request.startsWith("delegate:") ? "helper" : source,taskId);
+    const {scope,runner,assignment,access} = effective(db,profile,thread,agent,request.startsWith("delegate:") ? "helper" : source,taskId);
     const decision = routePrompt({...profile,permissions:scope},prompt,reasoning,context);
     if (retry && decision.blocked) throw Error(decision.blocked);
     const route = retry || decision;
@@ -519,7 +543,10 @@ function enqueue(db, thread, members, prompt, source, now, request=randomUUID(),
     verifyPermissions(scope,options.permissions);
     checkServers(scope);
     let grantId=null;
-    const project=options.project ?? profile.folder;
+    const project=access?.folder ?? options.project ?? profile.folder;
+    if (!cloud && profile.provider==="codex") checkProject(db,agent,thread===agent ? project : profile.folder,dataDir);
+    if (access) check((options.accessRevision ?? 0)===access.revision && (!retry || retry.accessRevision===access.revision),
+      "Folder permissions changed. Review the folder and send a new message.");
     if (assignment) check((options.writeGrant ?? null)===assignment.writeGrant && !options.writeApproval,
       "Use the reviewed Forge project approval.");
     if (options.writeGrant!==undefined) {
@@ -553,6 +580,7 @@ function enqueue(db, thread, members, prompt, source, now, request=randomUUID(),
     insert.run(id,thread,taskId,agent,request,prompt,source,now,profile.provider,model,
       effort,reason,0,route.blocked ? "failed":"queued","",route.blocked || "",JSON.stringify(scope),profile.model,runner,key,controlRevision,grantId,
       version,resolvedModel);
+    if (access?.revision) db.prepare("UPDATE turns SET accessRevision=? WHERE id=?").run(access.revision,id);
     if (options.prApproval) {
       check(!cloud && !retry && !assignment && runner==="native" && scope.files==="write" &&
         thread===agent && source==="user" && options.action==="send" && options.project===project &&
@@ -616,6 +644,17 @@ function apply(db, body, now) {
     return thread;
   }
   if (["intervene","renewControl","returnControl","resumeChat"].includes(action)) return changeControl(db,body,now);
+  if (action==="folderAccess") {
+    const id=field(body.thread,"agent",64,true);
+    const row=db.prepare("SELECT * FROM agents WHERE id=?").get(id);
+    check(!cloud && row && JSON.parse(row.profile).provider==="codex","Choose a local Codex agent.");
+    const agent=resident(row,now);
+    const folder=field(body.access?.folder,"project",4096,true);
+    check(projectsFor(db,agent).includes(folder) && folder===body.access.folder,"Choose an approved folder.");
+    checkProject(db,id,folder,dataDir);
+    setAccess(db,agent,body.access,now);
+    return id;
+  }
   if (action==="addProject" || action==="revokeProject") {
     const thread = field(body.thread,"agent",64,true);
     const row = db.prepare("SELECT * FROM agents WHERE id=?").get(thread);
@@ -633,6 +672,7 @@ function apply(db, body, now) {
       ensureGeneral(db,thread,project);
     } else {
       revokeWrites(db,thread,folder);
+      forgetAccess(db,thread,folder);
       revokeProject(db,thread,folder);
     }
     return thread;
@@ -688,6 +728,7 @@ function apply(db, body, now) {
     const prev = row && resident(row,now);
     if (prev && body.expectedRoute !== undefined) checkRoute(prev,body.expectedRoute);
     const next = profile(body.profile,id,prev?.dailyLimit);
+    if (!cloud && next.provider==="codex") validatePrimary(db,id,next.folder,dataDir);
     if (prev) {
       if (body.expectedRoute?.folder !== undefined) {
         check(prev.folder===body.expectedRoute.folder,"Primary project changed. Reload the profile.");
@@ -724,6 +765,7 @@ function apply(db, body, now) {
     }
     if (prev && (moved || prev.provider!==next.provider)) {
       invalidateSessions(db,id,prev.folder,now);
+      for (const project of projectsFor(db,prev)) forgetAccess(db,id,project);
       for (const extra of projectsFor(db,prev).slice(1)) revokeProject(db,id,extra);
       db.prepare(`UPDATE native_sessions SET state='blocked',revision=revision+1 WHERE state='ready'
         AND taskId IN (SELECT id FROM tasks WHERE thread=?)`).run(id);
@@ -880,7 +922,7 @@ function schedule(db, now) {
 // lock. Parallelism is opt-in via Native direct tasks. A room, routine,
 // generic helper or classic CLI turn still uses the original agent-wide lock.
 function candidate(db, now) {
-  return db.prepare(`${dispatchable} SELECT t.id AS job,t.taskId,t.thread,t.agent,t.provider,t.model,t.prompt,t.effort,t.source,t.permissions,t.profileModel,t.runner,t.accountKey,t.writeGrant,t.routeContext,a.* FROM eligible t JOIN agents a ON t.agent=a.id
+  return db.prepare(`${dispatchable} SELECT t.id AS job,t.taskId,t.thread,t.agent,t.provider,t.model,t.prompt,t.effort,t.source,t.permissions,t.profileModel,t.runner,t.accountKey,t.writeGrant,t.routeContext,t.accessRevision,a.* FROM eligible t JOIN agents a ON t.agent=a.id
     WHERE a.paused=0
     AND (a.runDay IS NOT ? OR json_extract(a.profile,'$.dailyLimit') IS NULL
       OR a.attempts < json_extract(a.profile,'$.dailyLimit'))
@@ -909,6 +951,7 @@ function bindProject(db,agent,row) {
 
 function verifyLaunch(db,agent,row) {
   bindProject(db,agent,row);
+  if (!cloud && agent.provider==="codex") checkProject(db,row.agent,agent.folder,dataDir);
   const step=planStep(db,row.job ?? row.id);
   if (step) check(!cloud && row.project===step.project && step.route.id===row.agent &&
     step.route.provider===row.provider && step.route.model===row.model && step.route.name===agent.name &&
@@ -921,6 +964,8 @@ function verifyLaunch(db,agent,row) {
   }
   const scope = savedScope(row);
   const expected = effective(db,agent,row.thread,row.agent,row.source,row.taskId);
+  check((expected.access?.revision ?? 0)===row.accessRevision,"Folder permissions changed.");
+  if (expected.access?.revision) agent.accessPolicy=expected.access;
   if (expected.assignment) check((row.writeGrant ?? null)===expected.assignment.writeGrant,"Forge approval changed.");
   verifyPermissions(scope,expected.scope);
   check(row.runner===expected.runner,"Session runner changed.");
@@ -994,10 +1039,40 @@ function claim(db, now) {
   return {agent,turn,history,agentNames,...context,...(canProposePlan && {canProposePlan:true}),...(canProposeForge && {canProposeForge:true})};
 }
 
-async function perform(db, work, controller, runTurn, now, remote) {
+// Keep a permission check, a lease and a turn in front of every attempt.
+// A failed check may authorize one bounded repair on a trusted project. A
+// blocked environment, interrupted call or delivery request never does.
+function repair(db,turn,now) {
+  const {agent,thread,taskId}=turn;
+  const row=db.prepare("SELECT * FROM turns WHERE id=?").get(turn.id);
+  const control=sessionControl(db,taskId,now);
+  if (row.status!=="failed" || row.prUpdate || !row.writeGrant || row.controllerRevision!==null ||
+      row.request.startsWith("repair:") || row.request.startsWith("retry:") ||
+      control.state!=="agent" || !db.prepare("SELECT 1 FROM folder_limits WHERE grantId=?").get(row.writeGrant) ||
+      db.prepare("SELECT 1 FROM turns WHERE taskId=? AND status IN ('queued','running')").get(taskId)) return;
+  const {project}=db.prepare("SELECT project FROM tasks WHERE id=?").get(taskId);
+  const current=resident(db.prepare("SELECT * FROM agents WHERE id=?").get(agent),now);
+  if (current.paused || (current.dailyLimit!=null && current.runsToday>=current.dailyLimit)) return;
+  const request="repair:"+row.id;
+  const prompt="Fix only the reported verification failure in the current task. Keep the original goal and restrictions. Do not disable or weaken checks. Report your fix and leave verification to Agent Deck.";
+  db.exec("SAVEPOINT repair");
+  try {
+    enqueue(db,thread,[agent],prompt,"user",now,request,taskId,{
+      project,runner:row.runner,permissions:turn.permissions,expectedPersonal:personalDefaults(),
+      writeGrant:row.writeGrant,accessRevision:row.accessRevision,controlRevision:control.revision,
+    });
+    linkRetry(db,row,request);
+    db.exec("RELEASE repair");
+  } catch {
+    // Preserve the original failure if a grant, budget or review changed.
+    db.exec("ROLLBACK TO repair; RELEASE repair");
+  }
+}
+
+async function perform(db, work, controller, runTurn, now, remote, verify) {
   const stored=db.prepare("SELECT prUpdate FROM turns WHERE id=?").get(work.turn.id).prUpdate;
   const approval=stored && JSON.parse(stored);
-  let authorizeDelivery;
+  let authorizeDelivery, runChecks, verification;
   let checkpoint, dispatched=false;
   const preparation=[];
   const launch = async input=>{
@@ -1069,6 +1144,39 @@ async function perform(db, work, controller, runTurn, now, remote) {
         if (completed) testing.delete(id);
         db.prepare("UPDATE resident_branches SET tested=? WHERE taskId=?").run(tree,turn.taskId);
       };
+      if (agent.accessPolicy?.verify) {
+        const initial=await verificationDigest(dir,input.signal).catch(()=>null);
+        input.verifyLaunch();
+        const previous=db.prepare(`SELECT verification FROM turns WHERE taskId=? AND id!=? AND accessRevision=?
+          AND verification IS NOT NULL ORDER BY rowid DESC LIMIT 1`).get(turn.taskId,turn.id,agent.accessPolicy.revision);
+        if (previous && JSON.parse(previous.verification).status!=="passed")
+          input.previousChecks=JSON.parse(previous.verification);
+        runChecks=async()=>{
+          input.verifyLaunch();
+          const expectedDigest=await verificationDigest(dir,input.signal).catch(()=>null);
+          input.verifyLaunch();
+          if (initial && initial===expectedDigest && !approval && !input.previousChecks &&
+              !/\b(?:test|tests|verify|verification|checks?|build)\b/i.test(turn.prompt)) return;
+          const receipt=db.prepare("SELECT tested FROM resident_branches WHERE taskId=?").get(turn.taskId)?.tested;
+          db.prepare("UPDATE resident_branches SET tested=NULL WHERE taskId=?").run(turn.taskId);
+          notice("Checking task changes in Docker");
+          const result=await verify({cwd:dir,expectedDigest,signal:input.signal,internet:agent.accessPolicy.internet,
+            onProgress:text=>{ input.verifyLaunch(); input.onActivity(text); }});
+          input.signal.throwIfAborted();
+          input.verifyLaunch();
+          check(["passed","blocked","failed"].includes(result?.status),"No verification result.");
+          if (result.status==="passed") {
+            check(expectedDigest && expectedDigest===await verificationDigest(dir,input.signal),"Verification inputs changed.");
+            input.verifyLaunch();
+            // Docker checks never grant delivery rights. Preserve only an
+            // independently earned Native receipt for this exact Git tree.
+            if (receipt && capture(dir,base).tree===receipt)
+              db.prepare("UPDATE resident_branches SET tested=? WHERE taskId=?").run(receipt,turn.taskId);
+          }
+          return {status:result.status,summary:redactSecrets(result.summary).slice(0,240),
+            output:redactSecrets(result.output || "").slice(-6000)};
+        };
+      }
       notice("Task base "+base.slice(0,12));
       input.runtime=projectNode(dir);
       if (input.runtime) {
@@ -1116,6 +1224,16 @@ async function perform(db, work, controller, runTurn, now, remote) {
     db.prepare(`UPDATE turns SET activity=substr(activity || char(10) || ?, -1500)
       WHERE id=? AND status='running' AND cancelled=0`).run(activity,work.turn.id);
   });
+  if (runChecks && !outcome.error && !controller.signal.aborted) {
+    const started=now();
+    try { verification=await runChecks(); }
+    catch { verification={status:"blocked",summary:"Could not verify the current worktree. Review folder access and try again.",output:""}; }
+    outcome.durationMs+=Math.max(0,now()-started);
+    if (verification && !controller.signal.aborted) {
+      preparation.push(verification.summary);
+      if (verification.status!=="passed") outcome.error=verification.summary;
+    }
+  }
   if (work.turn.permissions.files==="write" && getWorktree(db,work.turn.taskId)) {
     const active = db.prepare("SELECT cancelled,activity FROM turns WHERE id=? AND status='running'").get(work.turn.id);
     if (!active) return; // Lease takeover already recorded recovery.
@@ -1161,7 +1279,14 @@ async function perform(db, work, controller, runTurn, now, remote) {
       if (locked) db.prepare("DELETE FROM workspace_locks WHERE taskId=? AND expires=?").run(taskId,expires);
     }
   }
-  transaction(db,()=>finish(db,work.turn,outcome,now(),{checkpoint,dispatched}));
+  transaction(db,()=>{
+    if (verification) db.prepare(`UPDATE turns SET verification=? WHERE id=? AND status='running'
+      AND cancelled=0`).run(JSON.stringify(verification),work.turn.id);
+    // A model reply followed by failing tests is certain. Preserve the native
+    // binding for a repair. Never replay an interrupted provider call.
+    finish(db,work.turn,outcome,now(),{checkpoint,dispatched:dispatched && !verification});
+    if (verification?.status==="failed") repair(db,work.turn,now());
+  });
 }
 
 function finish(db,turn,{answer,error,durationMs,inputTokens,outputTokens,retryAfterMs},now,{checkpoint,dispatched=true}={}) {
@@ -1264,7 +1389,7 @@ function memoryPolicy({availableMemory,pressure},ready) {
 }
 
 // Injection points let tests run an actual worker against a temporary DB without paid calls.
-export async function runWorker(runTurn, {idleExit=false, signal, tickMs=1000, now=Date.now, availableMemory=hostMemory, remote}={}) {
+export async function runWorker(runTurn, {idleExit=false, signal, tickMs=1000, now=Date.now, availableMemory=hostMemory, remote, verify=verifyWorkspace}={}) {
   if (hostInfo().outbound) throw new Error("Outbound mode requires the supervised resident-outbound.mjs worker.");
   const db = open();
   const owner = randomUUID();
@@ -1304,7 +1429,7 @@ export async function runWorker(runTurn, {idleExit=false, signal, tickMs=1000, n
         });
         if (!work) break;
         const controller = new AbortController();
-        const task = perform(db,work,controller,runTurn,now,remote).catch(e=>{failure=e;}).finally(()=>active.delete(work.turn.id));
+        const task = perform(db,work,controller,runTurn,now,remote,verify).catch(e=>{failure=e;}).finally(()=>active.delete(work.turn.id));
         active.set(work.turn.id,{controller,task});
       }
       await sleep(tickMs);

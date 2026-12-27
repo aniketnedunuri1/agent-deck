@@ -118,14 +118,15 @@ async function selectModel(request, pinned, effort, token) {
 }
 
 function checkThread(result, previous, cwd, model, write, approval) {
-  const {thread, sandbox}=result;
+  const {thread, sandbox, runtimeWorkspaceRoots}=result;
   const safe = write
     ? sandbox?.type==="workspaceWrite" && sandbox.excludeTmpdirEnvVar===true && sandbox.excludeSlashTmp===true &&
       Array.isArray(sandbox.writableRoots) && sandbox.writableRoots.every(root=>root===cwd)
-    : sandbox?.type==="readOnly";
+    : sandbox?.type==="readOnly" && sandbox.writableRoots===undefined;
   if (!safe || sandbox.networkAccess!==false || result.approvalPolicy!==approval.approvalPolicy ||
       (approval.approvalsReviewer && result.approvalsReviewer!==approval.approvalsReviewer) ||
-      result.cwd!==cwd || thread?.cwd!==cwd || result.runtimeWorkspaceRoots?.some(root=>root!==cwd)) {
+      result.cwd!==cwd || thread?.cwd!==cwd || !Array.isArray(runtimeWorkspaceRoots) ||
+      runtimeWorkspaceRoots.length!==1 || runtimeWorkspaceRoots[0]!==cwd) {
     throw Error("Codex sandbox or workspace mismatch. No prompt was sent.");
   }
   if (result.modelProvider!=="openai" || !result.model || typeof result.model!=="string" ||
@@ -341,7 +342,7 @@ async function runSession({agent,turn,signal,onActivity,onTrace,onUsage,onTest,o
     if (workspaceRouting && workspaceRouting.chatgptAccountId!==credentials.chatgptAccountId) {
       throw Error("Codex workspace differs from the approved ChatGPT account. No prompt was sent.");
     }
-    const previous=native.open({email:account.email,workspaceName:account.workspaceName,userId});
+    const previous=native.open({email:account.email,workspaceName:account.workspaceName,userId,cwd,profile,approval});
     const pinned=turn.model || native.model;
     const {model,count}=await selectModel(request,pinned,turn.effort,credentials.accessToken);
     native.selectModel(model);
@@ -355,7 +356,7 @@ async function runSession({agent,turn,signal,onActivity,onTrace,onUsage,onTest,o
         "Codex thread unavailable. Start a fresh thread from the checkpoint.")
       : await request("thread/start",{...options,ephemeral:false,dynamicTools:checkpoint ? [checkpoint.tool] : undefined},"Cannot start a native Codex thread.");
     checkThread(result,previous,cwd,model,write,approval);
-    if (result.activePermissionProfile?.id!==profile.name || result.activePermissionProfile.extends!=null) {
+    if (result.activePermissionProfile?.id!==profile.name || result.activePermissionProfile.extends!==null) {
       throw Error("Codex did not confirm folder isolation. No prompt was sent.");
     }
     threadId=result.thread.id;

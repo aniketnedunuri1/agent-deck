@@ -230,6 +230,8 @@ function ForgeForm({ task, data, save, busy, close }: Pick<Props, "task" | "data
       className="max-h-[32dvh] min-h-28" onChange={e => setBrief(e.target.value)} />
     <div className="space-y-1 text-xs text-muted-foreground">
       {preview && <p>{preview.labels[0]}</p>}
+      {route?.access?.internet && <p>Forge can search the web and download npm packages for isolated tests.</p>}
+      {route?.access?.verify && route.permissions.files === "write" && <p>Docker checks are enabled for changed Node projects.</p>}
       {route?.writeGrant && <p>Folder only · Forge may edit, delete and test in its isolated worktree. Delivery requires separate review.</p>}
       {warning && <p role="alert" className="text-destructive">{warning}</p>}
     </div>

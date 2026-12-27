@@ -240,7 +240,8 @@ test("missed routine ticks coalesce, interrupted provider calls require manual r
 
 test("shared read-only folders overlap, one active turn per agent and thread, idle lease released", async()=>{
   const {create,send,snapshot,mutate,run} = await fixture();
-  const a = create({folder:temp}), b = create({folder:temp}), c = create({folder:temp});
+  const folder = mkdtempSync(path.join(temp,"shared-"));
+  const a = create({folder}), b = create({folder}), c = create({folder});
   const room = mutate({action:"group",name:"Review",members:[a,b]});
   send(a);
   send(room);

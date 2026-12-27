@@ -152,7 +152,7 @@ export function TaskBar({ data, task, choose, jump, busy, save, history, draftPl
     catch { toast.error("Clipboard unavailable. Select the checkpoint text to copy it."); }
   }
 
-  return <div className="flex min-w-0 shrink-0 items-center gap-1 border-b px-3 py-1.5 sm:px-5">
+  return <div className="flex min-w-0 flex-[2_1_19rem] items-center gap-1">
     {history ? <Button variant="outline" size="sm" className="min-w-0 flex-1 justify-between font-normal sm:max-w-80"
       aria-label="Task" aria-haspopup="dialog" title={task.title + " · View history"} disabled={busy} onClick={history}>
       <span className="truncate">{task.title}</span>
@@ -173,7 +173,7 @@ export function TaskBar({ data, task, choose, jump, busy, save, history, draftPl
       id: "", thread: task.thread, revision: 0, title: "", objective: "", progress: "",
       evidence: "", decisions: "", nextActions: "", latestTurnId: null, worktree: null, native: null, reasoning: "auto",
     })}><Plus />New task</Button>
-    <Button variant="ghost" size="sm" aria-label="Checkpoint" title="Checkpoint" disabled={busy} onClick={() => edit(task)}><Flag /><span className="hidden sm:inline">Checkpoint</span></Button>
+    <Button variant="ghost" size="sm" aria-label="Checkpoint" title="Checkpoint" disabled={busy} onClick={() => edit(task)}><Flag /><span className="hidden @4xl/chat:inline">Checkpoint</span></Button>
     <TaskTools draftPlan={draftPlan} key={task.id} task={task} data={data} busy={busy} save={save} />
     {editing && <Dialog open onOpenChange={open => { if (!busy && !open) edit(undefined); }}>
       <DialogContent className="max-h-[94dvh] overflow-y-auto sm:max-w-lg">

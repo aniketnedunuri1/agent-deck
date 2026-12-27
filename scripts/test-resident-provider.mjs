@@ -1,7 +1,7 @@
 import { codexHelp } from "./fixtures/codex-help.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createServer } from "node:http";
+import { fixtureServer } from "./fixtures/resident-http.mjs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
@@ -23,7 +23,7 @@ function input(provider = "compatible") {
 
 test("compatible endpoint gets bounded, thread-specific context and the selected model", async t => {
   const requests = [];
-  const server = createServer(async (req,res) => {
+  const origin = await fixtureServer(t,async (req,res) => {
     let body = "";
     for await (const chunk of req) body += chunk;
     requests.push({url:req.url, authorization:req.headers.authorization, ...JSON.parse(body)});
@@ -32,10 +32,9 @@ test("compatible endpoint gets bounded, thread-specific context and the selected
     const usage = requests.length === 1 ? {prompt_tokens:12, completion_tokens:0} : {prompt_tokens:-1, completion_tokens:"42"};
     res.end(JSON.stringify({choices:[{message:{content:"OK"}}], usage}));
   });
-  await new Promise(resolve => server.listen(0,"127.0.0.1",resolve));
   const before = process.env;
-  process.env = {...before, DECK_MODEL_URL:"http://127.0.0.1:"+server.address().port+"/v1/", DECK_MODEL_KEY:"example-key"};
-  t.after(() => { server.close(); process.env=before; });
+  process.env = {...before, DECK_MODEL_URL:origin+"/v1/", DECK_MODEL_KEY:"example-key"};
+  t.after(() => { process.env=before; });
   const data = input();
   const counts = [];
   data.onUsage = usage => counts.push(usage);

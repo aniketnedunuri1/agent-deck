@@ -1,8 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
-import { createServer } from "node:http";
-import { once } from "node:events";
+import { fixtureServer } from "./fixtures/resident-http.mjs";
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -117,13 +116,13 @@ test("outbound cancellation and provider holds preserve group order and budgets"
   }
 });
 
-test("real loopback polls run independent simulated providers and retry a lost acknowledgement",async t=>{
+test("loopback polls run independent simulated providers and retry a lost acknowledgement",async t=>{
   const {create,send,snapshot,exchangeWorker}=await fixture(t);
   const {runOutbound}=await import("./resident-outbound.mjs");
   const a=create("A"), b=create("B");
   send(a); send(b);
   let lost=false;
-  const server=createServer(async (req,res)=>{
+  const origin=await fixtureServer(t,async (req,res)=>{
     let data="";
     for await (const chunk of req) data+=chunk;
     const reply=await workerRequest(new Request("http://"+req.headers.host+req.url,{
@@ -135,12 +134,9 @@ test("real loopback polls run independent simulated providers and retry a lost a
     }
     res.writeHead(reply.status).end(await reply.text());
   });
-  server.listen(0,"127.0.0.1");
-  await once(server,"listening");
-  t.after(()=>{server.closeAllConnections();server.close();});
   const calls=[];
   const stop=new AbortController();
-  process.env.DECK_WORKER_URL="http://127.0.0.1:"+server.address().port;
+  process.env.DECK_WORKER_URL=origin;
   const runner=runOutbound({signal:stop.signal,tickMs:15,availableMemory:()=>4*1024**3,
     runTurn:async({turn,onActivity,onUsage})=>{
       calls.push(turn.agent);

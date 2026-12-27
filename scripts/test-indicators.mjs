@@ -1,12 +1,42 @@
 // Run with Node 24 or newer.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { turnSignal } from "../src/lib/server/turn-signal.ts";
+import { liveSignal, turnSignal } from "../src/lib/server/turn-signal.ts";
 import { displayState, hasUnreadReply } from "../src/lib/client.ts";
 
 const event = type => ({ type:"event_msg", payload:{type}, timestamp:"2026-12-15T15:00:00Z" });
 const call = {type:"response_item",payload:{type:"function_call",name:"request_user_input_async",call_id:"1"}};
 const result = output => ({type:"response_item",payload:{type:"function_call_output",call_id:"1",output}});
+
+test("Codex wrapped shell approvals surface on a cached scan and clear on result", () => {
+  const request = {type:"response_item", timestamp:event().timestamp, payload:{
+    type:"custom_tool_call",name:"exec",call_id:"1",
+    input:`text(await tools.exec_command({cmd:load("check"), sandbox_permissions:'require_escalated', justification:"Allow this check?"}))`
+  }};
+  const signal = turnSignal("codex",[request]);
+  const at = Date.parse(request.timestamp);
+  assert.deepEqual(liveSignal(signal,at+500),{});
+  assert.deepEqual(liveSignal(signal,at+2500),{attention:"input",approval:"Allow this check?"});
+  assert.equal(displayState({live:true,status:"running",...liveSignal(signal,at+2500)},at+2500),"input");
+  const output = {type:"response_item",payload:{type:"custom_tool_call_output",call_id:"1",output:"denied"}};
+  assert.deepEqual(turnSignal("codex",[request,output]),{});
+  assert.deepEqual(turnSignal("codex",[request,event("turn_aborted")]),{});
+  for (const input of [`tools.exec_command({cmd:"echo sandbox_permissions:'require_escalated'"})`,
+    "tools.exec_command({sandbox_permissions:'require_escalated'"]) {
+    assert.deepEqual(turnSignal("codex",[{...request,payload:{...request.payload,input}}]),{});
+  }
+});
+
+test("a response resolves only the matching permission request", () => {
+  const request = {...call,payload:{...call.payload,name:"exec_command",arguments:JSON.stringify({
+    sandbox_permissions:"require_escalated",justification:"Run check?"
+  })}};
+  const reply = call_id => ({type:"event_msg",payload:{type:"approval_response",call_id}});
+  assert.equal(turnSignal("codex",[request,reply("2")]).approval,"Run check?");
+  assert.deepEqual(turnSignal("codex",[request,reply("1")]),{});
+  assert.deepEqual(turnSignal("codex",[request,result("ok")]),{});
+  assert.equal(turnSignal("codex",[event("apply_patch_approval_request")]).attention,"input");
+});
 
 test("an async acknowledgement is not a user response", () => {
   const pending = [event("task_started"), call, result('{"accepted":true}')];

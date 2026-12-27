@@ -263,6 +263,16 @@ export function SessionDetail({
         </div>
       </header>
 
+      {displayState(s, now) === "input" && s.approval && (
+        <div role="status" className="shrink-0 border-b bg-chart-3/10 px-6 py-3 text-sm md:px-8">
+          <strong>Approval requested in terminal</strong>
+          <p className="max-h-24 overflow-y-auto wrap-anywhere">{s.approval}</p>
+          <p className="mt-1 text-xs text-muted-foreground">
+            {s.terminalId ? "Choose Open terminal to review and respond." : `Review and respond in ${s.tty || "the original terminal"}.`}
+          </p>
+        </div>
+      )}
+
       <div
         ref={scroller}
         onScroll={(e) => {

@@ -1,6 +1,6 @@
 import "server-only";
 import { createCodexMatcher } from "./session-routing";
-import { turnSignal } from "./turn-signal";
+import { liveSignal, turnSignal } from "./turn-signal";
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -129,7 +129,7 @@ async function scanProcesses(): Promise<Proc[]> {
 /* Transcript summaries (cached by mtime+size)                          */
 /* ------------------------------------------------------------------ */
 
-type Summary = Pick<Session, "attention" | "finishedAt"> & {
+type Summary = ReturnType<typeof turnSignal> & {
   sessionId: string;
   cwd?: string;
   title?: string;
@@ -378,6 +378,7 @@ async function claudeSessions(procs: Proc[], sinceMs: number): Promise<Session[]
       finishedAt: sum?.summary.finishedAt,
       attention: ["waiting_for_permission", "waiting_for_input", "needs_input"].includes(info?.status)
         ? "input" : info?.status === "error" ? "error" : sum?.summary.attention,
+      approval: info?.status === "waiting_for_permission" ? "Review the permission request in the terminal." : undefined,
       model: sum?.summary.model,
       transcript,
       live: true,
@@ -494,7 +495,7 @@ async function codexSessions(procs: Proc[], sinceMs: number, titles: Map<number,
       updatedAt: r?.mtime ?? p.startedAt,
       lastMessage: s?.lastMessage,
       lastRole: s?.lastRole,
-      attention: s?.attention,
+      ...liveSignal(s ?? {}),
       finishedAt: s?.finishedAt,
       model: s?.model,
       transcript: r?.file,

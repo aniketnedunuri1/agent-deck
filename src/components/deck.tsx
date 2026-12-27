@@ -138,9 +138,11 @@ export function Deck() {
         for (const s of list) {
           const before = prev.current.get(s.key);
           const state = displayState(s, j.scannedAt);
-          if (before && before !== state && (state === "input" || state === "error" || state === "done" ||
-            (before === "running" && state !== "running"))) {
-            const msg = state === "done" ? "Turn finished" : DISPLAY[state].label;
+          const notify = state === "input" || before === "running" ||
+            (before && (state === "error" || state === "done"));
+          if (before !== state && notify) {
+            const msg = state === "input" && s.approval ? "Approval requested in terminal" :
+              state === "done" ? "Turn finished" : DISPLAY[state].label;
             toast(`${agentInfo(s.agent).label}: ${s.title}`, { description: msg });
             if (document.hidden && "Notification" in window && Notification.permission === "granted")
               new Notification(s.title, { body: `${agentInfo(s.agent).label} ${msg}` });
@@ -626,7 +628,8 @@ function SessionList({
               {unread.has(s.key) && <span className="mr-2 inline-block size-2 rounded-full bg-emerald-500" title="Unread reply"><span className="sr-only">Unread reply </span></span>}
               {s.title}
             </strong>
-            <span>{s.lastRole === "user" && s.lastMessage ? "You: " : ""}{s.lastMessage || shortPath(s.cwd,home)}</span>
+            {state === "input" && s.approval ? <span title={s.approval}>Approval requested · {s.approval}</span> :
+              <span>{s.lastRole === "user" && s.lastMessage ? "You: " : ""}{s.lastMessage || shortPath(s.cwd,home)}</span>}
           </span>
           <span className="project" title={shortPath(s.cwd,home)}>
             <strong>{agentInfo(s.agent).label}</strong>

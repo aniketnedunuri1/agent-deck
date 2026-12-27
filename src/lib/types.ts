@@ -36,6 +36,7 @@ export type GraphAgent = {
 
 export type Session = {
   attention?: "input" | "error";
+  approval?: string;
   finishedAt?: number;
   subagents?: GraphAgent[];
   key: string;

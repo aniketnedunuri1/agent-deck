@@ -79,14 +79,17 @@ export function PermissionFields({ personal, value, change }: {
 
 export type Review = {
   operation: Extract<Action, { action: "retry" | "send" }> & { writeApproval: WriteApproval };
-  task: Task; route: string;
+  task: Task; route: string; desktopId?: string;
 };
 
 export function WriteReview({ review, busy, cancel, approve, trustAgent }: {
-  review: Review; busy: boolean; cancel: () => void; approve: (remember?: boolean) => void; trustAgent?: string;
+  review: Review; busy: boolean; cancel: () => void; approve: (remember?: boolean, extras?: Pick<Permissions, "desktop" | "direct">) => void; trustAgent?: string;
 }) {
   const { task, route, operation } = review;
   const approval = operation.writeApproval;
+  const fixed = operation.action === "retry" || !!task.native;
+  const [tools, setTools] = React.useState(!!(operation.permissions.desktop || task.native?.desktop));
+  const [direct, setDirect] = React.useState(!!(operation.permissions.direct || task.native?.direct));
   if (approval.mac) return <Dialog open onOpenChange={open => { if (!open && !busy) cancel(); }}>
     <DialogContent className="max-h-[92dvh] overflow-y-auto sm:max-w-md">
       <DialogHeader>
@@ -98,10 +101,28 @@ export function WriteReview({ review, busy, cancel, approve, trustAgent }: {
       </DialogHeader>
       <p className="text-sm wrap-anywhere">{task.title} · {approval.cwd}</p>
       <p className="max-h-[25dvh] overflow-auto rounded-lg bg-muted px-3 py-2 text-sm whitespace-pre-wrap wrap-anywhere">{approval.prompt}</p>
-      <p className="text-xs text-muted-foreground">Git tasks start in a worktree. Other folders are edited directly. Use a new task to change access.</p>
+      {review.desktopId && <div>
+        <label className="flex items-center gap-2 text-sm font-medium">
+          <input type="checkbox" disabled={busy || fixed} checked={tools} onChange={e => setTools(e.target.checked)} />
+          Desktop tools
+        </label>
+        <p className="mt-1 text-xs text-muted-foreground">Plugins can see and control your screen, browser and connected apps. This chat may appear in Codex history.</p>
+      </div>}
+      <div>
+        <label className="flex items-center gap-2 text-sm font-medium">
+          <input type="checkbox" disabled={busy || fixed || !!task.worktree} checked={direct} onChange={e => setDirect(e.target.checked)} />
+          Edit project directly
+        </label>
+        <p className="mt-1 text-xs text-muted-foreground">{direct
+          ? "Edits affect your files immediately, including uncommitted work. No automatic Docker checks."
+          : "Git edits use a separate worktree. Other folders are edited in place."}</p>
+      </div>
+      {fixed && <p className="text-xs">Start a new task to change access.</p>}
       <DialogFooter>
         <Button variant="ghost" disabled={busy} onClick={cancel}>Cancel</Button>
-        <Button disabled={busy} onClick={() => approve()}>Allow once</Button>
+        <Button disabled={busy || (tools && !review.desktopId)} onClick={() => approve(false, {
+          ...(tools && { desktop: review.desktopId }), ...(direct && { direct: true }),
+        })}>Allow once</Button>
       </DialogFooter>
     </DialogContent>
   </Dialog>;
@@ -258,13 +279,14 @@ export function CommandInbox({ agent, project, requests, tasks, busy, save, sele
       taskId: task.id, controlRevision: task.control.revision, allow })) select(undefined);
   };
   return <div className="flex shrink-0 items-center justify-between gap-2 border-b bg-muted/50 px-3 py-1.5 text-xs sm:px-5">
-    <span role="status">{requests.length === 1 ? "Command needs approval" : requests.length + " commands need approval"}</span>
-    <Button size="xs" variant="outline" onClick={() => select(requests[0].id)}><ShieldQuestion />Review commands</Button>
+    <span role="status">{requests.some(r => r.tool) ? "Approval needed" : requests.length === 1 ? "Command needs approval" : requests.length + " commands need approval"}</span>
+    <Button size="xs" variant="outline" onClick={() => select(requests[0].id)}><ShieldQuestion />{requests.some(r => r.tool) ? "Review requests" : "Review commands"}</Button>
     {request && task && <Dialog open onOpenChange={open => { if (!open && !busy) select(undefined); }}>
       <DialogContent className="max-h-[92dvh] overflow-y-auto wrap-anywhere sm:max-w-lg">
         <DialogHeader>
-          <DialogTitle>Run outside the sandbox?</DialogTitle>
-          <DialogDescription>Only approve a command you trust. It and any scripts it runs may have full access to your Mac and network.</DialogDescription>
+          <DialogTitle>{request.tool ? "Allow this tool request?" : "Run outside the sandbox?"}</DialogTitle>
+          <DialogDescription>{request.tool ? "Check the tool and its request. Only approve the action you intended." :
+            "Only approve a command you trust. It and any scripts it runs may have full access to your Mac and network."}</DialogDescription>
         </DialogHeader>
         {requests.length > 1 && <Select value={request.id} onValueChange={select} disabled={busy}>
           <SelectTrigger aria-label="Pending commands" className="w-full min-w-0 *:data-[slot=select-value]:min-w-0"><SelectValue /></SelectTrigger>

@@ -10,15 +10,15 @@ export type RuntimeSettings = {
 };
 
 export type Permissions = {
-  mac?: string;
+  mac?: string; desktop?: string; direct?: true;
   config: "personal" | "isolated";
   files: "read" | "write";
   mcp: "restricted" | "inherit";
   servers: string[];
 };
-export type Personal = { mac?: string; model: string; effort: string; servers: string[] };
-export type WriteApproval = { mac?: string; taskId: string; cwd: string; prompt: string; remember?: boolean };
-export type CommandApproval = { id: string; taskId: string; command: string; cwd: string; expires: number };
+export type Personal = { desktop?: string; mac?: string; model: string; effort: string; servers: string[] };
+export type WriteApproval = { desktop?: string; direct?: true; mac?: string; taskId: string; cwd: string; prompt: string; remember?: boolean };
+export type CommandApproval = { tool?: boolean; id: string; taskId: string; command: string; cwd: string; expires: number };
 
 export type Profile = {
   runner: Runner;
@@ -90,7 +90,7 @@ export type Task = {
   archived?: 0 | 1;
   forgeBrief?: string;
   control?: SessionControl;
-  native: { mac?: boolean; model: string; state: "ready" | "blocked"; revision: number } | null;
+  native: { desktop?: boolean; direct?: boolean; mac?: boolean; model: string; state: "ready" | "blocked"; revision: number } | null;
   worktree: { taskBranch?: string; delivery?: Delivery; review?: WorkspaceReview; cleaning?: number; path: string; base: string; diff: string; checks: string; state: string } | null;
   id: string;
   thread: string;

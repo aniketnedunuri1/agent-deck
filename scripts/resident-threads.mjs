@@ -22,10 +22,10 @@ export function installThreads(db) {
 }
 
 export function nativeState(db,taskId) {
-  const row=db.prepare("SELECT state,revision,model,binding LIKE 'mac:%' AS mac FROM native_sessions WHERE taskId=? AND state!='reset'").get(taskId);
+  const row=db.prepare("SELECT state,revision,model,binding LIKE 'mac:%' AS mac,binding LIKE 'mac:direct:%' AS direct,binding LIKE 'mac:%tools:%' AS desktop FROM native_sessions WHERE taskId=? AND state!='reset'").get(taskId);
   if (!row) return null;
-  const {mac,...session}=row;
-  return mac ? {...session,mac:true} : session;
+  const {mac,direct,desktop,...session}=row;
+  return mac ? {...session,mac:true,...(direct && {direct:true}),...(desktop && {desktop:true})} : session;
 }
 
 export function resetNative(db,taskId,revision) {
@@ -125,7 +125,9 @@ export function nativeSession(db,root,project,{turn,agent,verifyLaunch}) {
       // Final cwd may be the task's private snapshot. Bind the exact selected
       // profile and approval mode after workspace selection. An older digest
       // cannot prove either and must use the explicit checkpoint handoff.
-      binding = (turn.permissions.mac ? "mac:" : "") + digest(["workspace-v2",hostname(),home,key,email,workspaceName,userId,turn.agent,taskId,
+      const mode=turn.permissions.mac ? "mac:"+(turn.permissions.direct ? "direct:" : "")+
+        (turn.permissions.desktop ? "tools:" : "") : "";
+      binding = mode + digest(["workspace-v2",hostname(),home,key,email,workspaceName,userId,turn.agent,taskId,
         project,agent.folder,cwd,turn.provider,turn.runner,turn.model,turn.permissions,
         agent.accessPolicy,profile,approval]);
       if (saved?.threadId && saved.binding!==binding) throw Error(restart);

@@ -68,10 +68,11 @@ export function checkWrite(db,agent,project,id,account,scope) {
 }
 
 export function pendingCommands(db,thread,project,now) {
-  return db.prepare(`SELECT r.id,t.taskId,r.command,r.cwd,r.expires FROM command_reviews r
+  return db.prepare(`SELECT r.id,t.taskId,r.command,r.cwd,r.expires,
+    json_extract(t.permissions,'$.desktop') IS NOT NULL AS tool FROM command_reviews r
     JOIN turns t ON t.id=r.turnId JOIN tasks k ON k.id=t.taskId
     WHERE t.thread=? AND k.project=? AND t.status='running' AND t.cancelled=0
-      AND r.allowed IS NULL AND r.expires>? ORDER BY r.expires`).all(thread,project,now);
+      AND r.allowed IS NULL AND r.expires>? ORDER BY r.expires`).all(thread,project,now).map(({tool,...r})=>tool ? {...r,tool:true} : r);
 }
 
 export function decideCommand(db,body,now) {
@@ -90,7 +91,7 @@ export function decideCommand(db,body,now) {
 
 // One pending RPC per turn. No decision survives cancellation, takeover,
 // lease expiry, a dead CLI or a worker restart. Never store a reusable rule.
-export async function requestCommand(db,input,{command,cwd,signal},now) {
+export async function requestCommand(db,input,{command,cwd,signal},now,tool=false) {
   const {turn,verifyLaunch}=input;
   verifyLaunch();
   signal.throwIfAborted();
@@ -106,8 +107,9 @@ export async function requestCommand(db,input,{command,cwd,signal},now) {
   // A command string alone does not bind the script it invokes. Invalidate
   // consent if the reviewable files change while the inbox is open.
   const workspace=db.prepare("SELECT base FROM resident_worktrees WHERE taskId=? AND path=?").get(turn.taskId,cwd);
-  if (!workspace) return false;
+  if (tool ? !turn.permissions.desktop : !workspace) return false;
   function currentTree() {
+    if (tool) return "tool";
     try { return capture(cwd,workspace.base).tree; }
     catch { input.onActivity("Command denied because workspace contents could not be verified"); }
   }

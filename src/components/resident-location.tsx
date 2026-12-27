@@ -89,6 +89,7 @@ export function TaskLocation({ task, project, write }: { task: Task; project: st
     }
   }
 
+  if (task.native?.direct) return <span className="px-2 text-xs">Editing project directly</span>;
   if (!git) return task.worktree ? <span role="status" className="truncate px-2 text-xs text-muted-foreground">
     {git === undefined ? "Checking worktree…" : "Worktree unavailable"}
   </span> : null;

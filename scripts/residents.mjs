@@ -14,7 +14,7 @@ import { verificationDigest, verifyWorkspace } from "./resident-verification.mjs
 import { managedWorkspace, validatePrimary, checkProject, installProjects, grantProject, revokeProject, projectsFor, selectedProject } from "./resident-projects.mjs";
 import { installThreads, accountKey, checkNative, nativeSession, nativeState, resetNative, blockNative } from "./resident-threads.mjs";
 import { restricted, permissions, verifyPermissions } from "./resident-permissions.mjs";
-import { redactSecrets, personalDefaults, macPermissions } from "./resident-codex.mjs";
+import { redactSecrets, personalDefaults, macPermissions, desktopProfileFor } from "./resident-codex.mjs";
 import { projectNode } from "./resident-node.mjs";
 import { prepareDependencies } from "./resident-dependencies.mjs";
 import { initWorktrees, prepareWorktree, validateWorktree, getWorktree, finishWorktree } from "./resident-worktree.mjs";
@@ -488,6 +488,11 @@ function statusText(db, thread, taskId, project) {
     !task.latestTurnId && "No completed replies yet."].filter(Boolean).join("\n\n");
 }
 
+function directBusy(db,project) {
+  return db.prepare(`SELECT 1 FROM turns t JOIN tasks k ON t.taskId=k.id WHERE k.project=?
+    AND t.status IN ('queued','running') AND json_extract(t.permissions,'$.direct')=1`).get(project);
+}
+
 function enqueue(db, thread, members, prompt, source, now, request=randomUUID(), requestedTask, options={}, retry) {
   const taskId = taskForSend(db,thread,requestedTask,options.project);
   if (source!=="routine" || retry) check(!db.prepare("SELECT 1 FROM workspace_locks WHERE taskId=? AND expires>?").get(taskId,now),
@@ -549,8 +554,16 @@ function enqueue(db, thread, members, prompt, source, now, request=randomUUID(),
         !options.writeApproval.remember && options.writeGrant===undefined && !options.prApproval &&
         ["send","retry"].includes(options.action),"Review Mac access for this message.");
       scope.mac=macPermissions(options.permissions.mac).id;
+      const {desktop,direct}=options.permissions;
+      check(options.writeApproval.desktop===desktop && options.writeApproval.direct===direct,
+        "Review desktop tools and direct edits for this message.");
+      if (desktop) scope.desktop=desktopProfileFor(desktop).id;
+      if (direct) {
+        check(direct===true && !getWorktree(db,taskId),"Start a new task to edit the project directly.");
+        scope.direct=true;
+      }
     }
-    if (session) check(!!session.mac===!!scope.mac,"Start a new task to change Mac access.");
+    if (session) check(!!session.mac===!!scope.mac && !!session.direct===!!scope.direct && !!session.desktop===!!scope.desktop,"Start a new task to change Mac access.");
     if (retry) verifyPermissions(scope,savedScope(retry));
     verifyPermissions(scope,options.permissions);
     checkServers(scope);
@@ -559,6 +572,12 @@ function enqueue(db, thread, members, prompt, source, now, request=randomUUID(),
     if (!cloud && profile.provider==="codex") checkProject(db,agent,thread===agent ? project : profile.folder,dataDir);
     if (access) check((options.accessRevision ?? 0)===access.revision && (!retry || retry.accessRevision===access.revision),
       "Folder permissions changed. Review the folder and send a new message.");
+    if (scope.direct) {
+      check(!directBusy(db,project) && !db.prepare("SELECT 1 FROM workspace_locks WHERE project=? AND expires>?").get(project,now),
+        "Wait for the active direct edit or workspace operation to finish.");
+      check(!db.prepare("SELECT 1 FROM turns WHERE taskId=? AND status IN ('queued','running')").get(taskId),
+        "Wait for pending work before starting a direct edit.");
+    }
     if (assignment) check((options.writeGrant ?? null)===assignment.writeGrant && !options.writeApproval,
       "Use the reviewed Forge project approval.");
     if (options.writeGrant!==undefined) {
@@ -623,6 +642,7 @@ function apply(db, body, now) {
     body.grant=activeGrant(db,thread,project,accountKey);
     if (body.grant) checkWrite(db,thread,project,body.grant,accountKey(),
       effective(db,JSON.parse(agent.profile),thread,thread,"user",taskId).scope);
+    if (action!=="cancelWorkspaceReview") check(!directBusy(db,project),"Wait for direct edits to finish.");
     if (action==="cancelWorkspaceReview") {
       check(typeof body.decision==="string" && db.prepare(`UPDATE resident_branches SET review=NULL
         WHERE taskId=? AND json_extract(review,'$.id')=? AND json_extract(review,'$.review.request')=?`)
@@ -983,6 +1003,11 @@ function verifyLaunch(db,agent,row) {
     check(!cloud && !row.writeGrant && !row.prUpdate && !expected.assignment && row.thread===row.agent &&
       row.source==="user" && expected.runner==="native","Mac access requires a reviewed direct message.");
     expected.scope.mac=macPermissions(scope.mac).id;
+    if (scope.desktop) expected.scope.desktop=desktopProfileFor(scope.desktop).id;
+    if (scope.direct) {
+      check(!getWorktree(db,row.taskId),"A task worktree already exists. Start a new task.");
+      expected.scope.direct=true;
+    }
   }
   verifyPermissions(scope,expected.scope);
   check(row.runner===expected.runner,"Session runner changed.");
@@ -1125,7 +1150,7 @@ async function perform(db, work, controller, runTurn, now, remote, verify) {
       input.onActivity(text);
       preparation.push(text);
     }
-    const plainFolder=turn.permissions.mac && !getWorktree(db,turn.taskId) &&
+    const plainFolder=turn.permissions.direct || turn.permissions.mac && !getWorktree(db,turn.taskId) &&
       !statSync(/* turbopackIgnore: true */ path.join(project,".git"),{throwIfNoEntry:false});
     if (turn.permissions.files==="write" && !plainFolder) {
       agent.folder = prepareWorktree(db,turn.taskId,project,dataDir,notice,true);
@@ -1223,6 +1248,7 @@ async function perform(db, work, controller, runTurn, now, remote, verify) {
           saveTrace.run(trace,turn.id);
         };
       }
+      if (turn.permissions.desktop) input.requestTool=request=>requestCommand(db,input,request,now,true);
       if (turn.permissions.files==="write" && !turn.permissions.mac) {
         input.folderOnly=!!db.prepare(`SELECT 1 FROM folder_limits l JOIN write_grants g ON l.grantId=g.id
           WHERE g.agent=? AND g.project=?`).get(turn.agent,project);

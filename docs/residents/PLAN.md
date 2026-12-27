@@ -101,6 +101,11 @@ Implemented on `feature/resident-permissions` from `a200706` after PR #11. See t
 - [x] Offer [Mac access](README.md#mac-access) on new local Native Codex tasks, with a separate review per message and automatic Codex escalation review. Keep other providers, existing sessions and background work separate.
 - [x] Verify profile drift, unexpected roots, resume and non-transfer of approvals. Check the real runtime without sending a model prompt.
 
+### Step 6.6 — Desktop tools and direct project editing
+
+- [x] Add independent, task-bound options to the per-message Mac review for local Native Codex agents. Check the signed-in workspace and decline unsupported tool approvals.
+- [x] Test review, resume, config drift, direct checkout selection and desktop/mobile controls.
+
 ### Step 7 — Verify an always-on private host
 
 - [ ] Select a private host and persistent disk with the operator. After deployment approval, configure the [two supervised services](README.md#supervised-outbound-worker), private access and backups.
@@ -130,6 +135,8 @@ Implemented on `feature/resident-permissions` from `a200706` after PR #11. See t
 - Before editing, read AGENTS.md and relevant node_modules/next/dist/docs guides. The worktree contains previous uncommitted changes, including unrelated edits in shared files. Review git status and diffs. Do not reset, blanket-stage or overwrite them.
 
 ## Resume here
+
+**Step 6.6** — CLI 0.180.0 reported browser, computer and connected app tools in an ephemeral thread using the personal profile. The real CLI required a complete transport definition even for the disabled Motion server. Offline Docker tests, production build, TypeScript, lint, packaged startup and Chromium at 1280 and 375 passed. No live model turn or external action was attempted. Confirm live tool use separately with a user-selected test. See [Mac access](README.md#mac-access) for scope and limits.
 
 **Step 6.5** — On macOS, CLI 0.180.0 confirmed the named personal profile, expected writable roots, network mode and automatic reviewer in an unsigned-in offline thread. No model turn was started. Simulated tests covered first use, resume, policy changes and rejection of broadened roots. The full offline Docker suite, production build, TypeScript, targeted lint and the 1280/375 Chromium permission checks passed. Mac access covers Codex filesystem and shell networking. App tools, publishing and unsupported interactive requests retain separate restrictions.
 

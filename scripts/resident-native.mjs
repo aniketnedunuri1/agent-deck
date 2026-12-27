@@ -6,7 +6,7 @@ import { realpathSync } from "node:fs";
 import { commandKind, ProviderLimitError } from "./agent-runner.mjs";
 import { prepareSkills } from "./resident-skills.mjs";
 import { taskCheckpoint } from "./resident-checkpoint.mjs";
-import { redactSecrets, taskPermissions, macPermissions } from "./resident-codex.mjs";
+import { desktopProfileFor, redactSecrets, taskPermissions, macPermissions } from "./resident-codex.mjs";
 
 const disconnected = "Codex App Server disconnected. Review the task before retrying.";
 const login = "Native Codex requires an active ChatGPT CLI login. Renew it on the worker.";
@@ -195,6 +195,7 @@ function traceItem(item,completed,cwd,credentials) {
 
 function itemActivity(item,completed,onActivity,onTest,cwd) {
   switch (item?.type) {
+    case "mcpToolCall": onActivity(completed ? "Tool finished" : "Using a tool"); break;
     case "contextCompaction": onActivity(completed ? "Context compacted" : "Compacting context"); break;
     case "reasoning": if (!completed) onActivity("Thinking"); break;
     case "fileChange": if (!completed) onActivity("Editing files"); break;
@@ -219,13 +220,15 @@ export async function runNative(input) {
     turn.thread===agent.id && agent.permissions.config==="personal";
   input.signal.throwIfAborted();
   input.verifyLaunch();
-  if (input.native.home && (agent.permissions.mac ? path.join(input.native.home,".codex")!==env.CODEX_HOME : input.native.home!==env.HOME)) throw Error("Invalid native session home.");
+  const desktop=agent.permissions.desktop && desktopProfileFor(agent.permissions.desktop);
+  if (desktop && (!agent.permissions.mac || turn.permissions?.desktop!==desktop.id)) throw Error("Invalid desktop session.");
+  if (input.native.home && (agent.permissions.mac ? (desktop?.home ?? path.join(input.native.home,".codex"))!==env.CODEX_HOME : input.native.home!==env.HOME)) throw Error("Invalid native session home.");
   const skills=input.native.home ? prepareSkills(input.native.home,enabled,turn.prompt ?? "") : {inputs:[],clear(){}};
   try { return await runSession(input,skills); }
   finally { skills.clear(); }
 }
 
-async function runSession({agent,turn,signal,onActivity,onTrace,onUsage,onTest,onCheckpoint,requestCommand,folderOnly,runtime,verifyLaunch,native,env,flags,prompt},skills) {
+async function runSession({agent,turn,signal,onActivity,onTrace,onUsage,onTest,onCheckpoint,requestCommand,requestTool,folderOnly,runtime,verifyLaunch,native,env,flags,prompt},skills) {
   signal.throwIfAborted();
   verifyLaunch();
   const cwd = agent.folder;
@@ -241,7 +244,8 @@ async function runSession({agent,turn,signal,onActivity,onTrace,onUsage,onTest,o
   if (approval.approvalsReviewer) args.push("-c","approvals_reviewer="+JSON.stringify(approval.approvalsReviewer));
   const profile=mac || taskPermissions(cwd,write,runtime,skills.root);
   args.push(...profile.flags);
-  const child=spawn("codex",args,{cwd:env.HOME,env,detached:true,stdio:["pipe","pipe","ignore"]});
+  const desktop=!!agent.permissions.desktop;
+  const child=spawn("codex",args,{cwd:desktop ? native.home : env.HOME,env,detached:true,stdio:["pipe","pipe","ignore"]});
   const closed=new Promise(resolve=>child.once("close",resolve));
   child.on("error",()=>child.stdout.destroy());
   child.stdin.on("error",()=>child.stdout.destroy());
@@ -271,7 +275,7 @@ async function runSession({agent,turn,signal,onActivity,onTrace,onUsage,onTest,o
     escalation=setTimeout(()=>kill("SIGKILL"),1500);
   };
   signal.addEventListener("abort",stop,{once:true});
-  const startup=setTimeout(stop,30000);
+  const startup=setTimeout(stop,desktop ? 90000 : 30000);
   const stream=messages(child.stdout);
   async function receive() {
     for (;;) {
@@ -284,6 +288,30 @@ async function runSession({agent,turn,signal,onActivity,onTrace,onUsage,onTest,o
           send({id:message.id,result});
           if (result.success) update("Checkpoint staged");
           continue;
+        }
+        if (desktop && turnId && requestTool && message.method==="mcpServer/elicitation/request" &&
+            !reviewed.has(message.id)) {
+          reviewed.add(message.id);
+          const p=message.params, schema=p?.requestedSchema, text=p?.message;
+          if (p?.threadId===threadId && p.turnId===turnId && p.mode==="form" &&
+              (p.environmentId==null || p.environmentId==="local") &&
+              typeof p.serverName==="string" && /^[\w.-]{1,100}$/.test(p.serverName) &&
+              schema?.type==="object" && schema.properties && !Object.keys(schema.properties).length &&
+              !schema.required?.length && typeof text==="string" && text.trim() && text.length<=1500 &&
+              !/[\p{Cc}\p{Cf}]/u.test(text.replaceAll("\n","")) &&
+              !text.includes(credentials.accessToken) && !text.includes(credentials.chatgptAccountId) &&
+              redactSecrets(text)===text) {
+            verifyLaunch();
+            update("Waiting for tool approval");
+            const accepted=await requestTool({command:p.serverName+"\n"+text,cwd,signal:reviewSignal});
+            reviewSignal.throwIfAborted();
+            verifyLaunch();
+            if (accepted===true) {
+              send({id:message.id,result:{action:"accept",content:{},_meta:null}});
+              update("Tool approved once");
+              continue;
+            }
+          }
         }
         if (review && turnId && message.method==="item/commandExecution/requestApproval" &&
             !reviewed.has(message.id) && reviewable(message,threadId,turnId,cwd,credentials.accessToken)) {
@@ -342,11 +370,13 @@ async function runSession({agent,turn,signal,onActivity,onTrace,onUsage,onTest,o
     send({method:"initialized",params:{}});
     verifyLaunch();
     credentials=native.credentials();
-    const auth=await request("account/login/start",{type:"chatgptAuthTokens",...credentials},loginProtocol);
-    if (auth.type!=="chatgptAuthTokens") throw Error(loginProtocol);
+    if (!desktop) {
+      const auth=await request("account/login/start",{type:"chatgptAuthTokens",...credentials},loginProtocol);
+      if (auth.type!=="chatgptAuthTokens") throw Error(loginProtocol);
+    }
     const {account,userId,workspaceRouting}=await request("account/read",{refreshToken:false},accountCheck);
     if (account?.type!=="chatgpt") throw Error(login);
-    if (workspaceRouting && workspaceRouting.chatgptAccountId!==credentials.chatgptAccountId) {
+    if ((desktop || workspaceRouting) && workspaceRouting?.chatgptAccountId!==credentials.chatgptAccountId) {
       throw Error("Codex workspace differs from the approved ChatGPT account. No prompt was sent.");
     }
     const previous=native.open({email:account.email,workspaceName:account.workspaceName,userId,cwd,profile,approval});

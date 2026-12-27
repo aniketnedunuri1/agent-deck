@@ -780,3 +780,52 @@ test("personal Mac access fails closed on policy drift and unexpected sandbox ro
   assert.match(f.latest().error,/sandbox or workspace mismatch/);
   assert.equal(f.calls("turn/start").length,0);
 });
+
+test("desktop tools and direct edits require explicit review and stay bound to one task",async t=>{
+  const f=await personalFixture(t);
+  mkdirSync(join(f.folder,".git"));
+  const draft=join(f.folder,"uncommitted.txt");
+  writeFileSync(draft,"keep me");
+  const extras={desktop:f.state().personal.desktop,direct:true};
+  const permissions={...restricted,files:"write",config:"personal",mac:f.approval.mac,...extras};
+  const writeApproval={...f.approval,...extras};
+  assert.throws(()=>f.ask({permissions}),/Review desktop/);
+  f.mode({mode:"desktop"});
+  f.ask({permissions,writeApproval});
+  assert.throws(()=>f.ask({permissions,writeApproval}),/Wait|pending|queued/);
+  await f.run(async until=>{
+    await until(()=>f.state().approvals.length);
+    const [request]=f.state().approvals;
+    assert.equal(request.tool,true);
+    const decision={action:"decideCommand",id:request.id,thread:f.thread,taskId:f.task().id,
+      controlRevision:f.task().control.revision,project:f.folder,allow:true};
+    f.mutate(decision);
+    assert.throws(()=>f.mutate(decision),/expired/);
+  });
+  assert.equal(f.latest().status,"completed",f.latest().error);
+  assert.equal(f.calls("account/login/start").length,0);
+  assert.equal(f.calls("turn/start")[0].params.cwd,f.folder);
+  assert.equal(readFileSync(draft,"utf8"),"keep me");
+  assert.ok(f.calls("spawn")[0].args.includes("computer_use"));
+  assert.equal(f.calls(undefined).find(x=>x.id==="desktop")?.result.action,"accept");
+  assert.equal(f.task().native.direct,true);
+  assert.equal(f.task().native.desktop,true);
+  assert.equal(f.task().worktree,null);
+  assert.throws(()=>f.ask(),/new task/);
+  f.mode({});
+  f.ask({permissions,writeApproval});
+  await f.run();
+  assert.equal(f.latest().status,"completed",f.latest().error);
+  assert.equal(f.calls("thread/resume").length,1);
+});
+
+test("desktop configuration changes block launch",async t=>{
+  const f=await personalFixture(t);
+  const desktop=f.state().personal.desktop;
+  f.ask({permissions:{...restricted,files:"write",config:"personal",mac:f.approval.mac,desktop},
+    writeApproval:{...f.approval,desktop}});
+  writeFileSync(f.config,f.settings+'\n[plugins.fixture]\nenabled=true\n');
+  await f.run();
+  assert.equal(f.calls("turn/start").length,0);
+  assert.equal(f.latest().status,"failed");
+});

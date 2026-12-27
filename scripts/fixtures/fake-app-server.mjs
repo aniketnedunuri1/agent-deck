@@ -170,6 +170,12 @@ for await (const line of createInterface({input:process.stdin})) {
         complete();
         break;
       }
+      if (mode==="desktop") {
+        approvals.add("desktop");
+        send({method:"mcpServer/elicitation/request",id:"desktop",params:{threadId,turnId,mode:"form",
+          serverName:"codex_apps",message:"Use calendar?",requestedSchema:{type:"object",properties:{}}}});
+        break;
+      }
       if (mode==="command" || mode==="commandDisconnect" || mode==="unsafeCommand") {
         approvals.add("cmd");
         send({method:"item/commandExecution/requestApproval",id:"cmd",

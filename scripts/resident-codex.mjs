@@ -53,7 +53,7 @@ function settings() {
     const digest = createHash("sha256").update(entry.url).digest("hex").slice(0,16);
     servers.set(name+"/read_status@"+digest, entry.url);
   }
-  return {model, effort, servers, mac:macProfile(config)};
+  return {model, effort, servers, mac:macProfile(config), desktop:desktopProfile(config)};
 }
 
 // Project only the configured sandbox. Never pass the user's config file,
@@ -91,9 +91,29 @@ export function macPermissions(id) {
   return profile;
 }
 
+// A tools-enabled thread uses Codex's own signed-in home. Respect disabled
+// features and plugin permissions, but never start unrelated standalone MCPs.
+function desktopProfile(config) {
+  const names=Object.keys(config.mcp_servers ?? {}).sort();
+  if (names.some(name=>!/^[a-zA-Z0-9_-]{1,100}$/.test(name))) return;
+  const features=["apps","plugins","browser_use","computer_use"];
+  const flags=["-c","notify=[]",...names.flatMap(name=>["-c","mcp_servers."+name+".enabled=false"])];
+  const settings=[home(),config.plugins,config.marketplaces,config.apps,config.features,names];
+  for (const name of features) {
+    if (config.features?.[name]!==false) flags.push("--enable",name);
+  }
+  return {id:createHash("sha256").update(JSON.stringify(settings)).digest("hex"),home:home(),flags};
+}
+
+export function desktopProfileFor(id) {
+  const profile=settings().desktop;
+  if (!profile || profile.id!==id) throw Error("Desktop tools changed. Review the current settings in a new task.");
+  return profile;
+}
+
 export function personalDefaults() {
-  const {model, effort, servers,mac} = settings();
-  return {model, effort, servers:[...servers.keys()].sort(),...(mac && {mac:mac.id})};
+  const {model, effort, servers,mac,desktop} = settings();
+  return {model, effort, servers:[...servers.keys()].sort(),...(mac && {mac:mac.id,desktop:desktop?.id})};
 }
 
 // --ignore-user-config leaves project layers eligible. Reject them before
@@ -109,6 +129,12 @@ export function checkCodexWorkspace(cwd, permissions) {
       let layer;
       try { layer = lstatSync(/* turbopackIgnore: true */ file, {throwIfNoEntry:false}); }
       catch { throw Error("Cannot inspect Codex workspace configuration. Check worker access to project and ancestor folders."); }
+      // The Deck checkout contains this one static, inert registry entry.
+      // Reject other project settings, including parent layers and symlinks.
+      if (layer && permissions?.direct && current===dir && layer.isFile() && layer.size<128 &&
+          realpathSync(/* turbopackIgnore: true */ file)===file &&
+          readFileSync(/* turbopackIgnore: true */ file,"utf8").trim()===
+            '[mcp_servers.motion]\ntype = "http"\nurl = "https://mcp.motion.dev"') continue;
       if (layer) throw Error("Project .codex/config.toml layers cannot be safely inherited. Choose a clean workspace.");
     }
     if (current === path.dirname(current)) break;

@@ -605,7 +605,7 @@ function Conversation({ history, terminal, setTerminal, data, current, task, cho
       return void save({ ...operation, writeGrant: data.writeGrant });
     }
     const writeApproval = { mac: turn.permissions.mac, taskId: target.id, cwd: data.project ?? agent.folder, prompt: turn.prompt };
-    setReview({ operation: { ...operation, writeApproval }, task: target, route: describeRoute(turn, turn.effort, turn.reason) });
+    setReview({ desktopId: turn.permissions.desktop, operation: { ...operation, writeApproval }, task: target, route: describeRoute(turn, turn.effort, turn.reason) });
   }
 
   async function submit(operation: Extract<Action, { action: "retry" | "send" }>, lookup = false) {
@@ -638,7 +638,7 @@ function Conversation({ history, terminal, setTerminal, data, current, task, cho
         return;
       }
       if (writeGrant) return submit({ ...operation, writeGrant });
-      return setReview({ operation: { ...operation, writeApproval }, task, route: preview.labels[0] });
+      return setReview({ desktopId: data.personal?.desktop, operation: { ...operation, writeApproval }, task, route: preview.labels[0] });
     }
     await submit(operation, lookup);
   }
@@ -818,7 +818,7 @@ function Conversation({ history, terminal, setTerminal, data, current, task, cho
                     <span className="shrink-0">{mac ? "· Mac access" : permissions.files === "write" ? "· Review first" : "· Read only"}</span>}
               </span>}
             {access?.internet && <span title="Web search and npm downloads enabled" aria-label="Internet enabled" role="img"><Globe className="size-3.5" /></span>}
-            {access?.verify && permissions.files === "write" && <span title="Automatic Docker tests enabled" aria-label="Automatic tests enabled" role="img"><FlaskConical className="size-3.5" /></span>}
+            {!task.native?.direct && access?.verify && permissions.files === "write" && <span title="Automatic Docker tests enabled" aria-label="Automatic tests enabled" role="img"><FlaskConical className="size-3.5" /></span>}
             <span className="ml-auto hidden shrink-0 font-mono @lg:inline" title={agent.dailyLimit === null ? "Runs today (UTC) · No daily limit" : "Runs used today (UTC)"}>
               {agent.runsToday}{agent.dailyLimit === null ? (agent.runsToday === 1 ? " run" : " runs") : "/" + agent.dailyLimit} today
             </span>
@@ -842,7 +842,10 @@ function Conversation({ history, terminal, setTerminal, data, current, task, cho
     {review && <WriteReview review={review} busy={busy} cancel={() => setReview(undefined)}
       trustAgent={!review.operation.permissions.mac && agent?.runner === "native" && permissions.files === "write" && data.personal &&
         !helpers.has(review.task.id) && review.operation.runner === "native" ? agent.name : undefined}
-      approve={remember => void submit(remember
+      approve={(remember, extras) => void submit(extras
+        ? { ...review.operation, permissions: { ...review.operation.permissions, ...extras },
+          writeApproval: { ...review.operation.writeApproval, ...extras } }
+        : remember
         ? { ...review.operation, writeApproval: { ...review.operation.writeApproval, remember } }
         : review.operation)} />}
   </section>;

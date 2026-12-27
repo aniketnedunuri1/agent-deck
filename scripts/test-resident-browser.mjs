@@ -19,7 +19,7 @@ const turn={id:"failed",taskId:task.id,thread:agent.id,agent:agent.id,permission
   sequence:1,local:0,model:agent.model,effort:"medium",reason:"Review",error:"Check failed",
   durationMs:1500,inputTokens:null,outputTokens:null,rating:null,
   activity:"Checking",createdAt:Date.now(),verification:{status:"failed",summary:"Check failed",output:"fixture"}};
-const data={personal:{mac:"a".repeat(64),model:agent.model,effort:"medium",servers:[]},agents:[agent],
+const data={personal:{desktop:"b".repeat(64),mac:"a".repeat(64),model:agent.model,effort:"medium",servers:[]},agents:[agent],
   settings:{provider:"codex",model:agent.model,cliOnly:true,maxConcurrent:2},
   host:{name:"Fixture",outbound:false,links:[]},project:folder,tasks:[task],rooms:[],delegations:[],turns:[turn],
   facts:[],capacity:{running:0,queued:0,memoryLimited:false},online:true,expected:false,
@@ -73,6 +73,11 @@ try {
     await button("Send message").click();
     const review=page.getByRole("dialog",{name:"Use Mac access for this message?"});
     await review.waitFor();
+    for (const name of ["Desktop tools","Edit project directly"]) {
+      const option=review.getByRole("checkbox",{name});
+      assert.equal(await option.isChecked(),false);
+      await option.check();
+    }
     assert.equal(await review.getByRole("button",{name:"Allow once"}).isVisible(),true);
     assert.equal(await button("Trust this project").count(),0);
     await review.getByRole("button",{name:"Cancel"}).click();

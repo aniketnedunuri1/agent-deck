@@ -219,3 +219,14 @@ test("browser scripts run inside the offline Chromium image with no host browser
   assert.deepEqual(calls.at(-2).slice(-3),["npm","run","test:browser"]);
   assert.ok(!calls.flat().some(arg=>arg.includes("--no-sandbox")));
 });
+
+test("an offline peer conflict points to project dependencies and stops before tests",async t=>{
+  const {calls,verify,setResponse} = fixture(t);
+  setResponse(args=>args.includes("ci")
+    ? {code:1,output:"npm warn ERESOLVE overriding peer dependency\nnpm error code ENOTCACHED"}
+    : {code:0,output:""});
+  const result = await verify();
+  assert.equal(result.status,"blocked");
+  assert.match(result.summary,/conflicting dependency versions/);
+  assert.ok(!calls.some(args=>args.includes("test")));
+});

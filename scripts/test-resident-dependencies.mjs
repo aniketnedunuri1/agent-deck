@@ -113,3 +113,18 @@ test("offline npm restores a disposable cached tarball without project config or
   assert.match(await run(),/Installed offline/);
   assert.deepEqual(JSON.parse(readFileSync(join(target,"sample/package.json"))),pkg);
 });
+
+test("Deck resolves its locked peers offline without cached metadata or legacy peer mode",async t=>{
+  const {root,dir,file,run,target} = fixture(t);
+  const pkg = JSON.parse(readFileSync(new URL("../package.json",import.meta.url)));
+  const lock = readFileSync(new URL("../package-lock.json",import.meta.url),"utf8");
+  file(join(dir,"package.json"),pkg);
+  file(join(dir,"package-lock.json"),lock);
+  // Existing empty modules exercise the setup guard without copying real packages.
+  mkdirSync(target);
+  assert.match(await run(),/preserved/);
+  execFileSync("npm",["ci","--dry-run","--offline","--strict-peer-deps","--no-legacy-peer-deps",
+    "--ignore-scripts","--no-audit","--no-fund","--cache="+join(root,"empty-cache")],{cwd:dir});
+  file(join(dir,"package.json"),{...pkg,overrides:{...pkg.overrides,other:"file:../other"}});
+  assert.match(await run(),/skipped/);
+});

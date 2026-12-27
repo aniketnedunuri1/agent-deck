@@ -253,6 +253,12 @@ export async function verifyWorkspace({cwd,signal,expectedDigest,onProgress=()=>
       active.throwIfAborted();
       if (check.code === null || check.code === 125 || check.code === 137) return blocked(message);
       output = clean(output+"\n"+label+"\n"+check.output);
+      if (check.code !== 0 && label === "npm ci" && /ENOTCACHED/i.test(check.output)) {
+        const summary = /ERESOLVE|peer dependency/i.test(check.output)
+          ? "Offline install blocked. Check conflicting dependency versions in package.json."
+          : "Offline install blocked. Check the lockfile and cached npm packages.";
+        return {status:"blocked",summary,output};
+      }
       if (check.code !== 0 && /listen EPERM|No usable sandbox|Failed to move to new namespace|ENOTCACHED|browserType\.launch:.*doesn.t exist/i.test(check.output))
         return {status:"blocked",summary:label+" needs a working isolated runtime. Review the worker image.",output};
       if (check.code !== 0) return {status:"failed",summary:label+" failed (exit "+check.code+").",output};

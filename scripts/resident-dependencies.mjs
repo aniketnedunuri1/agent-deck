@@ -28,8 +28,20 @@ function json(raw) {
   try { return JSON.parse(raw); } catch { return null; }
 }
 
+// Next's flat config adapts these plugins to ESLint 10. Only allow the
+// reviewed peer references, never arbitrary override targets or sources.
+const nextPeers = {
+  "eslint-config-next@16.5.0": {
+    "eslint-plugin-import@2.32.0": {eslint:"$eslint"},
+    "eslint-plugin-jsx-a11y@6.10.2": {eslint:"$eslint"},
+    "eslint-plugin-react@7.37.5": {eslint:"$eslint"},
+  },
+};
+
 function supported(pkg,lock) {
-  if (!pkg || typeof pkg!=="object" || pkg.workspaces || pkg.overrides || ![2,3].includes(lock?.lockfileVersion) ||
+  if (!pkg || typeof pkg!=="object" || pkg.workspaces ||
+      (pkg.overrides && (pkg.devDependencies?.eslint!=="^10" || !isDeepStrictEqual(pkg.overrides,nextPeers))) ||
+      ![2,3].includes(lock?.lockfileVersion) ||
       !lock.packages?.[""] || sections.some(key=>!isDeepStrictEqual(pkg[key],lock.packages[""][key]))) return false;
   for (const [name,entry] of Object.entries(lock.packages)) {
     if (!entry || typeof entry!=="object" || entry.link) return false;
@@ -130,6 +142,7 @@ async function offline(node,stage,manifest,lock,signal) {
     await copyFile(source,join(cache,file),clone);
   }
   const pkg = Object.fromEntries(sections.map(key=>[key,manifest[key]]));
+  if (manifest.overrides) pkg.overrides = manifest.overrides;
   await writeFile(join(stage,"package.json"),JSON.stringify(pkg));
   await writeFile(join(stage,"package-lock.json"),JSON.stringify({lockfileVersion:3,packages:lock.packages}));
   await run(node,[npm,"ci","--offline","--ignore-scripts","--no-audit","--no-fund","--include=dev",

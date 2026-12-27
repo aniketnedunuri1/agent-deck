@@ -137,9 +137,10 @@ export function jobActivity(job, save, history) {
   };
 }
 
+const limitMessage = "Provider quota or rate limit reached. Check usage before retrying.";
 export class ProviderLimitError extends Error {
   constructor(retryAfterMs) {
-    super("Provider quota or rate limit reached. Check usage before retrying.");
+    super(limitMessage);
     this.code = "PROVIDER_LIMIT";
     if (Number.isSafeInteger(retryAfterMs) && retryAfterMs > 0) this.retryAfterMs = retryAfterMs;
   }
@@ -153,6 +154,35 @@ function quotaFailure(text) {
     || /\b(?:usage|rate)[ _-]limit[ _-](?:reached|exceeded|error)\b/i.test(text)
     || /\b(?:hit|reached|exceeded) (?:your |the )?(?:claude |codex )?(?:usage|rate|session) limit\b/i.test(text)
     || /\byou['’]ve hit your (?:claude |codex )?limit\b/i.test(text);
+}
+
+// Only fixed messages may leave the CLI boundary. Both stderr and JSON
+// diagnostics can contain private paths, prompt text or credentials.
+const codexFailures = {
+  login:"Login required. Check the worker Codex account.",
+  model:"Codex rejected the model or reasoning effort. Check support for the selected account.",
+  configuration:"Codex rejected CLI options or configuration. Check the worker CLI version and settings.",
+  sandbox:"Codex could not start its sandbox. Check worker sandbox support.",
+  connection:"Codex reported a connection failure. Check worker connectivity.",
+  unknown:"Codex failed. Check CLI login, model, flags and sandbox support on the worker.",
+};
+
+function codexFailure(diagnostics) {
+  const matches = pattern => diagnostics.some(value=>typeof value==="string" && pattern.test(value));
+  if (matches(/\b(?:login required|not logged in|401 unauthorized|token_expired)\b/i)) return codexFailures.login;
+  if (matches(/\b(?:model_not_found|unsupported_model|unsupported reasoning effort|model .{0,100}is not supported)\b/i)) return codexFailures.model;
+  if (matches(/\b(?:unexpected argument|unknown (?:feature|variant|field)|error loading config|invalid configuration)\b/i)) return codexFailures.configuration;
+  if (matches(/\b(?:failed to (?:initialize|start|create) (?:the )?sandbox|sandbox initialization failed)\b|sandbox-exec:/i)) return codexFailures.sandbox;
+  if (matches(/\b(?:error sending request for url|connection refused|dns error|stream disconnected before completion)\b/i)) return codexFailures.connection;
+  return codexFailures.unknown;
+}
+
+export function codexFailureCategory(message) {
+  if (message===limitMessage) return "limit";
+  if (message==="codex returned no report.") return "empty reply";
+  if (/^(Cannot check Codex support\.|Codex lacks )/.test(message)) return "capability check";
+  if (/^(Project \.codex\/config\.toml|Cannot inspect Codex workspace)/.test(message)) return "workspace check";
+  return Object.keys(codexFailures).find(key=>codexFailures[key]===message) ?? "unknown";
 }
 
 // Keep the CLI's own login and connectivity, without forwarding API keys,
@@ -207,7 +237,7 @@ export async function runAgent({agent, model="", effort="", resident=false, revi
     ? agentStream(agent, {
       onActivity, onUsage, onCheck, onResult:event=>{streamed=event;},
       onFailure(event) {
-        if (event.type === "turn.failed") failure = event.error;
+        if (event.type === "turn.failed") failure = event.error || {};
         else diagnostic = event.message; // May be transient. Only use it if the CLI ultimately fails.
       },
       onLimit(info) {
@@ -249,10 +279,7 @@ export async function runAgent({agent, model="", effort="", resident=false, revi
       if (rejected || diagnostics.some(quotaFailure)) {
         throw new ProviderLimitError(rejected?.resetsAt * 1000 - Date.now());
       }
-    }
-    if (resident && agent === "codex" && (code !== 0 || failure)) {
-      throw Error(/login required/i.test(errors) ? "Login required. Check the worker Codex account." :
-        "Codex failed. Check CLI login, model, flags and sandbox support on the worker.");
+      if (agent === "codex") throw Error(codexFailure(diagnostics));
     }
     let reply;
     if (agent === "claude") {

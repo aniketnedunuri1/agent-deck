@@ -743,3 +743,18 @@ test("chat location only links an unambiguous same-repository open pull request"
   await assert.rejects(lookupPull(repo,branch,()=>{throw Error("private");}),/^Error: Could not check GitHub\./);
   await assert.rejects(lookupPull("../bad",branch,()=>assert.fail()),/Choose/);
 });
+
+test("reviewing a single-word task edit leaves the clean source and its HEAD untouched",t=>{
+  const {db,git,root,cwd} = fixture(t);
+  writeFileSync(path.join(cwd,"main.txt"),"base\n");
+  const head = git(cwd,"rev-parse","HEAD");
+  assert.equal(git(cwd,"status","--porcelain"),"");
+  const task = prepareWorktree(db,"one",cwd,root);
+  writeFileSync(path.join(task,"main.txt"),"reviewed\n");
+  finishWorktree(db,"one","completed");
+  assert.equal(git(task,"diff","--name-only"),"main.txt");
+  assert.match(getWorktree(db,"one").diff,/-base\n\+reviewed/);
+  assert.equal(git(cwd,"rev-parse","HEAD"),head);
+  assert.equal(git(cwd,"status","--porcelain"),"");
+  assert.equal(readFileSync(path.join(cwd,"main.txt"),"utf8"),"base\n");
+});

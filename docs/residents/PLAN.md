@@ -88,13 +88,13 @@ Implemented on `feature/resident-permissions` from `a200706` after PR #11. See t
 - Keep the task answer, current activity and verification result together. Show blocked checks separately from failed assertions. Offer one bounded repair under a reviewed Folder only grant and preserve the linked Forge result.
 - Keep host commands, additional projects, MCP and delivery under their existing approval boundaries. Verify real Docker and Chromium operation before calling this workflow validated on an operator machine.
 
-### Step 6 — Validate real Codex tasks locally
+### Step 6 — Validate real Codex tasks locally (complete)
 
-- [ ] Pick representative read-only tasks with verifiable answers, such as a setup review, a test coverage question and a debugging investigation. Record the expected evidence before running them.
-- [ ] With approval, use the existing Codex CLI account and a temporary data directory. Compare Auto with manual effort settings on the same tasks and model. Record quality ratings, elapsed time, reported tokens and any observable quota changes using the [routing guide](README.md#automatic-routing). Mark missing usage data as unknown.
-- [ ] Verify checkpoint continuity beyond 30 turns, after interruption and on retry. Check that helpers receive only the reviewed brief from the parent and that status lookups use no provider calls.
-- [ ] With approval, compare Personal and Isolated on the same local task. Confirm which preferences and tools were available, then review a disposable worktree edit and verify the original checkout stayed unchanged.
-- [ ] Record results and a routing recommendation here. Add regression tests for any rule changes. Keep CLI-only defaults and explicit provider selection.
+- [x] Pick representative read-only tasks with verifiable answers, such as a setup review, a test coverage question and a debugging investigation. Record the expected evidence before running them.
+- [x] With approval, use the existing Codex CLI account and a temporary data directory. Compare Auto with manual effort settings on the same tasks and model. Record quality ratings, elapsed time, reported tokens and any observable quota changes using the [routing guide](README.md#automatic-routing). Mark missing usage data as unknown.
+- [x] Verify checkpoint continuity beyond 30 turns, after interruption and on retry. Check that helpers receive only the reviewed brief from the parent and that status lookups use no provider calls.
+- [x] With approval, compare Personal and Isolated on the same local task. Confirm which preferences and tools were available, then review a disposable worktree edit and verify the original checkout stayed unchanged.
+- [x] Record results and a routing recommendation here. Add regression tests for any rule changes. Keep CLI-only defaults and explicit provider selection.
 
 ### Step 7 — Verify an always-on private host
 
@@ -125,6 +125,25 @@ Implemented on `feature/resident-permissions` from `a200706` after PR #11. See t
 - Before editing, read AGENTS.md and relevant node_modules/next/dist/docs guides. The worktree contains previous uncommitted changes, including unrelated edits in shared files. Review git status and diffs. Do not reset, blanket-stage or overwrite them.
 
 ## Resume here
+
+**Step 6 completed on 2026-12-27.** Keep CLI-only routing, explicit provider selection and current effort rules. All eight answers met the [predefined evidence](STEP-6.md). Debug Auto took about four seconds longer than Medium in this sample. One pair per task cannot establish a reliable advantage. Step 7 requires a separate hosting decision.
+
+Fresh CLI 0.180.0 used the existing ChatGPT account and pinned gpt-6.3-astra on the four-file sample from the Step 6 draft based on 026df10. The first Setup A failed after 497 ms with no retained cause or usage. Excluded that run and started a clean evaluation with a separately approved retry. The seven follow-ups ran sequentially with no retries. Worker-reported counts follow. Quota changes were unknown throughout.
+
+| Task | Configuration | Setting | Requested effort | Rating | ms | Input tokens | Output tokens |
+| --- | --- | --- | --- | --- | ---: | ---: | ---: |
+| Setup A | isolated | auto | low | helpful | 10334 | 19737 | 190 |
+| Setup B | isolated | medium | medium | helpful | 10585 | 29602 | 222 |
+| Coverage A | isolated | low | low | helpful | 20519 | 45242 | 543 |
+| Coverage B | isolated | auto | medium | helpful | 20256 | 41855 | 588 |
+| Debug A | isolated | auto | high | helpful | 24067 | 43762 | 820 |
+| Debug B | isolated | medium | medium | helpful | 20038 | 31832 | 563 |
+| Preferences A | isolated | default | provider default | helpful | 10680 | 30417 | 208 |
+| Preferences B | personal | default | medium | helpful | 8673 | 19757 | 183 |
+
+Personal supplied the saved medium effort and Isolated left it unspecified. Both kept the model pin. Both restricted MCP, hooks and plugins. Activity showed workspace inspection and file reads. The exact available tool list was unobserved. The report confirmed eight matching turns and four rated pairs. Workers stopped after each task.
+
+**Local checks** used fixtures for 31-turn continuity, interruption, explicit retry, helper isolation and zero-call status. A disposable one-word patch appeared in the task diff with source HEAD, status and contents unchanged. No live write or extra provider calls were needed. Offline Docker passed the full test suite, build, TypeScript and Chromium at 1280 and 375 pixels. Targeted ESLint passed. Existing build tracing warnings remain.
 
 **Step 5.7 · implementation on the PR #12 line, worker acceptance pending** — Based on `37dcafd`. See [folder access and automatic verification](README.md#folder-access-and-automatic-verification). Upgrade the server and worker together. The additive migration preserves tasks and checkpoints. Older Native bindings cannot prove the final workspace and policy, so recover them explicitly from the checkpoint. Resolve existing nested approvals before restarting affected tasks. Both optional switches default off. A reviewed Forge assignment pins its folder revision. Generic helpers, groups and routines keep their restricted routes.
 

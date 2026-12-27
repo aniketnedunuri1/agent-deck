@@ -70,8 +70,11 @@ export function checkCodexWorkspace(cwd, permissions) {
   catch { /* No account directory yet. Do not exempt any project path. */ }
   for (let current = dir; ; current = path.dirname(current)) {
     const file = path.join(current, ".codex", "config.toml");
-    if (path.dirname(file) !== account && lstatSync(/* turbopackIgnore: true */ file, {throwIfNoEntry:false})) {
-      throw Error("Project .codex/config.toml layers cannot be safely inherited. Choose a clean workspace.");
+    if (path.dirname(file) !== account) {
+      let layer;
+      try { layer = lstatSync(/* turbopackIgnore: true */ file, {throwIfNoEntry:false}); }
+      catch { throw Error("Cannot inspect Codex workspace configuration. Check worker access to project and ancestor folders."); }
+      if (layer) throw Error("Project .codex/config.toml layers cannot be safely inherited. Choose a clean workspace.");
     }
     if (current === path.dirname(current)) break;
   }

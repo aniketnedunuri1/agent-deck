@@ -12,7 +12,7 @@ export const restricted: Permissions = { config: "isolated", files: "read", mcp:
 export function permissionLabel(value: Permissions) {
   return [
     value.config === "personal" ? "Personal" : "Isolated",
-    value.files === "write" ? "Workspace write" : "Read only",
+    value.mac ? "Mac access" : value.files === "write" ? "Workspace write" : "Read only",
     value.mcp === "inherit" ? "MCP · " + value.servers.map(s => s.split("@")[0]).join(", ") : "MCP restricted",
   ].join(" · ");
 }
@@ -53,7 +53,8 @@ export function PermissionFields({ personal, value, change }: {
       </Select>
     </div>
     {personal && <div className="space-y-1 text-xs leading-relaxed text-muted-foreground wrap-anywhere">
-      <p>Codex commands can read the selected task folder, system tools and enabled skill copies. Other projects stay separate.</p>
+      {personal.mac && value.files === "write" && value.config === "personal" && value.mcp === "restricted" &&
+        <p>Native tasks offer Mac access. Review it per message, or uncheck it before the first message for project isolation.</p>}
       <p>Both modes keep your CLI login. Personal uses your model and effort when Agent Deck leaves them unset. Personal native chats can use your skills. Type $ or / to find one. Skill instructions never grant access to new tools or folders. Hooks and plugin runtimes stay off.</p>
       {value.files === "write" && <p>Approve edits and tests in an isolated Git worktree per run. Native sessions can remember your approval for each repository.</p>}
       {!personal.servers.length && <p>No eligible local MCP servers. Only approved loopback read_status actions are supported.</p>}
@@ -86,6 +87,24 @@ export function WriteReview({ review, busy, cancel, approve, trustAgent }: {
 }) {
   const { task, route, operation } = review;
   const approval = operation.writeApproval;
+  if (approval.mac) return <Dialog open onOpenChange={open => { if (!open && !busy) cancel(); }}>
+    <DialogContent className="max-h-[92dvh] overflow-y-auto sm:max-w-md">
+      <DialogHeader>
+        <DialogTitle>Use Mac access for this message?</DialogTitle>
+        <DialogDescription>
+          Your personal Codex profile allows edits outside this project, including Documents, app data and Codex settings.
+          Commands can use your allowed network destinations. Codex automatically reviews requests for extra access.
+        </DialogDescription>
+      </DialogHeader>
+      <p className="text-sm wrap-anywhere">{task.title} · {approval.cwd}</p>
+      <p className="max-h-[25dvh] overflow-auto rounded-lg bg-muted px-3 py-2 text-sm whitespace-pre-wrap wrap-anywhere">{approval.prompt}</p>
+      <p className="text-xs text-muted-foreground">Git tasks start in a worktree. Other folders are edited directly. Use a new task to change access.</p>
+      <DialogFooter>
+        <Button variant="ghost" disabled={busy} onClick={cancel}>Cancel</Button>
+        <Button disabled={busy} onClick={() => approve()}>Allow once</Button>
+      </DialogFooter>
+    </DialogContent>
+  </Dialog>;
   return <Dialog open onOpenChange={open => { if (!open && !busy) cancel(); }}>
     <DialogContent className="max-h-[92dvh] overflow-y-auto sm:max-w-lg">
       <DialogHeader>

@@ -140,6 +140,14 @@ function RuntimeForm({ settings, save, busy }: { settings: RuntimeSettings; save
   </form>;
 }
 
+function localDefaults(personal: Snapshot["personal"], provider: Provider): Pick<Profile, "runner" | "permissions"> {
+  if (!personal || provider !== "codex") return { runner: "exec", permissions: restricted };
+  return {
+    runner: personal.mac ? "native" : "exec",
+    permissions: { ...restricted, config: "personal", files: personal.mac ? "write" : "read" },
+  };
+}
+
 function AgentForm({ personal, agent, initial, cloud, save, busy, settings, facts, secondary }: {
   secondary: boolean;
   settings: RuntimeSettings;
@@ -150,7 +158,7 @@ function AgentForm({ personal, agent, initial, cloud, save, busy, settings, fact
   const [tab, setTab] = useState<string>(initial);
   const [profile, setProfile] = useState<Profile>(() => {
     if (!agent) return { ...defaults, provider: settings.provider, model: settings.model,
-      permissions: personal && settings.provider === "codex" ? { ...restricted, config: "personal" } : restricted };
+      ...localDefaults(personal, settings.provider) };
     const { name, provider, model, instructions, folder, memory, routine, intervalMinutes, dailyLimit } = agent;
     return { name, provider, model, instructions, folder, memory, routine, intervalMinutes, dailyLimit, runner: agent.runner, permissions: agent.permissions };
   });
@@ -195,8 +203,8 @@ function AgentForm({ personal, agent, initial, cloud, save, busy, settings, fact
         </Field>
         <div className="grid min-w-0 gap-3 sm:grid-cols-2">
           <Field name="agent-provider" title="Provider">
-            <Select value={profile.provider} onValueChange={provider => change({ provider: provider as Provider, model: "", runner: "exec",
-              permissions: provider === "codex" && !agent && personal ? { ...restricted, config: "personal" } : restricted })}>
+            <Select value={profile.provider} onValueChange={provider => change({ provider: provider as Provider, model: "",
+              ...localDefaults(agent ? null : personal, provider as Provider) })}>
               <SelectTrigger id="agent-provider" className="w-full"><SelectValue /></SelectTrigger>
               <SelectContent position="popper">
                 {Object.entries(providers).map(([id, label]) => <SelectItem disabled={settings.cliOnly && id === "compatible"} value={id} key={id}>{label}</SelectItem>)}
@@ -214,7 +222,7 @@ function AgentForm({ personal, agent, initial, cloud, save, busy, settings, fact
         {profile.provider === "codex" && <Field name="agent-runner" title="Codex sessions"
           hint={!personal ? "Native sessions are available for local direct tasks only."
             : profile.runner === "native"
-              ? "Codex App Server can run local direct tasks in parallel, each with its own thread. It requires a file-based ChatGPT login and denies requests for extra access. Groups, helpers and routines use Fresh CLI."
+              ? "Direct tasks keep their own thread. Groups, helpers and routines stay read only."
               : "Run one turn at a time with a fresh CLI process, the saved checkpoint and recent task history."}>
           <Select value={profile.runner} disabled={!personal} onValueChange={value => change({ runner: value as Profile["runner"] })}>
             <SelectTrigger id="agent-runner" className="w-full"><SelectValue /></SelectTrigger>
@@ -524,7 +532,13 @@ function Conversation({ history, terminal, setTerminal, data, current, task, cho
   const permissions = directCodex && access?.files === "read"
     ? { ...directCodex.permissions, files: "read" as const }
     : directCodex?.permissions ?? restricted;
-  const writeGrant = runner === "native" && permissions.files === "write" ? data.writeGrant : null;
+  const [accessChoice, setAccessChoice] = useState<{ task: string; mac: boolean }>();
+  const canUseMac = runner === "native" && permissions.files === "write" && permissions.config === "personal" &&
+    permissions.mcp === "restricted" && data.personal?.mac && !data.delegations.some(d => d.childTaskId === task.id);
+  const useMac = canUseMac && (task.native ? task.native.mac :
+    accessChoice?.task === task.id ? accessChoice.mac : !data.writeGrant);
+  const mac = useMac ? data.personal?.mac : undefined;
+  const writeGrant = !mac && runner === "native" && permissions.files === "write" ? data.writeGrant : null;
   const blocked = runner === "native" && task.native?.state === "blocked";
   const personal = permissions.config === "personal" ? data.personal : null;
   const context = agent && isContinuation(draft)
@@ -587,10 +601,10 @@ function Conversation({ history, terminal, setTerminal, data, current, task, cho
     const operation = { action: "retry" as const, accessRevision: helpers.has(turn.taskId) ? undefined : retryAccess?.revision, controlRevision: target?.control?.revision, id: turn.id, runner: turn.runner, permissions: turn.permissions };
     if (turn.permissions.files !== "write") return void save(operation);
     if (!target || !agent) return;
-    if (data.writeGrant && turn.runner === "native" && !helpers.has(target.id)) {
+    if (!turn.permissions.mac && data.writeGrant && turn.runner === "native" && !helpers.has(target.id)) {
       return void save({ ...operation, writeGrant: data.writeGrant });
     }
-    const writeApproval = { taskId: target.id, cwd: data.project ?? agent.folder, prompt: turn.prompt };
+    const writeApproval = { mac: turn.permissions.mac, taskId: target.id, cwd: data.project ?? agent.folder, prompt: turn.prompt };
     setReview({ operation: { ...operation, writeApproval }, task: target, route: describeRoute(turn, turn.effort, turn.reason) });
   }
 
@@ -613,13 +627,13 @@ function Conversation({ history, terminal, setTerminal, data, current, task, cho
     const expectedRoutes = members.map(({ id, provider, model }) => ({ id, provider, model }));
     const local = lookup || preview.local;
     const operation = { action: "send" as const, accessRevision: local ? undefined : access?.revision, controlRevision: task.control?.revision, thread: current.id, taskId, prompt, requestId, expectedRoutes,
-      runner, reasoning: task.reasoning, permissions: local ? restricted : permissions,
+      runner, reasoning: task.reasoning, permissions: local ? restricted : { ...permissions, mac },
       expectedContext: local ? undefined : context?.version,
       expectedPersonal: !local && personal ? { model: personal.model, effort: personal.effort } : undefined };
     if (!local && agent && permissions.files === "write") {
-      const writeApproval = { taskId, cwd: data.project ?? agent.folder, prompt };
+      const writeApproval = { mac, taskId, cwd: data.project ?? agent.folder, prompt };
       const number = suggestPR(prompt);
-      if (number !== null && data.project && runner === "native" && !data.delegations.some(d => d.childTaskId === taskId)) {
+      if (!mac && number !== null && data.project && runner === "native" && !data.delegations.some(d => d.childTaskId === taskId)) {
         reviewPR({ project: data.project, number, operation: { ...operation, ...(writeGrant ? { writeGrant } : { writeApproval }) } });
         return;
       }
@@ -793,9 +807,15 @@ function Conversation({ history, terminal, setTerminal, data, current, task, cho
             {agent.provider === "compatible" ? <><Cpu className="size-3.5" />Chat only</> :
               <span title={task.worktree?.path ?? data.project ?? agent.folder} className="flex min-w-0 items-center gap-1">
                 <Folder className="size-3.5 shrink-0" /><span className="truncate">{!secondary && agent.folder.endsWith(agent.id) ? "Agent workspace" : (data.project ?? agent.folder).split("/").pop() || "/"}</span>
+                {canUseMac && !task.native && <label className="flex shrink-0 cursor-pointer items-center gap-1.5 px-1 py-1">
+                  <input type="checkbox" checked={!!mac} disabled={busy || active.some(t => t.taskId === task.id)}
+                    onChange={e => setAccessChoice({ task: task.id, mac: e.target.checked })} />
+                  Mac access
+                </label>}
                 {writeGrant && data.project
                   ? <ProjectTrust folderOnly={data.folderOnly} key={writeGrant} agent={agent} project={data.project} writeGrant={writeGrant} busy={busy} save={save} />
-                  : <span className="shrink-0">{permissions.files === "write" ? "· Review first" : "· Read only"}</span>}
+                  : canUseMac && !task.native ? null :
+                    <span className="shrink-0">{mac ? "· Mac access" : permissions.files === "write" ? "· Review first" : "· Read only"}</span>}
               </span>}
             {access?.internet && <span title="Web search and npm downloads enabled" aria-label="Internet enabled" role="img"><Globe className="size-3.5" /></span>}
             {access?.verify && permissions.files === "write" && <span title="Automatic Docker tests enabled" aria-label="Automatic tests enabled" role="img"><FlaskConical className="size-3.5" /></span>}
@@ -820,7 +840,7 @@ function Conversation({ history, terminal, setTerminal, data, current, task, cho
       void submit(operation);
     }} />}
     {review && <WriteReview review={review} busy={busy} cancel={() => setReview(undefined)}
-      trustAgent={agent?.runner === "native" && permissions.files === "write" && data.personal &&
+      trustAgent={!review.operation.permissions.mac && agent?.runner === "native" && permissions.files === "write" && data.personal &&
         !helpers.has(review.task.id) && review.operation.runner === "native" ? agent.name : undefined}
       approve={remember => void submit(remember
         ? { ...review.operation, writeApproval: { ...review.operation.writeApproval, remember } }

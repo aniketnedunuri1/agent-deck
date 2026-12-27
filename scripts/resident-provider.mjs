@@ -54,6 +54,8 @@ function context({ agent, turn, history, agentNames = {}, task, facts = [], canP
     group ? "This is a group discussion. Build on the previous speakers' contributions and give your own answer once."
       : agent.memory && "Notes saved by the user:\n" + agent.memory,
     turn.provider === "compatible" ? "You have no tools or live filesystem access."
+      : agent.permissions?.mac
+      ? "This message uses the operator's personal Codex filesystem and network profile. Work within the requested scope. Respect the sandbox and approval decisions. Never inspect credentials, change permissions, publish, install software or contact others without explicit authorization."
       : agent.permissions?.files === "write"
       ? "Edit and test only inside this task worktree. Report checks and results. Do not commit, push, publish, deploy, delegate or access external services."
       : "Only inspect the selected workspace read-only. Never modify files, contact external services, delegate or start other agents. If blocked, explain the specific access needed. A plan in chat does not create a Mission.",
@@ -139,6 +141,7 @@ export async function runTurn(input) {
     if (native) throw Error("Native sessions require a local direct task.");
     verifyPermissions(scope);
   }
+  if (scope.mac && !native) throw Error("Mac access requires a local Native session.");
   if (native && !input.native) throw Error("Missing native task binding.");
   if (input.readCheckout && scope.files==="read" && turn.provider==="codex" &&
       lstatSync(/* turbopackIgnore: true */ path.join(agent.folder,".codex","config.toml"),{throwIfNoEntry:false})) {
@@ -190,8 +193,9 @@ async function runInFolder(input,scope,native) {
     await addReads();
     input.verifyLaunch();
     const env = residentEnvironment("codex");
-    env.HOME = input.native.home;
-    env.CODEX_HOME = path.join(env.HOME,".codex");
+    // Keep credentials and native thread storage in the private session home.
+    if (!scope.mac) env.HOME = input.native.home;
+    env.CODEX_HOME = path.join(input.native.home,".codex");
     const flags = [
       ...["multi_agent","multi_agent_v2","daemon_auto_start","hooks","apps","plugins","shell_snapshot",
         "image_generation","browser_use","computer_use","memories","skill_mcp_dependency_install",

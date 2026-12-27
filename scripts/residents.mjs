@@ -14,7 +14,7 @@ import { verificationDigest, verifyWorkspace } from "./resident-verification.mjs
 import { managedWorkspace, validatePrimary, checkProject, installProjects, grantProject, revokeProject, projectsFor, selectedProject } from "./resident-projects.mjs";
 import { installThreads, accountKey, checkNative, nativeSession, nativeState, resetNative, blockNative } from "./resident-threads.mjs";
 import { restricted, permissions, verifyPermissions } from "./resident-permissions.mjs";
-import { redactSecrets, personalDefaults } from "./resident-codex.mjs";
+import { redactSecrets, personalDefaults, macPermissions } from "./resident-codex.mjs";
 import { projectNode } from "./resident-node.mjs";
 import { prepareDependencies } from "./resident-dependencies.mjs";
 import { initWorktrees, prepareWorktree, validateWorktree, getWorktree, finishWorktree } from "./resident-worktree.mjs";
@@ -309,6 +309,7 @@ function profile(input, id, previousLimit=null) {
   }
   check(path.isAbsolute(folder) && statSync(/* turbopackIgnore: true */ folder,{throwIfNoEntry:false})?.isDirectory(),"Choose an existing absolute folder.");
   const scope = permissions(input.permissions);
+  check(!scope.mac,"Mac access requires a separate decision for each message.");
   if (cloud || provider!=="codex") verifyPermissions(scope);
   checkServers(scope);
   const runner = input.runner ?? "exec";
@@ -539,6 +540,17 @@ function enqueue(db, thread, members, prompt, source, now, request=randomUUID(),
       "Session runner changed. Review the task before sending.");
     const key = runner==="native" ? retry ? retry.accountKey : accountKey() : null;
     const session = runner==="native" ? checkNative(db,taskId,key) : null;
+    // A broad grant is never derived from a folder approval, profile, helper
+    // assignment or automated retry. Bind the reviewed profile to this turn.
+    if (options.permissions?.mac || options.writeApproval?.mac) {
+      check(!cloud && !assignment && thread===agent && source==="user" && runner==="native" &&
+        scope.files==="write" && scope.config==="personal" && scope.mcp==="restricted" &&
+        options.permissions?.mac && options.writeApproval?.mac===options.permissions.mac &&
+        !options.writeApproval.remember && options.writeGrant===undefined && !options.prApproval &&
+        ["send","retry"].includes(options.action),"Review Mac access for this message.");
+      scope.mac=macPermissions(options.permissions.mac).id;
+    }
+    if (session) check(!!session.mac===!!scope.mac,"Start a new task to change Mac access.");
     if (retry) verifyPermissions(scope,savedScope(retry));
     verifyPermissions(scope,options.permissions);
     checkServers(scope);
@@ -967,6 +979,11 @@ function verifyLaunch(db,agent,row) {
   check((expected.access?.revision ?? 0)===row.accessRevision,"Folder permissions changed.");
   if (expected.access?.revision) agent.accessPolicy=expected.access;
   if (expected.assignment) check((row.writeGrant ?? null)===expected.assignment.writeGrant,"Forge approval changed.");
+  if (scope.mac) {
+    check(!cloud && !row.writeGrant && !row.prUpdate && !expected.assignment && row.thread===row.agent &&
+      row.source==="user" && expected.runner==="native","Mac access requires a reviewed direct message.");
+    expected.scope.mac=macPermissions(scope.mac).id;
+  }
   verifyPermissions(scope,expected.scope);
   check(row.runner===expected.runner,"Session runner changed.");
   if (row.runner==="native") checkNative(db,row.taskId,row.accountKey);
@@ -1108,7 +1125,9 @@ async function perform(db, work, controller, runTurn, now, remote, verify) {
       input.onActivity(text);
       preparation.push(text);
     }
-    if (turn.permissions.files==="write") {
+    const plainFolder=turn.permissions.mac && !getWorktree(db,turn.taskId) &&
+      !statSync(/* turbopackIgnore: true */ path.join(project,".git"),{throwIfNoEntry:false});
+    if (turn.permissions.files==="write" && !plainFolder) {
       agent.folder = prepareWorktree(db,turn.taskId,project,dataDir,notice,true);
     } else if (turn.source==="user" && getWorktree(db,turn.taskId)) {
       agent.folder = validateWorktree(db,turn.taskId,project,dataDir);
@@ -1126,7 +1145,7 @@ async function perform(db, work, controller, runTurn, now, remote, verify) {
       checkCurrent();
     };
     checkCurrent();
-    if (turn.permissions.files==="write") {
+    if (turn.permissions.files==="write" && !plainFolder) {
       const dir=agent.folder;
       const base=getWorktree(db,turn.taskId).base;
       const testing=new Map();
@@ -1204,7 +1223,7 @@ async function perform(db, work, controller, runTurn, now, remote, verify) {
           saveTrace.run(trace,turn.id);
         };
       }
-      if (turn.permissions.files==="write") {
+      if (turn.permissions.files==="write" && !turn.permissions.mac) {
         input.folderOnly=!!db.prepare(`SELECT 1 FROM folder_limits l JOIN write_grants g ON l.grantId=g.id
           WHERE g.agent=? AND g.project=?`).get(turn.agent,project);
         if (!input.folderOnly) input.requestCommand=request=>requestCommand(db,input,request,now);

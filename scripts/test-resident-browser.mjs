@@ -19,7 +19,7 @@ const turn={id:"failed",taskId:task.id,thread:agent.id,agent:agent.id,permission
   sequence:1,local:0,model:agent.model,effort:"medium",reason:"Review",error:"Check failed",
   durationMs:1500,inputTokens:null,outputTokens:null,rating:null,
   activity:"Checking",createdAt:Date.now(),verification:{status:"failed",summary:"Check failed",output:"fixture"}};
-const data={personal:{model:agent.model,effort:"medium",servers:[]},agents:[agent],
+const data={personal:{mac:"a".repeat(64),model:agent.model,effort:"medium",servers:[]},agents:[agent],
   settings:{provider:"codex",model:agent.model,cliOnly:true,maxConcurrent:2},
   host:{name:"Fixture",outbound:false,links:[]},project:folder,tasks:[task],rooms:[],delegations:[],turns:[turn],
   facts:[],capacity:{running:0,queued:0,memoryLimited:false},online:true,expected:false,
@@ -68,6 +68,18 @@ try {
     await page.getByText("Hide details",{exact:true}).click();
     await button("Draft fix").click();
     assert.match(await page.getByLabel("Message",{exact:true}).inputValue(),/fix/);
+    const mac=page.getByRole("checkbox",{name:"Mac access",exact:true});
+    assert.equal(await mac.isChecked(),true);
+    await button("Send message").click();
+    const review=page.getByRole("dialog",{name:"Use Mac access for this message?"});
+    await review.waitFor();
+    assert.equal(await review.getByRole("button",{name:"Allow once"}).isVisible(),true);
+    assert.equal(await button("Trust this project").count(),0);
+    await review.getByRole("button",{name:"Cancel"}).click();
+    await mac.uncheck();
+    await button("Send message").click();
+    await page.getByRole("dialog",{name:"Review workspace write"}).waitFor();
+    await button("Cancel").click();
     await button("Approved folders").click();
     await page.getByRole("button",{name:/Selected/}).click();
     const dialog=page.getByRole("dialog",{name:"Folder access"});

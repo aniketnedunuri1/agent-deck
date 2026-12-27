@@ -6,7 +6,7 @@ import { realpathSync } from "node:fs";
 import { commandKind, ProviderLimitError } from "./agent-runner.mjs";
 import { prepareSkills } from "./resident-skills.mjs";
 import { taskCheckpoint } from "./resident-checkpoint.mjs";
-import { redactSecrets, taskPermissions } from "./resident-codex.mjs";
+import { redactSecrets, taskPermissions, macPermissions } from "./resident-codex.mjs";
 
 const disconnected = "Codex App Server disconnected. Review the task before retrying.";
 const login = "Native Codex requires an active ChatGPT CLI login. Renew it on the worker.";
@@ -117,13 +117,17 @@ async function selectModel(request, pinned, effort, token) {
   return {model:selected.model, count:eligible.length};
 }
 
-function checkThread(result, previous, cwd, model, write, approval) {
+function checkThread(result, previous, cwd, model, write, approval, mac) {
   const {thread, sandbox, runtimeWorkspaceRoots}=result;
-  const safe = write
+  const safe = mac
+    ? sandbox?.type==="workspaceWrite" && sandbox.excludeSlashTmp===true && sandbox.excludeTmpdirEnvVar===!mac.tmp &&
+      Array.isArray(sandbox.writableRoots) && sandbox.writableRoots.every(root=>root===cwd || mac.roots.includes(root)) &&
+      mac.roots.every(root=>sandbox.writableRoots.includes(root))
+    : write
     ? sandbox?.type==="workspaceWrite" && sandbox.excludeTmpdirEnvVar===true && sandbox.excludeSlashTmp===true &&
       Array.isArray(sandbox.writableRoots) && sandbox.writableRoots.every(root=>root===cwd)
     : sandbox?.type==="readOnly" && sandbox.writableRoots===undefined;
-  if (!safe || sandbox.networkAccess!==false || result.approvalPolicy!==approval.approvalPolicy ||
+  if (!safe || sandbox.networkAccess!==!!mac || result.approvalPolicy!==approval.approvalPolicy ||
       (approval.approvalsReviewer && result.approvalsReviewer!==approval.approvalsReviewer) ||
       result.cwd!==cwd || thread?.cwd!==cwd || !Array.isArray(runtimeWorkspaceRoots) ||
       runtimeWorkspaceRoots.length!==1 || runtimeWorkspaceRoots[0]!==cwd) {
@@ -215,7 +219,7 @@ export async function runNative(input) {
     turn.thread===agent.id && agent.permissions.config==="personal";
   input.signal.throwIfAborted();
   input.verifyLaunch();
-  if (input.native.home && input.native.home!==env.HOME) throw Error("Invalid native session home.");
+  if (input.native.home && (agent.permissions.mac ? path.join(input.native.home,".codex")!==env.CODEX_HOME : input.native.home!==env.HOME)) throw Error("Invalid native session home.");
   const skills=input.native.home ? prepareSkills(input.native.home,enabled,turn.prompt ?? "") : {inputs:[],clear(){}};
   try { return await runSession(input,skills); }
   finally { skills.clear(); }
@@ -226,13 +230,16 @@ async function runSession({agent,turn,signal,onActivity,onTrace,onUsage,onTest,o
   verifyLaunch();
   const cwd = agent.folder;
   const write = agent.permissions.files==="write";
-  const review = !folderOnly && write && turn.source==="user" && turn.thread===agent.id && typeof requestCommand==="function";
-  const approval = review ? {approvalPolicy:"on-request",approvalsReviewer:"user"} : {approvalPolicy:"never"};
+  const mac=agent.permissions.mac && macPermissions(agent.permissions.mac);
+  if (mac && (folderOnly || !write || process.env.DECK_WORKSPACE || turn.source!=="user" ||
+      turn.thread!==agent.id || turn.permissions?.mac!==mac.id)) throw Error("Invalid Mac session.");
+  const review = !mac && !folderOnly && write && turn.source==="user" && turn.thread===agent.id && typeof requestCommand==="function";
+  const approval = mac ? {approvalPolicy:"on-request",approvalsReviewer:"auto_review"} : review ? {approvalPolicy:"on-request",approvalsReviewer:"user"} : {approvalPolicy:"never"};
   const home = realpathSync(/* turbopackIgnore: true */ env.CODEX_HOME);
   const args = ["app-server","--stdio","--forced-login-method","chatgpt","--strict-config",...flags];
   args.push("-c","approval_policy="+JSON.stringify(approval.approvalPolicy));
-  if (review) args.push("-c",'approvals_reviewer="user"');
-  const profile=taskPermissions(cwd,write,runtime,skills.root);
+  if (approval.approvalsReviewer) args.push("-c","approvals_reviewer="+JSON.stringify(approval.approvalsReviewer));
+  const profile=mac || taskPermissions(cwd,write,runtime,skills.root);
   args.push(...profile.flags);
   const child=spawn("codex",args,{cwd:env.HOME,env,detached:true,stdio:["pipe","pipe","ignore"]});
   const closed=new Promise(resolve=>child.once("close",resolve));
@@ -355,7 +362,7 @@ async function runSession({agent,turn,signal,onActivity,onTrace,onUsage,onTest,o
       ? await request("thread/resume",{...options,threadId:previous,excludeTurns:true},
         "Codex thread unavailable. Start a fresh thread from the checkpoint.")
       : await request("thread/start",{...options,ephemeral:false,dynamicTools:checkpoint ? [checkpoint.tool] : undefined},"Cannot start a native Codex thread.");
-    checkThread(result,previous,cwd,model,write,approval);
+    checkThread(result,previous,cwd,model,write,approval,mac);
     if (result.activePermissionProfile?.id!==profile.name || result.activePermissionProfile.extends!==null) {
       throw Error("Codex did not confirm folder isolation. No prompt was sent.");
     }

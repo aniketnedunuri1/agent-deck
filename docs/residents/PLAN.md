@@ -96,6 +96,11 @@ Implemented on `feature/resident-permissions` from `a200706` after PR #11. See t
 - [x] With approval, compare Personal and Isolated on the same local task. Confirm which preferences and tools were available, then review a disposable worktree edit and verify the original checkout stayed unchanged.
 - [x] Record results and a routing recommendation here. Add regression tests for any rule changes. Keep CLI-only defaults and explicit provider selection.
 
+### Step 6.5 — Personal Codex permissions (local direct tasks)
+
+- [x] Offer [Mac access](README.md#mac-access) on new local Native Codex tasks, with a separate review per message and automatic Codex escalation review. Keep other providers, existing sessions and background work separate.
+- [x] Verify profile drift, unexpected roots, resume and non-transfer of approvals. Check the real runtime without sending a model prompt.
+
 ### Step 7 — Verify an always-on private host
 
 - [ ] Select a private host and persistent disk with the operator. After deployment approval, configure the [two supervised services](README.md#supervised-outbound-worker), private access and backups.
@@ -125,6 +130,8 @@ Implemented on `feature/resident-permissions` from `a200706` after PR #11. See t
 - Before editing, read AGENTS.md and relevant node_modules/next/dist/docs guides. The worktree contains previous uncommitted changes, including unrelated edits in shared files. Review git status and diffs. Do not reset, blanket-stage or overwrite them.
 
 ## Resume here
+
+**Step 6.5** — On macOS, CLI 0.180.0 confirmed the named personal profile, expected writable roots, network mode and automatic reviewer in an unsigned-in offline thread. No model turn was started. Simulated tests covered first use, resume, policy changes and rejection of broadened roots. The full offline Docker suite, production build, TypeScript, targeted lint and the 1280/375 Chromium permission checks passed. Mac access covers Codex filesystem and shell networking. App tools, publishing and unsupported interactive requests retain separate restrictions.
 
 **Forge chat follow-up** — Direct Forge replies lead with the result or blocker. Long replies expand in place. Details contains run metadata, copy and rating controls, passed test output and full-run retries. The worker owns the automatic test badge. Failed and blocked checks keep the reason visible. Draft fix and Draft diagnosis fill the composer without sending a request. Activity retains the original reply. Tested on desktop and mobile with a simulated worker.
 

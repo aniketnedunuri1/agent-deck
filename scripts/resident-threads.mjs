@@ -22,7 +22,10 @@ export function installThreads(db) {
 }
 
 export function nativeState(db,taskId) {
-  return db.prepare("SELECT state,revision,model FROM native_sessions WHERE taskId=? AND state!='reset'").get(taskId) ?? null;
+  const row=db.prepare("SELECT state,revision,model,binding LIKE 'mac:%' AS mac FROM native_sessions WHERE taskId=? AND state!='reset'").get(taskId);
+  if (!row) return null;
+  const {mac,...session}=row;
+  return mac ? {...session,mac:true} : session;
 }
 
 export function resetNative(db,taskId,revision) {
@@ -122,7 +125,7 @@ export function nativeSession(db,root,project,{turn,agent,verifyLaunch}) {
       // Final cwd may be the task's private snapshot. Bind the exact selected
       // profile and approval mode after workspace selection. An older digest
       // cannot prove either and must use the explicit checkpoint handoff.
-      binding = digest(["workspace-v2",hostname(),home,key,email,workspaceName,userId,turn.agent,taskId,
+      binding = (turn.permissions.mac ? "mac:" : "") + digest(["workspace-v2",hostname(),home,key,email,workspaceName,userId,turn.agent,taskId,
         project,agent.folder,cwd,turn.provider,turn.runner,turn.model,turn.permissions,
         agent.accessPolicy,profile,approval]);
       if (saved?.threadId && saved.binding!==binding) throw Error(restart);

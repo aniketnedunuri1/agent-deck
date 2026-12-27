@@ -53,12 +53,47 @@ function settings() {
     const digest = createHash("sha256").update(entry.url).digest("hex").slice(0,16);
     servers.set(name+"/read_status@"+digest, entry.url);
   }
-  return {model, effort, servers};
+  return {model, effort, servers, mac:macProfile(config)};
+}
+
+// Project only the configured sandbox. Never pass the user's config file,
+// credentials, hooks or arbitrary config keys to a private App Server.
+function macProfile(config) {
+  const policy=config.permissions?.personal;
+  const net=policy?.network;
+  const fs=Object.create(null);
+  for (const [raw,mode] of Object.entries(policy?.filesystem ?? {})) {
+    const key=raw.startsWith("~/") ? homedir()+raw.slice(1) : raw;
+    if (Object.hasOwn(fs,key)) return;
+    fs[key]=mode;
+  }
+  if (config.default_permissions!=="personal" || config.approval_policy!=="on-request" ||
+      config.features?.network_proxy!==true || !fs || !net ||
+      Object.keys(policy).some(k=>!["filesystem","network"].includes(k)) ||
+      fs[":minimal"]!=="read" || fs[":workspace_roots"]!=="write" ||
+      Object.entries(fs).some(([key,v])=>!(key.startsWith("/") && key!=="/" && path.normalize(key)===key ||
+        [":minimal",":workspace_roots",":tmpdir"].includes(key)) || !["read","write","none"].includes(v)) ||
+      Object.keys(net).some(k=>!["enabled","allow_local_binding","domains"].includes(k)) ||
+      net.enabled!==true || typeof net.allow_local_binding!=="boolean" || !net.domains ||
+      !Object.keys(net.domains).length || Object.values(net.domains).some(v=>v!=="allow" && v!=="deny")) return;
+  const inline=value=>"{"+Object.entries(value).map(([key,v])=>JSON.stringify(key)+"="+JSON.stringify(v)).join(",")+"}";
+  const flags=["-c",'default_permissions="personal"',"-c","features.network_proxy=true",
+    "-c","permissions.personal.filesystem="+inline(fs),
+    "-c","permissions.personal.network={enabled=true,allow_local_binding="+net.allow_local_binding+",domains="+inline(net.domains)+"}"];
+  const id=createHash("sha256").update(JSON.stringify(flags)).digest("hex");
+  const roots=Object.keys(fs).filter(k=>k.startsWith("/") && fs[k]==="write");
+  return {name:"personal",flags,id,roots,tmp:fs[":tmpdir"]==="write"};
+}
+
+export function macPermissions(id) {
+  const profile=settings().mac;
+  if (!profile || profile.id!==id) throw Error("Personal Mac permissions changed. Review access before sending.");
+  return profile;
 }
 
 export function personalDefaults() {
-  const {model, effort, servers} = settings();
-  return {model, effort, servers:[...servers.keys()].sort()};
+  const {model, effort, servers,mac} = settings();
+  return {model, effort, servers:[...servers.keys()].sort(),...(mac && {mac:mac.id})};
 }
 
 // --ignore-user-config leaves project layers eligible. Reject them before

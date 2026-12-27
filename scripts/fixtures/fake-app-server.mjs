@@ -91,6 +91,8 @@ for await (const line of createInterface({input:process.stdin})) {
       sandbox=params.permissions==="deck" || params.sandbox==="workspace-write"
         ? {type:"workspaceWrite",writableRoots:[],networkAccess:false,excludeTmpdirEnvVar:true,excludeSlashTmp:true}
         : {type:"readOnly",networkAccess:false};
+      if (params.permissions==="personal") sandbox={type:"workspaceWrite",writableRoots:[join(bin,"extra")],
+        networkAccess:true,excludeTmpdirEnvVar:false,excludeSlashTmp:true};
       if (mode==="insecure") sandbox.networkAccess=true;
       if (mode==="extraWritable") sandbox.writableRoots=[bin];
       result(id,{

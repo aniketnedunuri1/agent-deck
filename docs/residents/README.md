@@ -1,6 +1,6 @@
 # Persistent agents
 
-A local Codex agent can now work across [approved projects](#multiple-projects) with separate tasks and history. Choose [Native session](#codex-sessions) for parallel tasks and resumable Codex threads. Fresh CLI remains the default. See [Tools & Permissions](#tools--permissions) for the limits of personal configuration and MCP access.
+A local Codex agent can now work across [approved projects](#multiple-projects) with separate tasks and history. Choose [Native session](#codex-sessions) for parallel tasks and resumable Codex threads. With a compatible personal Codex profile, new local Codex agents default to Native session and offer [Mac access](#mac-access). See [Tools & Permissions](#tools--permissions) for the limits of personal configuration and MCP access.
 
 **Learning the architecture?** Start with the [one-page system map](system-map.png), then open the [interactive field guide](field-guide.html) in a browser or read the [11-page PDF](field-guide.pdf). Follow a request through the worker, try the concurrency simulator and practice six interview questions. The examples run offline without model calls.
 
@@ -107,7 +107,7 @@ Restart any previously running worker when upgrading. Each private cloud workspa
 
 ## Codex sessions
 
-In **Agent settings → Profile → Codex sessions**, choose **Fresh CLI** (default) or **Native session**. Stop previous workers and restart the web service and worker together before upgrading. Existing jobs keep their original runner. Changing runners cancels pending direct work and invalidates previously bound native sessions. The composer and Activity identify the selected runner. Groups, routines, generic helpers and cloud jobs continue to use the existing adapters.
+In **Agent settings → Profile → Codex sessions**, choose **Fresh CLI** or **Native session**. Stop previous workers and restart the web service and worker together before upgrading. Existing jobs keep their original runner. Changing runners cancels pending direct work and invalidates previously bound native sessions. The composer and Activity identify the selected runner. Groups, routines, generic helpers and cloud jobs continue to use the existing adapters.
 
 **Native session** opts local direct Codex tasks into a separate [App Server](https://developers.openai.com/codex/app-server/) thread per task. Each attempt starts a private background stdio process, with no terminal or listening port. The worker binds the thread to the account, host, agent, project, effective folder, model and permissions. It validates the sandbox before submitting a prompt. Agent Deck supplies identity, notes, project facts and the current checkpoint. Codex manages prior conversation and context compaction. The host queue still enforces quota, cancellation and time limits.
 
@@ -117,7 +117,7 @@ If a thread is missing, interrupted, incompatible or out of context, review the 
 
 ## Tools & Permissions
 
-Open **Agent settings → Profile → Tools & Permissions** for a Codex agent. New local profiles in the editor start with Personal, Read only and Restricted. Upgraded profiles and pending jobs use Isolated, Read only and Restricted. Stop old workers, back up the database, update the web service and worker together and reload open tabs. Keep the same worker account, data root and repository paths across restarts.
+Open **Agent settings → Profile → Tools & Permissions** for a Codex agent. When Mac access is supported, new local Codex profiles start with Personal, Native session, Workspace write and Restricted MCP. Otherwise the editor defaults to Personal, Fresh CLI and Read only. Existing agents and pending jobs keep their previous scope. Stop old workers, back up the database, update the web service and worker together and reload open tabs. Keep the same worker account, data root and repository paths across restarts.
 
 | Setting | What changes on a local direct task |
 | --- | --- |
@@ -126,6 +126,14 @@ Open **Agent settings → Profile → Tools & Permissions** for a Codex agent. N
 | **Restricted** or **Inherit personal MCP** | Restricted makes no MCP requests. Inherit only allows the specific approved local reads below, independently of file permissions and configuration mode. |
 
 The composer shows the route before sending. Activity retains the effective settings per attempt. Groups, routines, generic helper tasks including their follow-ups, and cloud or outbound runs always stay isolated, read-only and MCP-restricted. Changing permissions stops affected pending direct turns and requests cancellation of active ones. A stop cannot undo a call or an edit. Retry preserves the previous model, effort and scope. If the current profile no longer permits that exact scope, review it and send a fresh request. **Task status** still reads saved state without a model or MCP call.
+
+### Mac access
+
+On a **new task** in a direct local Codex chat, select **Mac access** beside the message box. The editor selects it initially for eligible new agents without a project grant. Select **Allow once** after reviewing the message. Each send or retry needs its own decision. Start a new task to switch modes. Existing agents need Native session, Personal, Workspace write, restricted MCP and a writable folder. Keep Mac access off for project isolation.
+
+**Scope** — Your personal Codex sandbox can read and change files outside the selected project, including app data, credentials and other projects if your profile allows them. Git tasks still start in a task worktree. A folder without Git is edited in place and has no worktree verification. Allow only tasks you trust. The profile's network rules apply to shell commands independently of the project's web search and package download switch. Codex uses on-request approvals with automatic review. Unsupported interactive requests are denied. Agent Deck continues to restrict delivery, plugins, MCP and web search. Cloud, routine, team and delegated work cannot use this mode.
+
+The worker recognizes a named personal profile with on-request approval, workspace writes, explicit filesystem rules and a domain-filtered network proxy. It pins the settings fingerprint at submission, rechecks at launch and checks the App Server's active profile, writable roots, network mode and reviewer before sending. Only permission settings are projected into the private session. Restart incompatible threads from a checkpoint. The remaining folder isolation guidance applies to project mode.
 
 ### CLI account and supported preferences
 
@@ -155,7 +163,7 @@ Send a workspace write in the same task. Agent Deck prepares the worktree before
 
 ### Trusted projects and command review
 
-Every persistent Codex agent uses a named permission profile for commands. **Read only** uses `deck-read` in the current project, its temporary snapshot or an existing task worktree. **Workspace write** uses `deck` in the isolated task worktree. Other approved projects are not added as roots. Fresh CLI uses strict configuration and checks for named profile support before launch. Native checks the active profile when starting or resuming a thread and selects it again on each turn. Unsupported profiles block execution. Groups, routines, helpers and team plans using Codex receive the read profile.
+Outside Mac access, every persistent Codex agent uses a project-scoped permission profile for commands. **Read only** uses `deck-read` in the current project, its temporary snapshot or an existing task worktree. **Workspace write** uses `deck` in the isolated task worktree. Other approved projects are not added as roots. Fresh CLI uses strict configuration and checks for named profile support before launch. Native checks the active profile when starting or resuming a thread and selects it again on each turn. Unsupported profiles block execution. Groups, routines, helpers and team plans using Codex receive the read profile.
 
 For a local Codex agent using **Native session** and **Workspace write**, choose **Trust this project** when reviewing a message. That message runs immediately. Later direct messages, new tasks and explicit retries for the same agent, checkout and ChatGPT account can edit and run tests inside their own worktrees without another prompt. Use **Approve and run** for one turn only. Existing single-run approvals stay single-use.
 

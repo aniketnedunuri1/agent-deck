@@ -5,14 +5,16 @@ export const restricted = Object.freeze({
 });
 
 export function permissions(value=restricted) {
-  const {config,files,mcp,servers} = value ?? {};
+  const {config,files,mcp,servers,mac} = value ?? {};
   if (!["personal","isolated"].includes(config) || !["read","write"].includes(files) ||
       !["inherit","restricted"].includes(mcp) || !Array.isArray(servers) ||
       servers.length > 16 || servers.some(s=>typeof s !== "string" || !s || s.length>200) ||
       new Set(servers).size !== servers.length || (mcp==="inherit") !== !!servers.length) {
     throw Error("Review Tools & Permissions and select approved MCP reads.");
   }
-  return {config,files,mcp,servers:[...servers].sort()};
+  if (mac!==undefined && (typeof mac!=="string" || !/^[a-f0-9]{64}$/.test(mac) ||
+      config!=="personal" || files!=="write" || mcp!=="restricted")) throw Error("Invalid Mac permissions.");
+  return {config,files,mcp,servers:[...servers].sort(),...(mac && {mac})};
 }
 
 export function verifyPermissions(value, expected=restricted) {

@@ -717,3 +717,66 @@ test("legacy native bindings require checkpoint recovery without resuming or rep
   assert.equal(calls("thread/start").length,2);
   assert.equal(calls("turn/start").length,2);
 });
+
+async function personalFixture(t) {
+  const scope={...restricted,files:"write",config:"personal"};
+  const f=await fixture(t,{permissions:scope});
+  const config=join(f.root,"codex-home/config.toml");
+  const settings=`default_permissions="personal"
+approval_policy="on-request"
+[features]
+network_proxy=true
+[permissions.personal.filesystem]
+":minimal"="read"
+":workspace_roots"="write"
+":tmpdir"="write"
+"${f.root}/extra"="write"
+[permissions.personal.network]
+enabled=true
+allow_local_binding=true
+[permissions.personal.network.domains]
+"localhost"="allow"
+`;
+  writeFileSync(config,settings);
+  const {mac}=f.state().personal;
+  assert.match(mac,/^[a-f0-9]{64}$/);
+  const approval={taskId:f.task().id,cwd:f.folder,prompt:"inspect",mac};
+  const ask=(extra={})=>f.send("inspect",{permissions:{...scope,mac},writeApproval:approval,...extra});
+  return {...f,config,settings,approval,ask};
+}
+
+test("personal Mac access is reviewed per direct message, pinned on resume and never a project grant",async t=>{
+  const f=await personalFixture(t);
+  assert.throws(()=>f.ask({writeApproval:undefined}),/Review Mac/);
+  assert.throws(()=>f.ask({writeApproval:{...f.approval,remember:true}}),/Review Mac/);
+  f.ask();
+  await f.run();
+  assert.equal(f.latest().status,"completed",f.latest().error);
+  assert.equal(f.state().writeGrant,null);
+  f.ask();
+  await f.run();
+  assert.equal(f.latest().status,"completed",f.latest().error);
+  for (const method of ["thread/start","thread/resume","turn/start"]) {
+    const {params}=f.calls(method)[0];
+    assert.equal(params.permissions,"personal");
+    assert.equal(params.approvalPolicy,"on-request");
+    assert.equal(params.approvalsReviewer,"auto_review");
+  }
+  assert.equal(f.calls("turn/start").length,2);
+  assert.ok(f.calls("spawn")[0].args.includes("features.network_proxy=true"));
+});
+
+test("personal Mac access fails closed on policy drift and unexpected sandbox roots",async t=>{
+  const f=await personalFixture(t);
+  f.ask();
+  writeFileSync(f.config,f.settings.replace("localhost","example.invalid"));
+  await f.run();
+  assert.equal(f.latest().status,"failed");
+  assert.equal(f.calls("spawn").length,0);
+  writeFileSync(f.config,f.settings);
+  f.mode({mode:"extraWritable"});
+  f.ask();
+  await f.run();
+  assert.match(f.latest().error,/sandbox or workspace mismatch/);
+  assert.equal(f.calls("turn/start").length,0);
+});

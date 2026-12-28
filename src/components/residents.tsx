@@ -228,7 +228,7 @@ function AgentForm({ sharedFolder, personal, agent, initial, cloud, save, busy, 
           </Field>
         </div>
         {!validModel && !!profile.model && <p role="alert" className="text-xs text-destructive">Enter a valid model ID without spaces.</p>}
-        {!sharedFolder && profile.provider === "codex" && <Field name="agent-runner" title="Codex sessions"
+        {profile.provider === "codex" && <Field name="agent-runner" title="Codex sessions"
           hint={!personal ? "Native sessions are available for local direct tasks only."
             : profile.runner === "native"
               ? "Direct tasks keep their own thread. Groups, helpers and routines stay read only."
@@ -265,7 +265,7 @@ function AgentForm({ sharedFolder, personal, agent, initial, cloud, save, busy, 
             }}>Browse</Button>}
           </div>
         </Field>}
-        {!sharedFolder && profile.provider === "codex" && <PermissionFields value={profile.permissions} personal={personal}
+        {profile.provider === "codex" && <PermissionFields shared={!!sharedFolder} value={profile.permissions} personal={personal}
           change={permissions => change({ permissions })} />}
         <div className="space-y-2">
           <div className="flex items-center gap-3">
@@ -517,7 +517,8 @@ function Conversation({ card, updated, refreshCard, embedded, history, terminal,
   const message = useRef<HTMLTextAreaElement>(null);
   const body = useRef<HTMLDivElement>(null);
   const follow = useRef(!linkedTurn);
-  const attempt = useRef<{ taskId: string; prompt: string; requestId: string } | null>(null);
+  const sentImages = useRef<(() => void) | undefined>(undefined);
+  const attempt = useRef<{ taskId: string; prompt: string; requestId: string; images?: string[] } | null>(null);
   const byId = new Map(data.agents.map(a => [a.id, a]));
   const room = "members" in current ? current : undefined;
   const agent = "provider" in current ? current : undefined;
@@ -631,21 +632,27 @@ function Conversation({ card, updated, refreshCard, embedded, history, terminal,
     follow.current = true;
     if (await save(operation) && operation.action === "send" && !lookup) {
       allowEdit("");
+      if (operation.images) sentImages.current?.();
+      sentImages.current = undefined;
       attempt.current = null;
       changeDraft("");
     }
   }
 
-  async function send(lookup = false) {
-    const prompt = lookup ? "/status" : draft.trim();
+  async function send(lookup = false, images?: string[], onSent?: () => void) {
+    const prompt = lookup ? "/status" : draft.trim() || (images?.length ? "Describe the attached image(s)." : "");
     if (busy || !canSend(task) || !prompt || (!lookup && (preview.warning || (blocked && !preview.local)))) return;
     const taskId = task.id;
-    const requestId = !lookup && attempt.current?.prompt === prompt && attempt.current.taskId === taskId
+    const requestId = !lookup && attempt.current?.prompt === prompt && attempt.current.taskId === taskId &&
+      attempt.current.images?.length === images?.length && !images?.some((url,i)=>attempt.current?.images?.[i] !== url)
       ? attempt.current.requestId : crypto.randomUUID();
-    if (!lookup) attempt.current = { taskId, prompt, requestId };
+    if (!lookup) {
+      attempt.current = { taskId, prompt, requestId, images };
+      sentImages.current = onSent;
+    }
     const expectedRoutes = members.map(({ id, provider, model }) => ({ id, provider, model }));
     const local = lookup || preview.local;
-    const operation = { action: "send" as const, accessRevision: local ? undefined : access?.revision, controlRevision: task.control?.revision, thread: current.id, taskId, prompt, requestId, expectedRoutes,
+    const operation = { action: "send" as const, images, accessRevision: local ? undefined : access?.revision, controlRevision: task.control?.revision, thread: current.id, taskId, prompt, requestId, expectedRoutes,
       runner, reasoning: task.reasoning, permissions: local ? restricted : { ...permissions, mac },
       expectedContext: local ? undefined : context?.version,
       expectedPersonal: !local && personal ? { model: personal.model, effort: personal.effort } : undefined };
@@ -675,22 +682,25 @@ function Conversation({ card, updated, refreshCard, embedded, history, terminal,
     const running = own.find(t => t.status === "running") ?? own.find(pending);
     const messages: ChatItem[] = [];
     for (const turn of own) {
-      messages.push({kind:"user", text:turn.prompt, ts:turn.createdAt});
+      messages.push({kind:"user", text:"[image]\n".repeat(turn.imageCount ?? 0)+turn.prompt, ts:turn.createdAt});
       if (turn.answer) messages.push({kind:"assistant", text:turn.answer});
       if (turn.status !== "completed") messages.push({kind:"assistant", text:turn.error ||
         ({ running:"Working…", queued:"Queued…", failed:"Run failed.", stopped:"Stopped." })[turn.status]});
     }
     const session: ClientSession = {
       key: task.id, title: card?.key === task.id ? card.title : data.tasks[0]?.id === task.id ? agent.name : task.title,
-      agent:agent.provider, cwd:sharedName, model:agent.model, live:true, hasTranscript:true,
+      agent:agent.provider, cwd:sharedName, model:agent.model || own.at(-1)?.model, live:card?.live ?? true, hasTranscript:true,
+      context:card?.context, sessionId:task.id,
       startedAt:own[0]?.createdAt ?? 0, updatedAt:own.at(-1)?.createdAt ?? 0,
       status:running ? "running" : "waiting", attention:own.at(-1)?.status === "failed" ? "error" : undefined,
     };
     return <>
-      <SessionDetail session={session} home="" now={updated ?? session.updatedAt}
+      <SessionDetail key={task.id} session={session} home="" now={updated ?? session.updatedAt}
         onClose={back} onRead={() => {}} onChanged={() => refreshCard?.()}
         shared={{
-          messages, draft, changeDraft, send: () => void send(), busy: busy || !canSend(task) || !!planChild,
+          messages, draft, changeDraft, send: (images,onSent) => void send(false,images,onSent),
+          closeSession: async () => { await changeCard(task.id,"close"); refreshCard?.(); back(); },
+          resume: async () => { await changeCard(task.id,"restore"); refreshCard?.(); }, busy: busy || !canSend(task) || !!planChild,
           warning: preview.warning || (!canSend(task) ? "Open terminal to manage control of this chat." : undefined),
           interrupt: running ? () => void save({action:"stop",id:running.id}) : undefined,
           openTools: () => { setTools(true); setTerminal(true); },
@@ -851,12 +861,8 @@ function Conversation({ card, updated, refreshCard, embedded, history, terminal,
       </p>}
       {runner === "native" && <NativeSession key={task.id} task={task} data={data} busy={busy || !canSend(task)} save={save}
         pending={active.some(turn => turn.taskId === task.id)} />}
-      {data.projects && !preview.warning ? <details className="mb-2 text-xs text-muted-foreground">
-        <summary className="cursor-pointer py-1">Options</summary>
-        <RouteBar task={task} codex={members.some(member => member.provider === "codex")} preview={preview}
-          save={save} busy={busy || !canSend(task)} lookup={() => void send(true)} />
-      </details> : <RouteBar task={task} codex={members.some(member => member.provider === "codex")} preview={preview}
-        save={save} busy={busy || !canSend(task)} lookup={() => void send(true)} />}
+      <RouteBar task={task} codex={members.some(member => member.provider === "codex")} preview={preview}
+        save={save} busy={busy || !canSend(task)} lookup={() => void send(true)} />
       <form className="@container rounded-xl border focus-within:border-ring" onSubmit={e => { e.preventDefault(); void send(); }}>
         {personal && runner === "native" && data.project && !busy && canSend(task) && !data.delegations.some(d => d.childTaskId === task.id) &&
           <SkillPicker thread={current.id} taskId={task.id} project={data.project} draft={draft}
@@ -913,6 +919,9 @@ function Conversation({ card, updated, refreshCard, embedded, history, terminal,
   </section>;
 }
 
+// Survive unmounting the conversation when switching between shared cards.
+let sharedDrafts: Record<string,string> = {};
+
 export function Residents({ cards, updated, embedded, shared, roster = [], refreshRoster, cloud, onClose, onMission, initial }: Props) {
   const [adding, add] = useState(false);
   const [selectedFolder, selectFolder] = useState(initial?.project ?? "");
@@ -949,7 +958,7 @@ export function Residents({ cards, updated, embedded, shared, roster = [], refre
   const [busy, setBusy] = useState(false);
   const [error, report] = useState("");
   const [refresh, reload] = useState(0);
-  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [drafts, setDrafts] = useState<Record<string, string>>(() => shared ? sharedDrafts : {});
   // Each project has its own General task, even when the agent stays the same.
   const [selections, setSelections] = useState<Record<string, string>>({});
   const data = snapshot?.data;
@@ -1134,7 +1143,12 @@ export function Residents({ cards, updated, embedded, shared, roster = [], refre
         current={current} chooseProject={folder => { if (shared) selectFolder(folder); setLinkedTurn(undefined); setProject(folder); }} data={snapshot.data} task={task} choose={id => choose(general.id, id)}
         edit={(tab, jump) => edit({ group: false, agent: current as Resident, project: snapshot.data.project, tab, jump })} save={save} busy={busy}
         onMission={onMission && ((text, folder) => onMission(text, snapshot.data.project ?? folder))} visit={select} linkedTurn={linkedTurn} back={embedded ? onClose : () => select("")} draft={drafts[task.id] || ""}
-        changeDraft={value => setDrafts(old => ({ ...old, [task.id]: value }))} />
+        changeDraft={value => {
+          if (shared) {
+            sharedDrafts = {...sharedDrafts, [task.id]:value};
+            setDrafts(sharedDrafts);
+          } else setDrafts(old => ({ ...old, [task.id]: value }));
+        }} />
         : <section className="p-4"><Button variant="ghost" onClick={embedded ? onClose : () => select("")}><ArrowLeft />{embedded ? "Back to sessions" : "All agents"}</Button>
           {!error && <Skeleton className="mt-4 h-12 w-52" />}</section>
         : <section className="hidden flex-1 flex-col items-center justify-center gap-4 px-6 text-center md:flex">

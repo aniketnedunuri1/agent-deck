@@ -28,7 +28,7 @@ import {
   Users,
   Map as MissionMap,
 } from "lucide-react";
-import { matchesSession, ResidentRows, useSessionRoster } from "./resident-sessions";
+import { ContextMeter, matchesSession, ResidentRows, useSessionRoster } from "./resident-sessions";
 import type { SessionSummary } from "@/lib/residents";
 import { changeCard, dashboardChats, SharedTask } from "./shared-deck";
 import { Residents } from "./residents";
@@ -48,7 +48,7 @@ import { Tag } from "@/components/tag";
 import { CommandMenu } from "@/components/command-menu";
 import { NewSessionDialog } from "@/components/new-session-dialog";
 import { SessionDetail } from "@/components/session-detail";
-import { act, ago, shortPath, DISPLAY, displayState, sessionState, hasUnreadReply, type ClientSession } from "@/lib/client";
+import { act, ago, desktop, shortPath, DISPLAY, displayState, sessionState, hasUnreadReply, type ClientSession } from "@/lib/client";
 import { AGENTS, agentInfo, type AgentId } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -77,7 +77,7 @@ export function Deck({ shared = false, mac = false }: { shared?: boolean; mac?: 
   const [dex, showDex] = React.useState("");
   const [partners, setPartners] = React.useState<Map<string,Partner>>(new Map());
   const knownStages = React.useRef(new Map<string,number>());
-  const [ghostty, setGhostty] = React.useState<string>("ok");
+  const [ghostty, setGhostty] = React.useState<string>("");
   const [meta, setMeta] = React.useState<Meta>({ installed: [], recentDirs: [], home: "" });
   const [filter, setFilter] = React.useState<Filter>({ status: "live", agent: "all" });
   const [days, setDays] = React.useState("2");
@@ -190,6 +190,15 @@ export function Deck({ shared = false, mac = false }: { shared?: boolean; mac?: 
   }, [shared, mac]);
 
   React.useEffect(() => {
+    if (!mac) return;
+    const check = () => void fetch("/api/meta?ghostty=1").then(r => r.json())
+      .then(result => setGhostty(result.ghostty)).catch(() => {});
+    check();
+    window.addEventListener("focus",check);
+    return () => window.removeEventListener("focus",check);
+  }, [mac]);
+
+  React.useEffect(() => {
     const down = (e: KeyboardEvent) => {
       if (dex || teamView || missions || residents) return;
       const typing = (e.target as HTMLElement)?.closest("input, textarea, [contenteditable]");
@@ -258,6 +267,23 @@ export function Deck({ shared = false, mac = false }: { shared?: boolean; mac?: 
         toast.success(`${info.name} evolved to ${stages[info.stage]}!`, {description: agentInfo(p.agent).label + " · " + p.project});
       knownStages.current.set(p.id, info.stage);
     }
+    if (!dashboard) return;
+    const next = new Map<string, keyof typeof DISPLAY>();
+    for (const row of dashboard.rows) {
+      if (row.archived || row.closed) continue;
+      const state = row.control !== "agent" || row.status === "approval" || row.status === "blocked" ? "input"
+        : row.status === "failed" ? "error" : row.status === "queued" || row.status === "running" ? "running"
+        : row.status === "completed" || row.unseen ? "done" : "waiting";
+      next.set(row.taskId, state);
+      const before = prev.current.get(row.taskId);
+      if (!before || before === state || (state !== "input" && state !== "error" && state !== "done")) continue;
+      const title = row.label || (row.general ? row.owner : row.title);
+      const description = state === "done" ? "Turn finished" : DISPLAY[state].label;
+      toast(title, { description });
+      if (document.hidden && "Notification" in window && Notification.permission === "granted")
+        new Notification(title, { body: description });
+    }
+    prev.current = next;
   }, [dashboard]);
   const cloudPartners = new Map(dashboard?.partners.map(p => [p.id,p]));
   const all = shared ? dashboard ? dashboardChats(dashboard) : [] : sessions ?? [];
@@ -297,10 +323,11 @@ export function Deck({ shared = false, mac = false }: { shared?: boolean; mac?: 
     if (row) markRead(row);
   }
   const term = query.trim().toLowerCase();
-  const listed = shared ? [] : roster.rows.filter(row => !row.archived);
+  const listed = shared ? (dashboard?.rows.filter(row => !row.partnerId && !row.archived) ?? [])
+    : roster.rows.filter(row => !row.archived);
   const residentList = listed.filter(row => filter.agent === "all" || row.provider === filter.agent);
   const visibleResidents = residentList.filter(row => matchesSession(row, filter.status) &&
-    [row.title, row.project, row.owner, row.provider].some(value => value.toLowerCase().includes(term)));
+    [row.title, row.project, dashboard?.projects.find(p=>p.folder===row.project)?.name ?? "", row.owner, row.provider].some(value => value.toLowerCase().includes(term)));
   if (sort === "oldest") visibleResidents.reverse();
   if (sort === "status") visibleResidents.sort((a, b) => a.status.localeCompare(b.status));
   const visible = all.filter(
@@ -344,7 +371,7 @@ export function Deck({ shared = false, mac = false }: { shared?: boolean; mac?: 
   if (residents) return (
     <div className="h-dvh overflow-hidden bg-background">
       <Residents cards={shared ? all : undefined} updated={roster.updated} shared={shared} roster={roster.rows} refreshRoster={roster.refresh} initial={typeof residents === "object" ? residents : undefined} cloud={shared} onClose={() => { showResidents(false); refreshRoster(); }}
-        onMission={shared ? undefined : (objective, folder) => setHandoff({objective, folder})} />
+        onMission={shared && !mac ? undefined : (objective, folder) => setHandoff({objective, folder:shared ? "" : folder})} />
       {handoff && <Missions initial="new" monitor={monitor} close={() => setHandoff(undefined)}
         installed={meta.installed} folder={handoff.folder} home={meta.home} objective={handoff.objective.slice(0, 8000)} />}
     </div>
@@ -419,6 +446,7 @@ export function Deck({ shared = false, mac = false }: { shared?: boolean; mac?: 
         </nav>
 
         <div className="space-y-2 border-t border-sidebar-border p-3">
+          {mac && ghostty && <button type="button" title="Open Mac tools and local history" onClick={()=>void desktop()?.openLocal?.()}><GhosttyState state={ghostty} /></button>}
           {shared ? <p className="flex items-center gap-2 px-1 text-xs text-muted-foreground" role="status">
             <span className={cn("size-2 rounded-full", !roster.unavailable && dashboard?.online ? "bg-emerald-400" : "bg-amber-400")} />
             {roster.unavailable ? "Reconnecting…" : !dashboard ? "Connecting…" : dashboard.online ? "Cloud online" : "Worker offline"}
@@ -565,7 +593,7 @@ export function Deck({ shared = false, mac = false }: { shared?: boolean; mac?: 
 
       {dex && <CompanionDex selected={dex} select={showDex} partners={shared ? dashboard?.partners ?? [] : [...partners.values()]} reload={load} shared={shared}/>}
       <CommandMenu
-        now={now}
+        now={shared ? roster.updated : now}
         open={cmdOpen}
         onOpenChange={setCmdOpen}
         sessions={all}
@@ -577,7 +605,7 @@ export function Deck({ shared = false, mac = false }: { shared?: boolean; mac?: 
       {missions && <Missions initial={missions} monitor={monitor} close={()=>showMissions("")} installed={meta.installed} folder={current?.cwd??meta.recentDirs[0]} home={meta.home}/>}
       {teamView && <TeamTasks history={teams} selected={teamView} select={showTeam}
         create={()=>{showTeam("");setStartTeam(true);setNewOpen(true);}}/>}
-      {shared ? newOpen && <SharedTask current={chat} dashboard={dashboard} refresh={refreshRoster}
+      {shared ? newOpen && <SharedTask defaultAgent={filter.agent !== "all" ? filter.agent : undefined} current={chat} dashboard={dashboard} refresh={refreshRoster}
         local={mac ? meta : undefined} startTeam={startTeam} onTeam={id => { showTeam(id); void teams.refresh(); }}
         close={() => { setNewOpen(false); setStartTeam(false); }}
         open={row => { setNewOpen(false); setStartTeam(false); openChat(row); }} /> : <NewSessionDialog
@@ -715,7 +743,7 @@ function SessionList({
           <span className="condition" data-state={state} title={isUnread ? "Open chat to read and reply" : DISPLAY[state].hint}>
             <span>{isUnread ? "Unread" : DISPLAY[state].label}</span>
             <small title={isUnread && s.finishedAt ? new Date(s.finishedAt).toLocaleString() : undefined}>{ago(isUnread && s.finishedAt ? s.finishedAt : s.updatedAt, now)}</small>
-            {s.context != null && <meter title={`Estimated context remaining: ${s.context}%`} aria-label="Estimated context remaining" max={100} value={s.context} low={20} high={50} optimum={100}/>}
+            <ContextMeter value={s.context} shared={shared}/>
           </span>
           {!shared && s.live && !s.terminalId && <span className="unlinked" title="Not matched to a Ghostty tab">{s.tty || "Unlinked"}</span>}
         </button>

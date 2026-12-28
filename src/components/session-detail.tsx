@@ -5,8 +5,9 @@ import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
 import { transcriptPaths } from "@/lib/transcript-paths";
 import remarkGfm from "remark-gfm";
 import { toast } from "sonner";
-import { ArrowUp, Sparkles, ChevronRight, Copy, Hash, History, Image as ImageIcon, ImagePlus, Link2, Loader2, OctagonX, SquareArrowOutUpRight, Wrench, X } from "lucide-react";
+import { Archive, ArrowUp, Sparkles, ChevronRight, Copy, Hash, History, Image as ImageIcon, ImagePlus, Link2, Loader2, OctagonX, SquareArrowOutUpRight, Wrench, X } from "lucide-react";
 import { RenameChat, RenameSession } from "./rename-session";
+import { ContextMeter } from "./resident-sessions";
 import { SessionGraph } from "./session-graph";
 import { ShipProject } from "./ship-project";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -20,7 +21,7 @@ import { act, ago, refocusApp, shortPath, DISPLAY, displayState, type ClientSess
 import { agentInfo, type ChatItem } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
-type Attachment = { id: string; url: string; name: string; path?: string };
+type Attachment = { bytes?: number; id: string; url: string; name: string; path?: string };
 type Pending = { id: string; text: string; images: string[]; at: number; sending: boolean };
 
 const drafts = new Map<string, string>();
@@ -36,7 +37,8 @@ export function SessionDetail({
 }: {
   shared?: {
     messages: ChatItem[]; draft: string; changeDraft: (value: string) => void;
-    busy: boolean; send: () => void; interrupt?: () => void; openTools: () => void;
+    busy: boolean; send: (images?: string[], onSent?: () => void) => void;
+    closeSession: () => Promise<void>; resume: () => Promise<void>; interrupt?: () => void; openTools: () => void;
     rename: (name: string) => Promise<void>; warning?: string;
     edits?: { enabled: boolean; toggle: (value: boolean) => void };
   };
@@ -64,8 +66,8 @@ export function SessionDetail({
   const pinned = React.useRef(true);
   const fileInput = React.useRef<HTMLInputElement>(null);
   const agent = agentInfo(s.agent);
-  const canResume = !s.live && !!agent.resume && !!s.sessionId;
-  const canMessage = s.live && !!s.terminalId;
+  const canResume = !shared && !s.live && !!agent.resume && !!s.sessionId;
+  const canMessage = s.live && (shared ? s.agent === "codex" && !shared.busy : !!s.terminalId);
   const resuming = canResume && pending.some(p => now - p.at < 15_000);
 
   const loadTranscript = React.useCallback(async () => {
@@ -116,8 +118,24 @@ export function SessionDetail({
   const addFiles = (files: File[]) => {
     const images = files.filter((f) => f.type.startsWith("image/"));
     if (files.length && !images.length) toast.error("Only images can be attached");
+    if (shared && (!canMessage || images.length + attachments.length > 4 ||
+        images.reduce((n,file)=>n+file.size,0) + attachments.reduce((n,a)=>n+(a.bytes ?? 0),0) > 8*1024*1024))
+      return toast.error("Choose up to four images totaling 8 MB or less for a Codex message.");
     for (const file of images) {
       const id = crypto.randomUUID();
+      if (shared) {
+        if (!/^image\/(png|jpeg|gif|webp)$/.test(file.type)) { toast.error("Choose PNG, JPEG, GIF or WebP."); continue; }
+        // Keep the selection in memory until the user sends the message.
+        const reader = new FileReader();
+        reader.onload = () => {
+          const url = String(reader.result);
+          setAttachments(list => list.map(a=>a.id===id ? {...a,url,path:url} : a));
+        };
+        reader.onerror = () => { setAttachments(list=>list.filter(a=>a.id!==id)); toast.error("Couldn’t read image"); };
+        setAttachments(list=>[...list,{id,url:"",bytes:file.size,name:file.name || "Pasted image"}]);
+        reader.readAsDataURL(file);
+        continue;
+      }
       setAttachments((a) => [...a, { id, url: URL.createObjectURL(file), name: file.name || "Pasted image" }]);
       fetch("/api/upload", {
         method: "POST",
@@ -137,11 +155,15 @@ export function SessionDetail({
   };
 
   const uploading = attachments.some((a) => !a.path);
-  const canSend = shared ? !shared.busy && !shared.warning && !!draft.trim() : (canMessage || (canResume && !resuming && !attachments.length)) && !sending && !uploading && (!!draft.trim() || attachments.length > 0);
+  const canSend = shared ? s.live && !shared.busy && !shared.warning && !uploading && (!!draft.trim() || !!attachments.length) : (canMessage || (canResume && !resuming && !attachments.length)) && !sending && !uploading && (!!draft.trim() || attachments.length > 0);
 
   const send = async () => {
     if (!canSend || sendLock.current) return;
-    if (shared) return shared.send();
+    if (shared) {
+      pinned.current = true;
+      return shared.send(attachments.length ? attachments.map(a => a.path!) : undefined,
+        () => setAttachments(list=>list.filter(a=>!attachments.includes(a))));
+    }
     sendLock.current = true;
     const text = draft;
     const atts = attachments;
@@ -198,7 +220,7 @@ export function SessionDetail({
           <DialogHeader>
             <DialogTitle>Close this session?</DialogTitle>
             <DialogDescription className="break-words">
-              {closeTarget?.terminalId
+              {shared ? "This removes the chat from Active sessions on both devices. Reopen it from All sessions." : closeTarget?.terminalId
                 ? `This ends the agent and closes its Ghostty terminal “${closeTarget.terminalName || closeTarget.title}”.`
                 : `This ends the agent in “${closeTarget?.title}”.`} Saved chat history stays available.
             </DialogDescription>
@@ -208,6 +230,12 @@ export function SessionDetail({
             <Button variant="destructive" disabled={closing} onClick={async () => {
               if (!closeTarget) return;
               setClosing(true);
+              if (shared) {
+                try { await shared.closeSession(); }
+                catch (error) { toast.error((error as Error).message); }
+                finally { setClosing(false); setCloseTarget(null); }
+                return;
+              }
               const ok = await run({ action: "close", key: closeTarget.key, terminalId: closeTarget.terminalId, pid: closeTarget.pid }, "Session closed");
               setClosing(false);
               setCloseTarget(null);
@@ -222,19 +250,21 @@ export function SessionDetail({
           <p className="text-sm">Drop images to attach</p>
         </div>
       )}
-      <header className="app-drag flex h-11 shrink-0 items-center gap-1 border-b px-3">
+      <header className="app-drag @container/detail flex h-11 shrink-0 items-center gap-1 border-b px-3">
         <Button variant="ghost" size="icon-sm" className="app-no-drag text-muted-foreground" onClick={onClose} aria-label="Close">
           <X className="size-4" />
         </Button>
         <span className="truncate text-sm text-muted-foreground">{agent.label}</span>
         <div className="app-no-drag ml-auto flex items-center gap-1">
-          {!shared && s.cwd && <ShipProject sessionKey={s.key} />}
+          {s.cwd && <ShipProject sessionKey={s.key} shared={remote} />}
           <SessionGraph session={s} items={items} shared={remote} />
           {shared?.interrupt && <Button variant="ghost" size="sm" disabled={shared.busy} onClick={shared.interrupt}>
-            <OctagonX className="size-4" /><span className="max-sm:sr-only">Interrupt</span>
+            <OctagonX className="size-4" /><span className="@max-[590px]/detail:sr-only">Interrupt</span>
           </Button>}
-          {s.live && s.status === "waiting" && s.pid && (
-            <Button variant="ghost" size="sm" onClick={() => setCloseTarget(s)}>Close session</Button>
+          {shared && !s.live && <Button size="sm" variant="ghost" disabled={shared.busy}
+            onClick={() => shared.resume().catch(error=>toast.error(error.message))}><History/>Resume</Button>}
+          {s.live && s.status !== "running" && (shared || !!s.pid) && (
+            <Button variant="ghost" size="sm" onClick={() => setCloseTarget(s)} title="Close session" aria-label="Close session"><Archive className="@min-[590px]/detail:hidden"/><span className="@max-[590px]/detail:sr-only">Close session</span></Button>
           )}
           {s.live && s.status === "running" && s.terminalId && (
             <Tooltip>
@@ -256,7 +286,7 @@ export function SessionDetail({
             </Button>
           )}
           {shared ? <Button variant="ghost" size="sm" className="text-muted-foreground" onClick={shared.openTools}>
-            <SquareArrowOutUpRight className="size-4" /><span className="max-sm:sr-only">Open terminal</span>
+            <SquareArrowOutUpRight className="size-4" /><span className="@max-[590px]/detail:sr-only">Open terminal</span>
           </Button> : s.live && (
             <Tooltip>
               <TooltipTrigger asChild>
@@ -315,6 +345,12 @@ export function SessionDetail({
                 {now - s.updatedAt < 10000 ? "active now" : `last active ${ago(s.updatedAt, now)} ago`}
               </span>
             </Prop>}
+            {s.context != null && <Prop label="Context">
+              <span className="detail-context flex items-center gap-2 text-xs" title={shared ? "Space left for recent chat before older exchanges roll out of the next run" : undefined}>
+                <ContextMeter value={s.context} shared={remote}/>{s.context}% {shared ? "recent chat space left" : "left"}
+              </span>
+            </Prop>}
+            {shared && <Prop label="Process"><span className="text-xs text-muted-foreground">Cloud worker · Fresh CLI</span></Prop>}
             {!shared && s.live && (
               <Prop label="Process">
                 <span className="font-mono text-xs text-muted-foreground">
@@ -326,10 +362,10 @@ export function SessionDetail({
             {s.sessionId && (
               <Prop label="Session ID">
                 <button
-                  className="flex items-center gap-1.5 font-mono text-xs text-muted-foreground hover:text-foreground"
+                  className="flex min-w-0 items-center gap-1.5 text-left font-mono text-xs break-all text-muted-foreground hover:text-foreground"
                   onClick={() => {
-                    navigator.clipboard.writeText(agent.resume ? agent.resume(s.sessionId!) : s.sessionId!);
-                    toast("Copied resume command");
+                    navigator.clipboard.writeText(!shared && agent.resume ? agent.resume(s.sessionId!) : s.sessionId!);
+                    toast(shared ? "Copied session ID" : "Copied resume command");
                   }}
                 >
                   {s.sessionId}
@@ -375,7 +411,7 @@ export function SessionDetail({
                 {attachments.map((a) => (
                   <div key={a.id} className="group relative size-14 overflow-hidden rounded-md border bg-muted">
                     {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img src={a.url} alt={a.name} className={cn("size-full object-cover", !a.path && "opacity-50")} />
+                    <img src={a.url || undefined} alt={a.name} className={cn("size-full object-cover", !a.path && "opacity-50")} />
                     {!a.path && <Loader2 className="absolute inset-0 m-auto size-4 animate-spin text-muted-foreground" />}
                     <button
                       type="button"
@@ -389,7 +425,7 @@ export function SessionDetail({
                 ))}
               </div>
             )}
-            <PromptInput agent={shared ? undefined : s.agent} sessionKey={s.key}
+            <PromptInput shared={remote} agent={s.agent} sessionKey={s.key}
               value={draft}
               onChange={(e) => {
                 const value = e.target.value;
@@ -400,7 +436,7 @@ export function SessionDetail({
               }}
               maxLength={shared ? 16000 : undefined}
               onPaste={(e) => {
-                if (shared) return;
+                if (shared && !canMessage) return;
                 const files = [...e.clipboardData.files].filter((f) => f.type.startsWith("image/"));
                 if (files.length) {
                   if (!e.clipboardData.getData("text/plain")) e.preventDefault();
@@ -419,10 +455,11 @@ export function SessionDetail({
               className="max-h-40 min-h-[44px] resize-none border-0 bg-transparent shadow-none focus-visible:ring-0 dark:bg-transparent"
             />
             <div className="flex items-center gap-1 px-2 pb-2">
-              {shared ? shared.edits && <label className="flex shrink-0 items-center gap-1 py-1 text-xs text-muted-foreground">
+              {shared?.edits && <label className="flex shrink-0 items-center gap-1 py-1 text-xs text-muted-foreground">
                 <input type="checkbox" disabled={shared.busy} checked={shared.edits.enabled}
                   onChange={e => shared.edits?.toggle(e.target.checked)} />Allow edits
-              </label> : <><input
+              </label>}
+              <input
                 ref={fileInput}
                 type="file"
                 accept="image/png,image/jpeg,image/gif,image/webp"
@@ -446,8 +483,8 @@ export function SessionDetail({
                     <ImagePlus className="size-4" />
                   </Button>
                 </TooltipTrigger>
-                <TooltipContent>Attach images — or drag them in / paste</TooltipContent>
-              </Tooltip></>}
+                <TooltipContent>{shared && s.agent !== "codex" ? "Switch to Codex to attach images" : "Attach images, drag them in or paste"}</TooltipContent>
+              </Tooltip>
               <span className={cn("text-xs text-muted-foreground", shared && "ml-2 hidden sm:inline")}>
                 {resuming ? "Resuming conversation…" : canResume ? "Enter to resume and send" :
                   !shared && !canMessage ? "Link the tab above to send" : <><kbd>⏎</kbd> send · <kbd>⇧⏎</kbd> newline</>}

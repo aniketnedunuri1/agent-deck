@@ -157,10 +157,11 @@ test("CLI providers restrict tools and credentials, use isolated reply files and
   for (const id of ["codex","claude"]) {
     const exe = path.join(tmp,id);
     await writeFile(exe, `#!${process.execPath}
-      if (process.argv.includes("--help")) { console.log(${JSON.stringify(codexHelp)}); process.exit(); }
+      if (process.argv.includes("--help")) { console.log(${JSON.stringify(codexHelp+"\n  -i, --image <FILE>...")}); process.exit(); }
       let input = "";
       process.stdin.on("data", chunk => input+=chunk);
       process.stdin.on("end", () => {
+        if (process.argv.includes("--image") && require("node:fs").readFileSync(process.argv[process.argv.indexOf("--image")+1]).toString("hex")!=="89504e470d0a1a0a") process.exit(1);
         if (${JSON.stringify(keys)}.some(key => process.env[key]) || !input.includes("private notes")) process.exit(1);
         const args=process.argv.slice(2);
         const result=JSON.stringify(args);
@@ -177,6 +178,12 @@ test("CLI providers restrict tools and credentials, use isolated reply files and
     assert.ok(args.includes("example-v1"));
     assert.ok(!args.includes("--effort"));
     if (id==="codex") {
+      const imageTurn=input("codex");
+      const images=["data:image/png;base64,iVBORw0KGgo="];
+      const sent=JSON.parse(await runTurn({...imageTurn,sharedProject:true,
+        turn:{...imageTurn.turn,source:"user",images}}));
+      assert.ok(sent.includes("--image"));
+      await assert.rejects(readFile(sent[sent.indexOf("--image")+1]),{code:"ENOENT"});
       assert.ok(args.includes('default_permissions="deck-read"') && args.includes("--ephemeral"));
       assert.ok(args.includes("--no-subagents") && args.includes("--ignore-user-config"));
       assert.equal(args[args.indexOf("--web-search")+1],"disabled");

@@ -1,5 +1,6 @@
 // Single-host queue. Provider execution stays in the worker process.
 // Start "node scripts/residents.mjs worker" to run jobs independently.
+import { cardActivity, decodeChatImages, historyBudget } from "./resident-cloud.mjs";
 import { award, companions, installCompanions } from "./resident-companions.mjs";
 import { catalog, cloudFolder, sharedRoot } from "./resident-cloud.mjs";
 import { randomUUID, createHash } from "node:crypto";
@@ -159,7 +160,9 @@ function open() {
   )`);
   if (shared) {
     installCompanions(db);
-    db.exec(`CREATE TABLE IF NOT EXISTS chat_reviews(
+    db.exec(`CREATE TABLE IF NOT EXISTS chat_images(
+      turnId TEXT PRIMARY KEY REFERENCES turns(id) ON DELETE CASCADE, payload TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS chat_reviews(
       builder TEXT PRIMARY KEY REFERENCES turns(id) ON DELETE CASCADE, project TEXT NOT NULL)`);
   }
   // Display preferences never delete a task or change its agent's identity.
@@ -219,7 +222,8 @@ function hostInfo() {
 }
 
 // Keep the Mac dashboard independent of terminal scans. Only return roster
-// metadata and aggregate companion progress, never messages or agent notes.
+// metadata, aggregate progress and a bounded preview for active cloud chats.
+// Imported exchanges and private agent notes stay out of previews.
 export function dashboard() {
   if (!shared) throw Error("Shared projects are unavailable.");
   const db=open();
@@ -243,6 +247,7 @@ export function dashboard() {
         row.closed=!!card?.closed;
         row.unseen=stats?.reply > (card?.seen ?? 0) ? stats.reply : undefined;
       }
+      cardActivity(db,rows);
       const online=db.prepare("SELECT seen FROM worker").get()?.seen > now-leaseMs;
       return {rows,projects,partners,online};
     },true);
@@ -286,7 +291,7 @@ export function snapshot(thread,requestedProject,controller) {
         task.native = nativeState(db,task.id);
       }
       const facts = direct ? factsFor(db,thread,project) : [];
-      const turns = project ? db.prepare(`SELECT ${turnFields},${!cloud && direct ? "trace,prUpdate,verification,request LIKE 'repair:%' AS repair," : ""}resolvedModel,controllerRevision,coalesce(dispatchOrder,rowid) AS sequence FROM turns WHERE thread=?
+      const turns = project ? db.prepare(`SELECT ${turnFields},${shared ? "(SELECT json_array_length(payload) FROM chat_images WHERE turnId=turns.id) AS imageCount," : ""}${!cloud && direct ? "trace,prUpdate,verification,request LIKE 'repair:%' AS repair," : ""}resolvedModel,controllerRevision,coalesce(dispatchOrder,rowid) AS sequence FROM turns WHERE thread=?
         AND taskId IN (SELECT id FROM tasks WHERE thread=? AND project=?) ORDER BY rowid`).all(thread,thread,project) : [];
       const seen = db.prepare("SELECT seen FROM worker").get()?.seen;
       const online = seen != null && seen > now - leaseMs;
@@ -595,6 +600,11 @@ function enqueue(db, thread, members, prompt, source, now, request=randomUUID(),
     const decision = routePrompt({...profile,permissions:scope},prompt,reasoning,context);
     if (retry && decision.blocked) throw Error(decision.blocked);
     const route = retry || decision;
+    if (options.images !== undefined) {
+      check(shared && !retry && !route.local && profile.chat && profile.provider==="codex" &&
+        thread===agent && source==="user" && options.action==="send","Attach images to a regular Codex message.");
+      decodeChatImages(options.images);
+    }
     if (route.local) {
       // One snapshot per request, even in rooms. Never seed context or consume a run.
       insert.run(randomUUID(),thread,taskId,agent,request,prompt,source,now,profile.provider,"",
@@ -680,6 +690,8 @@ function enqueue(db, thread, members, prompt, source, now, request=randomUUID(),
     insert.run(id,thread,taskId,agent,request,prompt,source,now,profile.provider,model,
       effort,reason,0,route.blocked ? "failed":"queued","",route.blocked || "",JSON.stringify(scope),profile.model,runner,key,controlRevision,grantId,
       version,resolvedModel);
+    if (options.images) db.prepare("INSERT INTO chat_images VALUES(?,?)").run(id,JSON.stringify(options.images));
+    if (shared && retry) db.prepare("INSERT INTO chat_images SELECT ?,payload FROM chat_images WHERE turnId=?").run(id,retry.id);
     if (access?.revision) db.prepare("UPDATE turns SET accessRevision=? WHERE id=?").run(access.revision,id);
     if (options.prApproval) {
       check(!cloud && !retry && !assignment && runner==="native" && scope.files==="write" &&
@@ -1172,6 +1184,10 @@ function claim(db, now) {
     dispatchOrder=max(rowid,coalesce((SELECT max(coalesce(dispatchOrder,rowid))+1 FROM turns
       WHERE taskId=? AND status IN ('completed','failed','stopped')),0))
     WHERE id=? RETURNING ${turnFields}`).get(row.taskId,row.job);
+  if (shared) {
+    const images=db.prepare("SELECT payload FROM chat_images WHERE turnId=?").get(turn.id);
+    if (images) turn.images=JSON.parse(images.payload);
+  }
   turn.permissions = agent.permissions;
   db.prepare("UPDATE agents SET runDay=?, attempts=? WHERE id=?").run(day(now),++agent.runsToday,agent.id);
   if (planStep(db,turn.id)) {
@@ -1180,9 +1196,9 @@ function claim(db, now) {
     agent.routine="";
     return {agent,turn,history:[],facts:[],agentNames:{}};
   }
-  const history = db.prepare(`SELECT id,taskId,thread,agent,status,substr(prompt,1,4000) AS prompt,
-    substr(answer,1,8000) AS answer FROM turns WHERE taskId=? AND status='completed' AND local=0
-    ORDER BY coalesce(dispatchOrder,rowid) DESC LIMIT 30`).all(turn.taskId).reverse();
+  const history = db.prepare(`SELECT id,taskId,thread,agent,status,substr(prompt,1,?) AS prompt,
+    substr(answer,1,?) AS answer FROM turns WHERE taskId=? AND status='completed' AND local=0
+    ORDER BY coalesce(dispatchOrder,rowid) DESC LIMIT ?`).all(historyBudget.prompt,historyBudget.answer,turn.taskId,historyBudget.turns).reverse();
   const agentNames = Object.fromEntries(db.prepare(`SELECT id,json_extract(profile,'$.name') AS name FROM agents
     WHERE id IN (SELECT agent FROM turns WHERE taskId=?)`).all(turn.taskId).map(a=>[a.id,a.name]));
   if (turn.thread !== agent.id) {
@@ -1460,6 +1476,7 @@ function finish(db,turn,{answer,error,durationMs,inputTokens,outputTokens,retryA
   // Only the first successful request may seed an empty checkpoint.
   // A stopped prompt and a deliberately cleared objective stay out.
   if (result?.status === "completed") {
+    if (shared) db.prepare("UPDATE chat_images SET payload=(SELECT json_group_array(null) FROM json_each(payload)) WHERE turnId=?").run(turn.id);
     if (checkpoint && turn.runner==="native" && turn.thread===turn.agent && turn.source==="user") {
       const {patch,project,revision}=checkpoint;
       const fields=["progress","evidence","decisions","nextActions"].map(key=>patch[key] ?? null);

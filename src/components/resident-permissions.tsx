@@ -17,13 +17,15 @@ export function permissionLabel(value: Permissions) {
   ].join(" · ");
 }
 
-export function PermissionFields({ personal, value, change }: {
+export function PermissionFields({ shared, personal, value, change }: {
+  shared?: boolean;
   personal: Personal | null; value: Permissions; change: (permissions: Permissions) => void;
 }) {
   const servers = [...new Set([...(personal?.servers ?? []), ...value.servers])];
   return <fieldset className="grid min-w-0 gap-3 rounded-lg border p-3">
     <legend className="px-1 font-medium">Tools &amp; Permissions</legend>
-    <p className="text-xs leading-relaxed text-muted-foreground">{personal
+    <p className="text-xs leading-relaxed text-muted-foreground">{shared ? "Read only by default. Choose Allow edits in a direct chat to approve a single write."
+      : personal
       ? "For direct chats only. Groups, helpers and routines run isolated with read-only files and restricted MCP."
       : "This host supports only isolated, read-only Codex runs with restricted MCP."}</p>
     <div className="grid min-w-0 gap-1.5 sm:grid-cols-2 sm:items-center sm:gap-3">
@@ -97,6 +99,7 @@ export function WriteReview({ sharedName, review, busy, cancel, approve, trustAg
         <DialogDescription>For this message, Codex can change or delete shared files and run tests. Both devices will see the changes.</DialogDescription>
       </DialogHeader>
       <p className="max-h-[35dvh] overflow-auto rounded-lg bg-muted p-3 text-sm whitespace-pre-wrap wrap-anywhere">{approval.prompt}</p>
+      {operation.action === "send" && !!operation.images?.length && <p className="text-sm">Attached images · {operation.images.length}</p>}
       <DialogFooter>
         <Button variant="ghost" disabled={busy} onClick={cancel}>Cancel</Button>
         <Button disabled={busy} onClick={() => approve()}>Approve and run</Button>

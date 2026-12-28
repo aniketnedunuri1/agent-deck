@@ -1,6 +1,6 @@
 import os from "node:os";
 import { guard } from "@/lib/server/guard";
-import { run } from "@/lib/server/sh";
+import { osascript, run } from "@/lib/server/sh";
 import { getScan } from "@/lib/server/state";
 import { AGENTS } from "@/lib/types";
 
@@ -10,6 +10,10 @@ let installed: string[] | undefined;
 export async function GET(req: Request) {
   const denied = guard(req);
   if (denied) return denied;
+  if (new URL(req.url).searchParams.has("ghostty")) {
+    const result = await osascript('return application id "com.mitchellh.ghostty" is running');
+    return Response.json({ ghostty: !result.ok ? "no-permission" : result.out === "true" ? "ok" : "not-running" });
+  }
   if (!installed) {
     // Interactive login shell so nvm/brew PATH entries are present.
     const bins = AGENTS.map((a) => a.bins[0]).join(" ");

@@ -37,7 +37,7 @@ export function shortPath(p?: string, home?: string) {
   return home && p.startsWith(home) ? "~" + p.slice(home.length) : p;
 }
 
-type DesktopBridge = { pickFolder: (p: string) => Promise<string | null>; focusApp: () => Promise<void> };
+type DesktopBridge = { openLocal?: () => Promise<void>; pickFolder: (p: string) => Promise<string | null>; focusApp: () => Promise<void> };
 
 /** Native helpers exposed by the desktop shell (undefined in a normal browser). */
 export function desktop(): DesktopBridge | undefined {

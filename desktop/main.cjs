@@ -71,7 +71,7 @@ async function createWindow(remote) {
   const window = win;
   window.on("focus", () => { win = window; });
   if (remote) {
-    window.webContents.session.setPermissionRequestHandler((_web, _permission, callback) => callback(false));
+    window.webContents.session.setPermissionRequestHandler((web, permission, callback) => callback(permission === "notifications" && web?.getURL() === ORIGIN + "/shared"));
     window.webContents.on("will-redirect", (event, url) => {
       if (new URL(url).origin !== origin) event.preventDefault();
     });
@@ -94,6 +94,13 @@ async function createWindow(remote) {
     }
   }
 }
+
+ipcMain.handle("open-local", async (e) => {
+  if (e.senderFrame?.url !== ORIGIN + "/shared") return;
+  const existing = BrowserWindow.getAllWindows().find(w => w.webContents.getURL() === ORIGIN + "/");
+  if (existing) { existing.show(); existing.focus(); return; }
+  await createWindow();
+});
 
 // Native "choose folder" sheet for the new-session dialog.
 ipcMain.handle("pick-folder", async (e, defaultPath) => {

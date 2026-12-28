@@ -48,6 +48,7 @@ export type Resident = Profile & {
 
 export type Room = { id: string; name: string; members: string[] };
 export type SessionSummary = {
+  context?: number;
   pinned: 0 | 1; archived: 0 | 1; general: 0 | 1;
   thread: string; taskId: string; project: string; title: string; owner: string;
   provider: Provider; updatedAt: number;
@@ -115,6 +116,7 @@ export type Fact = {
 export type PRPreview = { repo: string; branch: string; base: string; tree: string | null; diff?: string };
 export type PRUpdate = Omit<PRPreview, "diff"> & { number: number };
 export type Turn = {
+  imageCount?: number;
   repair?: boolean;
   verification?: { status: "passed" | "failed" | "blocked"; summary: string; output: string };
   prUpdate?: Pick<PRUpdate, "repo" | "branch" | "number"> & { head?: string; issue?: string };
@@ -211,7 +213,7 @@ export type Action =
       sourceTurnId: string; prompt: string; requestId: string; route: ForgeRoute }
   | { action: "delegate"; controlRevision?: number; thread: string; taskId: string; prompt: string; requestId: string;
       expectedRoutes: Pick<Resident, "id" | "provider" | "model">[] }
-  | { action: "send"; accessRevision?: number; prApproval?: PRUpdate; controlRevision?: number; thread: string; taskId: string; prompt: string; requestId: string;
+  | { action: "send"; images?: string[]; accessRevision?: number; prApproval?: PRUpdate; controlRevision?: number; thread: string; taskId: string; prompt: string; requestId: string;
       runner: Runner; permissions: Permissions; expectedContext?: string; expectedPersonal?: Pick<Personal, "model" | "effort">; writeGrant?: string; writeApproval?: WriteApproval;
       expectedRoutes: Pick<Resident, "id" | "provider" | "model">[]; reasoning: Reasoning }
   | { action: "retry"; accessRevision?: number; controlRevision?: number; id: string; runner: Runner; permissions: Permissions; writeGrant?: string; writeApproval?: WriteApproval }

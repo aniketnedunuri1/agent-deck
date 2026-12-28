@@ -212,3 +212,37 @@ test("restored companions keep earned XP, exclude imports and share new mileston
   assert.equal(stats.fast,6);
   assert.deepEqual(stats.bonuses,{test:1,fix:1});
 });
+
+test("shared meters follow the worker history budget and keep saved replies",async t=>{
+  const {chat,second,agent,send,poll,dashboard,snapshot}=await fixture(t);
+  const card=id=>dashboard().rows.find(r=>r.thread===id);
+  assert.equal(card(chat).context,100);
+  for (let n=1;n<=4;n++) {
+    send(chat,second);
+    const [job]=poll();
+    assert.equal(card(chat).lastRole,"user");
+    poll([{id:job.turn.id,result:{...result,answer:"x".repeat(9000)}}]);
+    assert.equal(card(chat).context,100-25*n);
+    assert.equal(card(chat).lastMessage.length,140);
+    assert.equal(card(chat).lastRole,"assistant");
+  }
+  assert.equal(card(agent).context,100);
+  assert.equal(snapshot(chat,second).turns.length,4);
+});
+
+test("only explicitly attached raster images reach the selected Codex turn",async t=>{
+  const {agent,chat,second,send,poll,snapshot,dashboard}=await fixture(t);
+  const images=["data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="];
+  assert.throws(()=>send(agent,second,{images}));
+  for(const bad of [["file:///tmp/file"],["data:image/png;base64,dGV4dA=="],Array(5).fill(images[0])])
+    assert.throws(()=>send(chat,second,{images:bad}));
+  send(chat,second,{images});
+  const [job]=poll();
+  assert.deepEqual(job.turn.images,images);
+  poll([{id:job.turn.id,result}]);
+  assert.equal(snapshot(chat,second).turns[0].imageCount,1);
+  assert(!JSON.stringify([snapshot(chat,second),dashboard()]).includes(images[0]));
+  send(chat,second);
+  const [next]=poll();
+  assert(!JSON.stringify(next).includes(images[0]));
+});

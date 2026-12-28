@@ -8,7 +8,7 @@ import type { Partner } from "@/lib/progression";
 import type { SessionSummary, SharedProject } from "@/lib/residents";
 
 export type Dashboard = {
-  rows: (SessionSummary & { partnerId?: string; label?: string; startedAt?: number; closed?: boolean; unseen?: number })[];
+  rows: (SessionSummary & { partnerId?: string; lastMessage?: string; lastRole?: ClientSession['lastRole']; label?: string; startedAt?: number; closed?: boolean; unseen?: number })[];
   projects: SharedProject[];
   partners: Partner[];
   online: boolean;
@@ -29,7 +29,8 @@ export function dashboardChats(data: Dashboard): ClientSession[] {
         status === "stopped" ? "stopped" : "waiting",
       attention: row.control !== "agent" || status === "approval" || status === "blocked" ? "input" :
         status === "failed" ? "error" : undefined,
-      lastMessage: status === "queued" ? "Queued" : status === "paused" ? "Paused" : undefined,
+      context: row.context, lastRole: row.lastRole,
+      lastMessage: status === "queued" ? "Queued" : status === "paused" ? "Paused" : row.lastMessage,
     }];
   });
 }
@@ -48,14 +49,14 @@ export function changeCard(id: string, change: "rename" | "close" | "restore" | 
   return post({action:"chatCard", id, change, name, seen});
 }
 
-export function SharedTask({ dashboard, close, refresh, open, current, local, startTeam, onTeam }: {
+export function SharedTask({ defaultAgent, dashboard, close, refresh, open, current, local, startTeam, onTeam }: {
   dashboard?: Dashboard; close: () => void; refresh: () => void; open: (row: SessionSummary) => void;
-  current?: SessionSummary; local?: {installed: AgentId[]; home:string; recentDirs:string[]};
+  defaultAgent?: AgentId; current?: SessionSummary; local?: {installed: AgentId[]; home:string; recentDirs:string[]};
   startTeam: boolean; onTeam: (id:string) => void;
 }) {
   const projects = dashboard?.projects ?? [];
   return <NewSessionDialog open onOpenChange={value => { if (!value) close(); }}
-    installed={["codex","claude"]} sessions={dashboard ? dashboardChats(dashboard) : []}
+    defaultAgent={defaultAgent} installed={["codex","claude"]} sessions={dashboard ? dashboardChats(dashboard) : []}
     initialFolder={projects.find(p => p.folder === current?.project)?.name}
     recentDirs={projects.map(p => p.name)} home="" startTeam={startTeam} onTeam={onTeam} onLaunched={() => {}}
     shared={{ projects, local, refresh, start: async (project,provider,prompt,review) => {

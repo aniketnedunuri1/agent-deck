@@ -60,6 +60,15 @@ export function matchesSession(row: SessionSummary, status: string) {
     : category(row) === status);
 }
 
+export function ContextMeter({ value, shared }: { value?: number; shared?: boolean }) {
+  if (value == null) return null;
+  const description = shared
+    ? `${value}% recent chat space left. The worker carries up to 30 exchanges or 32,000 characters. Older messages stay saved.`
+    : `Estimated context remaining: ${value}%`;
+  return <meter title={description} aria-label="Estimated context remaining" aria-valuetext={description}
+    max={100} value={value} low={20} high={50} optimum={100}/>;
+}
+
 export function ResidentRows({ rows, open, projects }: { projects?: Dashboard["projects"]; rows: SessionSummary[]; open: (row: SessionSummary) => void }) {
   if (!rows.length) return null;
   return <section className="party-list mb-4" aria-label="Agent sessions">
@@ -83,6 +92,7 @@ export function ResidentRows({ rows, open, projects }: { projects?: Dashboard["p
           <span className="condition" data-state={state}>
             <span>{row.status}</span>
             <small>Open session</small>
+            <ContextMeter value={row.context} shared/>
           </span>
         </button>
       </div>;

@@ -159,7 +159,7 @@ export function NewSessionDialog({
             <Toggle checked={team} change={value=>{ if (value && where==="window") setWhere("tab"); setTeam(value); }}><span className="sr-only">Add </span>Reviewer</Toggle>
           </DialogHeader>
           <div className="min-h-0 space-y-4 overflow-y-auto px-5 py-4">
-          <PromptInput agent={shared ? undefined : agent}
+          <PromptInput agent={agent} shared={!!shared}
             id="prompt"
             aria-label={team ? "Team task" : "First message (optional)"}
             required={team}

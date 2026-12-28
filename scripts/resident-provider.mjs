@@ -1,6 +1,6 @@
-import { cloudWrite } from "./resident-cloud.mjs";
+import { cloudWrite, decodeChatImages, historyBudget } from "./resident-cloud.mjs";
 import { lstatSync } from "node:fs";
-import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { desktopProfileFor, approvedReads, checkCodexWorkspace, checkCodexFlags, taskPermissions, redactSecrets } from "./resident-codex.mjs";
@@ -73,13 +73,13 @@ function context({ agent, turn, history, agentNames = {}, task, facts = [], shar
   ].filter(Boolean).join("\n\n");
 
   const transcript = [];
-  let remaining = 32000;
-  for (let i = history.length - 1; i >= 0 && transcript.length < 60; i--) {
+  let remaining = historyBudget.characters;
+  for (let i = history.length - 1; i >= 0 && transcript.length < historyBudget.turns * 2; i--) {
     const row = history[i];
     if (row.local || row.thread !== turn.thread || row.status !== "completed" || (row.taskId ?? null) !== (turn.taskId ?? null)) continue;
     const pair = [
-      { role: "user", content: row.prompt.slice(0, 4000) },
-      { role: "assistant", content: (group ? (agentNames[row.agent] || "Teammate") + ": " : "") + row.answer.slice(0, 8000) },
+      { role: "user", content: row.prompt.slice(0, historyBudget.prompt) },
+      { role: "assistant", content: (group ? (agentNames[row.agent] || "Teammate") + ": " : "") + row.answer.slice(0, historyBudget.answer) },
     ];
     remaining -= pair[0].content.length + pair[1].content.length;
     if (remaining < 0) break;
@@ -224,6 +224,14 @@ async function runInFolder(input,scope,native) {
     const answer = await runAgent({
       agent: turn.provider, model: turn.model, effort: turn.effort, cwd: agent.folder, resident: true, review: scope.files === "read",
       async prepare(env, flags) {
+        if (turn.images) {
+          if (!input.sharedProject || turn.thread!==agent.id || turn.source!=="user") throw Error("Invalid image request.");
+          for (const [index,{buffer,ext}] of decodeChatImages(turn.images).entries()) {
+            const file=path.join(temp,"attachment-"+index+"."+ext);
+            await writeFile(file,buffer,{flag:"wx",mode:0o600});
+            flags.push("--image",file);
+          }
+        }
         if (agent.accessPolicy?.internet) {
           const mode=flags.indexOf("--web-search");
           if (mode<0 || flags[mode+1]!=="disabled") throw Error("Codex web search mode unavailable.");

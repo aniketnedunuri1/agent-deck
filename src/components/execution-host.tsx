@@ -34,3 +34,66 @@ export function hostStatus(data: Routing, task: Task, provider?: string) {
   if (!data.mac.capabilities.some(c=>c.projectId===task.projectId && c.provider===provider))
     return "Provider unavailable on Mac";
 }
+
+import { useState } from "react";
+import type { Save } from "@/lib/residents";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "./ui/dialog";
+import { Button } from "./ui/button";
+
+export function TaskHost({task,project,save,busy,available,empty}: {
+  task: Task; project:string; save:Save; busy:boolean; available:boolean; empty:boolean;
+}) {
+  const [open,show]=useState(false);
+  const [destination,choose]=useState<Execution>();
+  const op=task.transfer;
+  const active=op && op.stage!=="done";
+  const target=active ? op.target : destination;
+  const route={thread:task.thread,project,taskId:task.id,routeRevision:task.routeRevision!};
+  async function decide(decision:string) {
+    if (await save({action:"handoff",...route,execution:target,decision,operationId:op?.id,tree:op?.review?.tree})) {
+      if (decision==="cancel") show(false);
+    }
+  }
+  return <>
+    <HostChoice compact value={task.execution} busy={busy} available={available} change={execution=>{
+      if (task.execution===execution && !active) return;
+      if (empty && !active) {void save({action:"chooseHost",...route,execution});return;}
+      choose(execution);show(true);
+    }}/>
+    {active && <button className="app-no-drag text-xs text-primary" onClick={()=>show(true)}>Review</button>}
+    <Dialog open={open} onOpenChange={show}>
+      <DialogContent className="max-h-[90dvh] overflow-auto sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle>{op?.stage==="done" && op.target===destination ? "Location updated" : "Move task to "+(target==="local"?"Local":"Cloud")}</DialogTitle>
+          <DialogDescription>Keep this conversation and pause project work during review. Finish or cancel queued turns first. Unpublished changes stay on the source unless you approve a transfer.</DialogDescription>
+        </DialogHeader>
+        {target==="local" && <p className="text-sm">Continuing authorizes a fast-forward only on a clean matching Mac checkout. Conflicts stop the move.</p>}
+        {active && <div className="grid gap-2 text-sm">
+          <strong>{op.repo.name} · {op.repo.branch}</strong>
+          {op.review && <>
+            <p>Source {op.review.branch} at {op.review.head.slice(0,12)} · Published {op.review.remote.slice(0,12)}</p>
+            <p>{op.review.commits.length} unpublished commits stay on the source. A transfer publishes one snapshot of the listed changes to <code className="break-all">{op.branch}</code>.</p>
+            <pre className="max-h-40 overflow-auto rounded bg-muted p-2 text-xs">{op.review.files.join("\n") || "No changes to transfer"}</pre>
+            {!!op.review.commits.length && <details><summary>Source commits</summary><pre className="overflow-auto text-xs">{op.review.commits.join("\n")}</pre></details>}
+          </>}
+          {op.commit && <code className="break-all">{op.commit}</code>}
+          <p role="status">{op.error || (op.interrupted ? "Worker interrupted. Check that the old process stopped before recovery." :
+            op.stage==="inspect" ? "Waiting for the source worker" : op.stage==="prepare" ? "Verifying destination" :
+            op.stage==="review" ? "Review every file before publishing." : "Checking transfer branch")}</p>
+        </div>}
+        {!active && op?.stage==="done" && op.target===destination && <code className="break-all text-sm">{op.commit}</code>}
+        <DialogFooter className="flex-wrap">
+          {!active ? op?.stage==="done" && op.target===destination ? <Button onClick={()=>show(false)}>Done</Button> :
+            <Button disabled={busy} onClick={()=>decide("begin")}>Pause and review</Button> : <>
+            {op.interrupted ? <Button disabled={busy} onClick={()=>decide("recover")}>Confirmed stopped · Recover</Button> : <>
+              {op.stage==="uncertain" && <Button disabled={busy} onClick={()=>decide("recover")}>Check remote branch</Button>}
+              <Button variant="outline" disabled={busy || op.busy} onClick={()=>decide("cancel")}>Cancel move</Button>
+              {["inspect","review","failed"].includes(op.stage) && <Button disabled={busy || op.busy} onClick={()=>decide("latest")}>Use published revision</Button>}
+              {op.stage==="review" && !!op.review?.files.length && <Button disabled={busy} onClick={()=>decide("transfer")}>Publish snapshot and move</Button>}
+            </>}
+          </>}
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  </>;
+}

@@ -1,3 +1,4 @@
+import { installTransfers, locked, transferView, changeTransfer, exchangeOperation, workspaceId } from "./resident-transfer.mjs";
 import { approvedRepository, repositories, connection, repositoryFor } from "./resident-repositories.mjs";
 import { createProject } from "./resident-cloud.mjs";
 import { binding, checkBinding, eligibleHost, enabled, enroll, expireMac, installHosts, interrupt, leaseMs, macSession, preference, routingInfo } from "./resident-hosts.mjs";
@@ -166,6 +167,7 @@ function open() {
   )`);
   if (shared) {
     installCompanions(db);
+    installTransfers(db);
     db.exec("CREATE TABLE IF NOT EXISTS repository_grants(folder TEXT PRIMARY KEY,repository TEXT NOT NULL,revoked INTEGER DEFAULT 0)");
     if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='task_routes'").get()) transaction(db,()=>installHosts(db));
     db.exec(`CREATE TABLE IF NOT EXISTS chat_images(
@@ -307,7 +309,7 @@ export function snapshot(thread,requestedProject,controller) {
         : rooms.some(r=>r.id===thread) ? projectFor(db,thread) : null;
       const tasks = project ? tasksFor(db,thread,project) : [];
       for (const task of tasks) {
-        if (shared) Object.assign(task,binding(db,task.id));
+        if (shared) Object.assign(task,binding(db,task.id),{transfer:transferView(db,task.id,now)});
         if (direct) task.control = sessionControl(db,task.id,now,controller);
         task.worktree = getWorktree(db,task.id);
         task.native = nativeState(db,task.id);
@@ -593,7 +595,10 @@ function enqueue(db, thread, members, prompt, source, now, request=randomUUID(),
     check(prior.thread === thread && prior.taskId === taskId && prior.prompt === prompt,"Request ID was already used.");
     return;
   }
-  if (shared) checkBinding(db,taskId,options,retry);
+  if (shared) {
+    checkBinding(db,taskId,options,retry);
+    check(!locked(db,binding(db,taskId).projectId),"Finish or cancel the project handoff first.");
+  }
   // A new turn reopens the task. Duplicate requests above leave it archived.
   db.prepare("UPDATE tasks SET archived=0 WHERE id=? AND archived=1").run(taskId);
   if (shared) db.prepare("UPDATE chat_cards SET closed=0 WHERE taskId=? AND closed=1").run(taskId);
@@ -885,6 +890,11 @@ function apply(db, body, now) {
     }
     return id;
   }
+  if (shared && action==="handoff") {
+    taskForSend(db,body.thread,body.taskId,body.project);
+    authorizeSend(db,body.taskId,now,body);
+    return changeTransfer(db,body,now);
+  }
   if (shared && action==="disconnectRepository") {
     const folder=cloudFolder(body.project,cloud,shared);
     const repo=connection(db,folder);
@@ -899,6 +909,7 @@ function apply(db, body, now) {
     check(typeof taskId==="string" && taskForSend(db,thread,taskId,project)===taskId &&
       db.prepare("SELECT 1 FROM agents WHERE id=?").get(thread),"Choose a direct task.");
     authorizeSend(db,taskId,now,body);
+    check(!locked(db,binding(db,taskId).projectId),"Finish or cancel the project handoff first.");
     check(!db.prepare("SELECT 1 FROM turns WHERE taskId=?").get(taskId),
       "Save a checkpoint and review the workspace before moving this conversation.");
     const target=preference(db,execution);
@@ -1135,6 +1146,12 @@ function acquire(db, owner, now) {
 
 function schedule(db, now) {
   for (const row of db.prepare("SELECT * FROM agents WHERE paused=0 AND nextRun<=?").all(now)) {
+    if (shared) {
+      const route=binding(db,taskForSend(db,row.id));
+      if (locked(db,route.projectId)) continue;
+      try { checkBinding(db,taskForSend(db,row.id),{}); repositoryFor(db,JSON.parse(row.profile).folder); }
+      catch { continue; }
+    }
     const agent = resident(row,now);
     const interval = agent.intervalMinutes * 60_000;
     // Coalesce missed ticks into one job, keep the original cadence and never build a backlog.
@@ -1278,7 +1295,7 @@ function claim(db, now, host) {
   if (shared) {
     Object.assign(turn,binding(db,turn.taskId),{attempt});
     if (turn.execution==="local") delete agent.folder;
-    else if (row.repository) turn.repository=row.repository;
+    else if (row.repository) {turn.repository=row.repository;turn.workspaceId=workspaceId(db,turn.taskId);}
     const images=db.prepare("SELECT payload FROM chat_images WHERE turnId=?").get(turn.id);
     if (images) turn.images=JSON.parse(images.payload);
   }
@@ -1695,7 +1712,8 @@ function exchange(db,poll,host,now) {
   }
   if (mac) db.prepare("UPDATE host_sessions SET lastBatch=? WHERE owner=?").run(lastBatch,owner);
   else db.prepare("INSERT OR REPLACE INTO outbound VALUES(1,?,?,?)").run(owner,sequence,lastBatch);
-  return {sequence,work,cancel};
+  const operation=shared ? exchangeOperation(db,poll,host.device,now) : undefined;
+  return {sequence,work,cancel,...(operation && {operation})};
 }
 
 export function exchangeMac(poll,token,now=Date.now()) {

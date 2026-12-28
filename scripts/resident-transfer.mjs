@@ -1,0 +1,144 @@
+import { randomUUID } from "node:crypto";
+import { binding, enabled, leaseMs, preference } from "./resident-hosts.mjs";
+import { repositoryFor } from "./resident-repositories.mjs";
+
+export function installTransfers(db) {
+  db.exec(`CREATE TABLE IF NOT EXISTS transfers(
+    taskId TEXT PRIMARY KEY,projectId TEXT NOT NULL,active INTEGER NOT NULL,data TEXT NOT NULL);
+    CREATE UNIQUE INDEX IF NOT EXISTS transfer_lock ON transfers(projectId) WHERE active=1;
+    CREATE TABLE IF NOT EXISTS task_checkouts(taskId TEXT PRIMARY KEY,workspaceId TEXT NOT NULL,commitId TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS transfer_events(id TEXT,taskId TEXT,atMs INTEGER,actor TEXT,device TEXT,stage TEXT,commitId TEXT);`);
+}
+const ensure=(ok,msg)=>{if (!ok) throw Error(msg);};
+const hash=v=>typeof v==="string" && /^[a-f0-9]{40}$/.test(v);
+export function operation(db,id) {
+  const row=db.prepare("SELECT data FROM transfers WHERE taskId=?").get(id);
+  return row && JSON.parse(row.data);
+}
+export function workspaceId(db,id) {
+  return db.prepare("SELECT workspaceId FROM task_checkouts WHERE taskId=?").get(id)?.workspaceId ?? id;
+}
+function put(db,op,actor) {
+  const active=Number(!["cancelled","done"].includes(op.stage));
+  db.prepare("INSERT INTO transfers VALUES(?,?,?,?) ON CONFLICT(taskId) DO UPDATE SET active=excluded.active,data=excluded.data")
+    .run(op.taskId,op.projectId,active,JSON.stringify(op));
+  if (actor) db.prepare("INSERT INTO transfer_events VALUES(?,?,?,?,?,?,?)").run(op.id,op.taskId,Date.now(),actor,
+    op.claim?.device ?? op.source.device,op.stage,op.commit ?? null);
+}
+export function transferView(db,id,now) {
+  const op=operation(db,id);
+  if (!op || op.stage==="cancelled") return;
+  const {stage,target,review,commit,error,repo,branch}=op;
+  return {id:op.id,stage,target:target.execution,review,commit,error,repo,branch,
+    busy:!!op.claim && op.claim.seen>now-leaseMs,interrupted:!!op.claim && op.claim.seen<=now-leaseMs};
+}
+export function locked(db,projectId) {
+  return !!db.prepare("SELECT 1 FROM transfers WHERE projectId=? AND active=1").get(projectId);
+}
+
+export function changeTransfer(db,body,now) {
+  const {taskId,thread,project,execution,decision,operationId}=body;
+  const task=db.prepare(`SELECT k.*,a.profile FROM tasks k JOIN agents a ON a.id=k.thread
+    WHERE k.id=? AND k.thread=? AND k.project=?`).get(taskId,thread,project);
+  const source=binding(db,taskId);
+  ensure(task && source && body.routeRevision===source.routeRevision,"Refresh the task location.");
+  const actor=process.env.DECK_LOGIN || "operator";
+  if (decision==="begin") {
+    const repo=repositoryFor(db,project);
+    ensure(repo,"Stay on this host or connect a reviewed GitHub repository first. No files were copied.");
+    ensure(enabled() && execution!==source.execution && ["cloud","local"].includes(execution),"Choose another location.");
+    const target=preference(db,execution);
+    if (target.execution==="local") ensure(db.prepare("SELECT 1 FROM mac_devices,json_each(grants) WHERE device=? AND value=? AND revoked=0")
+      .get(target.device,source.projectId),"Approve this repository on the paired Mac first.");
+    ensure(!locked(db,source.projectId) && !db.prepare(`SELECT 1 FROM turn_routes r JOIN turns t ON t.id=r.turnId
+      WHERE r.projectId=? AND (r.reconcile OR t.status IN ('queued','running'))`).get(source.projectId),
+      "Finish, stop or reconcile pending project work first.");
+    ensure(!db.prepare("SELECT 1 FROM delegations WHERE childTaskId=?").get(taskId),"Keep helper work on the original host.");
+    const profile=JSON.parse(task.profile);
+    const id=randomUUID();
+    put(db,{id,taskId,projectId:source.projectId,source,target,repo,stage:"inspect",workspaceId:workspaceId(db,taskId),
+      provider:profile.provider,model:profile.model,checkpoint:task.revision,branch:"deck/transfer-"+id},actor);
+    return taskId;
+  }
+  const op=operation(db,taskId);
+  ensure(op && op.id===operationId && !["done","cancelled"].includes(op.stage),"Review the current request.");
+  if (op.claim) {
+    ensure(op.claim.seen<=now-leaseMs && decision==="recover","Wait for the worker. Confirm a stopped attempt before recovery.");
+    op.claim=undefined;
+    // After an uncertain push, recovery may inspect the ref but never push it again.
+    if (op.stage==="publish") op.stage="recover";
+    else if (op.stage!=="inspect") {op.stage="failed";op.error="Inspect the destination before starting another handoff.";}
+  } else if (decision==="recover" && op.stage==="uncertain") {
+    op.stage="recover";op.error=undefined;
+  } else if (decision==="cancel") op.stage="cancelled";
+  else if (decision==="latest" && ["inspect","review","failed"].includes(op.stage)) {
+    op.stage="prepare";op.commit=op.review?.remote;op.ref=op.repo.branch;op.error=undefined;
+  } else if (decision==="transfer" && op.stage==="review") {
+    ensure(op.review.tree===body.tree && op.review.files.length,"Review the current files.");
+    op.stage="publish";
+  } else throw Error("Stale handoff decision.");
+  put(db,op,actor);
+  return taskId;
+}
+
+function complete(db,op,response) {
+  if (response.error) {
+    op.error=String(response.error).slice(0,350);
+    op.stage=op.stage==="publish" ? "uncertain" : "failed";
+    return;
+  }
+  if (op.stage==="inspect") {
+    const {base,head,tree,remote,files,commits,branch}=response;
+    ensure([base,head,tree,remote].every(hash) && Array.isArray(files) && files.length<=300 &&
+      files.every(f=>typeof f==="string" && f.length<512) && Array.isArray(commits) && commits.every(hash) &&
+      typeof branch==="string","Invalid review.");
+    op.review={base,head,tree,remote,files,commits,branch};
+    op.stage="review";
+  } else if (op.stage==="publish" || op.stage==="recover") {
+    ensure(hash(response.commit) && response.tree===op.review.tree,"Unexpected transfer commit.");
+    op.commit=response.commit;op.ref=op.branch;op.stage="prepare";
+  } else if (op.stage==="prepare") {
+    ensure(hash(response.commit) && (!op.commit || response.commit===op.commit),"Destination commit changed.");
+    const task=db.prepare("SELECT k.revision,a.profile FROM tasks k JOIN agents a ON a.id=k.thread WHERE k.id=?").get(op.taskId);
+    const profile=JSON.parse(task.profile);
+    ensure(profile.provider===op.provider && profile.model===op.model && task.revision===op.checkpoint,"Checkpoint or runtime changed.");
+    if (op.target.execution==="cloud") db.prepare("INSERT OR REPLACE INTO task_checkouts VALUES(?,?,?)")
+      .run(op.taskId,op.id,response.commit);
+    ensure(db.prepare("UPDATE task_routes SET execution=?,device=?,revision=revision+1 WHERE taskId=? AND revision=? AND device=?")
+      .run(op.target.execution,op.target.device,op.taskId,op.source.routeRevision,op.source.device).changes,"Location changed.");
+    op.commit=response.commit;op.stage="done";
+  }
+}
+
+export function exchangeOperation(db,poll,device,now) {
+  if (!poll.operations || !enabled()) return;
+  const reply=poll.operation;
+  const rows=db.prepare("SELECT data FROM transfers WHERE active=1").all();
+  for (const row of rows) {
+    const op=JSON.parse(row.data);
+    const expected=op.stage==="prepare"?op.target:op.source;
+    if (expected.device!==device || !["inspect","publish","prepare","recover"].includes(op.stage)) continue;
+    if (op.claim) {
+      if (op.claim.owner!==poll.owner || op.claim.seen<=now-leaseMs || reply?.attempt!==op.claim.attempt) continue;
+      op.claim.seen=now;
+      if (reply.result) {
+        try {
+          const folder=db.prepare("SELECT project FROM tasks WHERE id=?").get(op.taskId).project;
+          ensure(repositoryFor(db,folder)?.id===op.repo.id,"Connection changed.");
+          complete(db,op,reply.result);
+        } catch (error) { op.stage="failed";op.error=error.message; }
+        op.claim=undefined;
+      }
+      put(db,op,reply.result ? device : undefined);
+      return;
+    }
+    if (reply || process.env.DECK_DRAIN==="1" || (device==="cloud" && !poll.repositories)) continue;
+    if (device!=="cloud" && !poll.capabilities?.some(c=>c.projectId===op.projectId && c.provider===op.provider)) continue;
+    const folder=db.prepare("SELECT project FROM tasks WHERE id=?").get(op.taskId).project;
+    try { ensure(repositoryFor(db,folder)?.id===op.repo.id,"Connection changed."); }
+    catch { op.stage="failed";op.error="Repository access changed.";put(db,op,device);continue; }
+    op.claim={attempt:randomUUID(),owner:poll.owner,seen:now,device};
+    put(db,op,device);
+    return op;
+  }
+}

@@ -3,6 +3,7 @@
 import { constants, accessSync, lstatSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
+import { runHandoff } from "./resident-handoff.mjs";
 import { pollQueue } from "./resident-outbound.mjs";
 import { runTurn } from "./resident-provider.mjs";
 import { hostMemory } from "./resident-execution.mjs";
@@ -92,7 +93,17 @@ export function runMac(file,{signal=new AbortController().signal,fetch=globalThi
         sharedProject:true,verifyLaunch,onActivity:text=>onActivity(redact(text))}));
     } catch { throw Error("Mac provider failed. Check the selected CLI, folder and permissions on the Mac."); }
   }
-  return pollQueue({config,runTurn:execute,fetch,availableMemory,signal,now,tickMs,check,details});
+  function operation(op,signal,guard) {
+    const local=grants.find(g=>g.projectId===op.projectId);
+    function verify() {
+      guard();
+      if (op.claim.device!==device || !local || !details().capabilities.some(c=>c.projectId===op.projectId && c.provider===op.provider))
+        throw Error("Mac project or provider unavailable.");
+    }
+    verify();
+    return runHandoff(op,{signal,local,check:verify});
+  }
+  return pollQueue({config,runTurn:execute,operation,fetch,availableMemory,signal,now,tickMs,check,details});
 }
 
 if (import.meta.main) {

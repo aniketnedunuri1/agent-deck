@@ -1,4 +1,7 @@
 import { cloudFolder, cloudWrite, sharedRoot } from "./resident-cloud.mjs";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { runHandoff } from "./resident-handoff.mjs";
 import { checkout } from "./resident-git.mjs";
 import { verifyPermissions } from "./resident-permissions.mjs";
 // Supervised private-host runner. Only the web service opens the queue.
@@ -58,21 +61,37 @@ export async function runOutbound({
     const {turn,agent,signal}=input;
     if (!turn.repository) return runTurn(input);
     input.onActivity("Checking repository authorization");
-    const task=await checkout(turn.repository,turn.taskId,{env,signal});
+    const task=await checkout(turn.repository,turn.workspaceId ?? turn.taskId,{env,signal});
     signal.throwIfAborted();
     input.verifyLaunch();
     input.onActivity(task.branch+" · "+task.base);
     return runTurn({...input,agent:{...agent,folder:task.folder},isolatedRepository:true});
   }
-  return pollQueue({config,runTurn:dispatch,fetch,availableMemory,signal,now,tickMs,
+  async function operation(op,signal,check) {
+    if (op.claim.device!=="cloud" || !env.DECK_GIT_ROOT) throw Error("Cloud Git unavailable.");
+    if (op.stage==="prepare" && (!env.DECK_RUNNER_IMAGE || !env.DECK_RUNNER_NETWORK || !["codex","claude"].includes(op.provider)))
+      throw Error("Check the provider and sandbox on the destination.");
+    if (op.stage==="prepare") {
+      if (!/^sha256:[a-f0-9]{64}$/.test(env.DECK_RUNNER_IMAGE) || !/^(none|deck-[a-z0-9-]+)$/.test(env.DECK_RUNNER_NETWORK))
+        throw Error("Invalid sandbox configuration.");
+      const probe=promisify(execFile);
+      const options={signal,timeout:15000,env:{PATH:"/usr/bin:/bin"}};
+      await probe("/usr/bin/docker",["network","inspect",env.DECK_RUNNER_NETWORK],options);
+      await probe("/usr/bin/docker",["run","--rm","--pull=never","--network=none","--read-only",
+        "--cap-drop=ALL","--security-opt=no-new-privileges","--user",String(process.getuid()),
+        "--entrypoint",op.provider,env.DECK_RUNNER_IMAGE,"--version"],options);
+    }
+    return runHandoff(op,{env,signal,check});
+  }
+  return pollQueue({config,runTurn:dispatch,operation,fetch,availableMemory,signal,now,tickMs,
     check:work=>checkWork(work,config),details:()=>({repositories:!!env.DECK_GIT_ROOT,workspace:config.workspace,projectsRoot:config.root})});
 }
 
-export async function pollQueue({config,runTurn,fetch,availableMemory,signal,now,tickMs,check,details}) {
+export async function pollQueue({config,runTurn,fetch,availableMemory,signal,now,tickMs,check,details,operation}) {
   const owner = randomUUID();
   const active = new Map();
   const started = new Set();
-  let sequence = 0, lastAck = now();
+  let sequence = 0, lastAck = now(), control;
 
   function timeLeft() {
     const elapsed = now() - lastAck;
@@ -84,7 +103,8 @@ export async function pollQueue({config,runTurn,fetch,availableMemory,signal,now
     // Activity or results can arrive while fetch is pending. Only retire results
     // included in this exact request, after a matching acknowledgement.
     const jobs = Array.from(active, ([id,{activity,result,attempt}]) => ({id,activity,result,attempt}));
-    const body = JSON.stringify({protocol:2,owner,sequence:++sequence,...details(),...memorySample(availableMemory()),jobs});
+    const receipt=control && {attempt:control.attempt,result:control.result};
+    const body = JSON.stringify({operations:!!operation,operation:receipt,protocol:2,owner,sequence:++sequence,...details(),...memorySample(availableMemory()),jobs});
     const timeout = AbortSignal.timeout(Math.min(4000,timeLeft()));
     const sentAt = now();
     let response, data;
@@ -106,6 +126,17 @@ export async function pollQueue({config,runTurn,fetch,availableMemory,signal,now
       throw Error("Unexpected worker acknowledgement.");
     }
     lastAck = sentAt;
+    if (receipt?.result) control=undefined;
+    if (data.operation && operation && !control) {
+      const op=data.operation;
+      const job={attempt:op.claim.attempt,controller:new AbortController()};
+      control=job;
+      const signal=AbortSignal.any([job.controller.signal,AbortSignal.timeout(180000)]);
+      job.done=Promise.resolve().then(()=>operation(op,signal,()=>{signal.throwIfAborted();timeLeft();}))
+        .then(result=>{job.result=result;},error=>{
+          job.result={error:error.code || error.name!=="Error" ? "Check the selected workspace and worker." : error.message.slice(0,350)};
+        });
+    }
     for (const job of jobs) if (job.result) active.delete(job.id);
     for (const id of data.cancel) active.get(id)?.controller.abort(Error("Stopped"));
     for (const work of data.work) {
@@ -134,7 +165,9 @@ export async function pollQueue({config,runTurn,fetch,availableMemory,signal,now
   } catch (error) {
     if (!signal.aborted) throw error;
   } finally {
+    control?.controller.abort();
     for (const job of active.values()) job.controller.abort(Error("Worker stopped."));
+    await control?.done;
     await Promise.all(Array.from(active.values(), job => job.done));
   }
 }

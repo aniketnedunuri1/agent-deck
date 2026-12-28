@@ -14,7 +14,7 @@ import type { Action, Profile, Provider, Resident, Room, RuntimeSettings, Save, 
 import { desktop, type ClientSession } from "@/lib/client";
 import type { ChatItem } from "@/lib/types";
 import { GhosttyButton, SessionDetail } from "./session-detail";
-import { HostChoice, hostStatus } from "./execution-host";
+import { HostChoice, TaskHost, hostStatus } from "./execution-host";
 import type { Execution } from "@/lib/residents";
 import { changeCard } from "./shared-deck";
 import { cn } from "@/lib/utils";
@@ -557,11 +557,8 @@ function Conversation({ card, updated, refreshCard, embedded, history, terminal,
   const defaultEdits=!localHost && data.defaultEdits;
   const waiting=hostStatus(data,task,agent?.provider);
   const hostChoice=data.routing && agent && data.project && task.routeRevision ?
-    <HostChoice compact value={task.execution} busy={busy} available={!!task.projectId && !!data.mac?.grants.includes(task.projectId)}
-      change={execution=>{
-        if (execution===task.execution) return;
-        void save({action:"chooseHost",thread:agent.id,project:data.project!,taskId:task.id,execution,routeRevision:task.routeRevision!});
-      }}/> : undefined;
+    <TaskHost key={task.id} task={task} project={data.project} save={save} busy={busy}
+      empty={!data.turns.some(t=>t.taskId===task.id)} available={!!task.projectId && !!data.mac?.grants.includes(task.projectId)}/> : undefined;
   const editsEnabled = !!canEdit && (defaultEdits ? editTask !== task.id : editTask === task.id);
   const toggleEdits = (value: boolean) => allowEdit(value === !!defaultEdits ? "" : task.id);
   const permissions = editsEnabled ? { ...restricted, files: "write" as const }

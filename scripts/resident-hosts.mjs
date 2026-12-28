@@ -129,6 +129,7 @@ export function routingInfo(db,now) {
 export const eligibleHost=`
   AND EXISTS (SELECT 1 FROM turn_routes r JOIN task_routes k ON k.taskId=t.taskId
     WHERE r.turnId=t.id AND r.device=? AND r.revision=k.revision AND k.device=r.device AND k.projectId=r.projectId
+    AND NOT EXISTS (SELECT 1 FROM transfers tr WHERE tr.projectId=r.projectId AND tr.active=1)
     AND NOT EXISTS (SELECT 1 FROM turn_routes h WHERE h.projectId=r.projectId AND h.reconcile=1)
     AND (r.execution='cloud' OR EXISTS (SELECT 1 FROM json_each(?) c
       WHERE json_extract(c.value,'$.projectId')=r.projectId AND json_extract(c.value,'$.provider')=t.provider

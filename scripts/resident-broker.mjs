@@ -79,7 +79,7 @@ export async function macRequest(request,exchange) {
       !count(body.availableMemory) || !Array.isArray(body.jobs) || body.jobs.length>10 ||
       !body.jobs.every(j=>validJob(j) && uuid(j.attempt)) ||
       new Set(body.jobs.map(j=>j.id)).size!==body.jobs.length ||
-      Object.keys(body).some(k=>!["protocol","owner","sequence","availableMemory","pressure","jobs","capabilities"].includes(k)))
+      Object.keys(body).some(k=>!["protocol","owner","sequence","availableMemory","pressure","jobs","capabilities","operations","operation"].includes(k)))
     return reply(400);
   try {
     const result=exchange(body,token);

@@ -1,0 +1,27 @@
+[Unit]
+Description=Agent Deck private phone redirect
+After=network-online.target tailscaled.service agent-deck-web.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+WorkingDirectory=/srv/agent-deck
+EnvironmentFile=/etc/agent-deck/phone.env
+ExecStart=/usr/local/bin/node infra/tailscale/phone-redirect.mjs
+Restart=always
+RestartSec=4
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

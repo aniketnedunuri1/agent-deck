@@ -1,0 +1,34 @@
+#!/usr/bin/python3
+from pathlib import Path
+from datetime import datetime,timezone
+import sqlite3,tempfile,os,shutil,time
+db,=Path('/var/lib/agent-deck').glob('cloud-*/state.sqlite')
+os.chdir('/var/backups/agent-deck')
+paths=[db,Path(str(db)+'-wal'),Path(str(db)+'-journal')]
+def capture():
+    result={}
+    for f in paths:
+        try: st=f.stat()
+        except FileNotFoundError: continue
+        result[f]=(st.st_ino,st.st_size,st.st_mtime_ns,st.st_ctime_ns)
+    return result
+for attempt in range(30):
+    time.sleep(.15)
+    with tempfile.TemporaryDirectory(dir='.') as tmp:
+        folder=Path(tmp)
+        before=capture()
+        if db not in before or paths[2] in before: continue
+        try:
+            for path in before: shutil.copyfile(path,folder/path.name)
+        except FileNotFoundError: continue
+        if before!=capture(): continue
+        source=sqlite3.connect(folder/db.name)
+        dest=sqlite3.connect(folder/'snapshot')
+        source.backup(dest)
+        source.close()
+        if dest.execute('pragma integrity_check').fetchall()!=[('ok',)]: raise RuntimeError('Invalid snapshot')
+        dest.execute('select count(*) from tasks').fetchone()
+        dest.close()
+        os.replace(folder/'snapshot',datetime.now(timezone.utc).strftime('day-%u.sqlite'))
+        break
+else: raise RuntimeError('Database busy')

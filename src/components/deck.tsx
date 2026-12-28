@@ -48,7 +48,7 @@ import { Tag } from "@/components/tag";
 import { CommandMenu } from "@/components/command-menu";
 import { NewSessionDialog } from "@/components/new-session-dialog";
 import { SessionDetail } from "@/components/session-detail";
-import { act, ago, desktop, shortPath, DISPLAY, displayState, sessionState, hasUnreadReply, type ClientSession } from "@/lib/client";
+import { act, ago, desktop, shortPath, DISPLAY, displayState, sessionState, hasUnreadReply, localViewKey, type ClientSession } from "@/lib/client";
 import { AGENTS, agentInfo, type AgentId } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -75,6 +75,11 @@ export function Deck({ shared = false, mac = false }: { shared?: boolean; mac?: 
   });
   const [sessions, setSessions] = React.useState<ClientSession[] | null>(null);
   const [dex, showDex] = React.useState("");
+  const [sharedDex, setSharedDex] = React.useState(shared);
+  function openDex(id: string, fromShared: boolean) {
+    setSharedDex(fromShared);
+    showDex(id);
+  }
   const [partners, setPartners] = React.useState<Map<string,Partner>>(new Map());
   const knownStages = React.useRef(new Map<string,number>());
   const [ghostty, setGhostty] = React.useState<string>("");
@@ -91,6 +96,13 @@ export function Deck({ shared = false, mac = false }: { shared?: boolean; mac?: 
     listPane.current?.scrollTo(0, 0);
   }, [filter, query, sort, byFolder]);
   const [chat, openChat] = React.useState<SessionSummary>();
+  React.useEffect(() => {
+    if (!selected) return;
+    const row = listPane.current?.querySelector<HTMLButtonElement>(".party-row[aria-current=true]");
+    const group = row?.closest("details");
+    if (group) group.open = true;
+    row?.scrollIntoView({ block: "nearest" });
+  }, [selected]);
   const [residents, showResidents] = React.useState<boolean | SessionSummary>(false);
   const roster = useSessionRoster(shared);
   const { dashboard, refresh: refreshRoster } = roster;
@@ -105,13 +117,14 @@ export function Deck({ shared = false, mac = false }: { shared?: boolean; mac?: 
   const [now, setNow] = React.useState(0);
   const [refreshing, setRefreshing] = React.useState(false);
   const prev = React.useRef<Map<string, keyof typeof DISPLAY>>(new Map());
+  const sharedPrev = React.useRef<Map<string, keyof typeof DISPLAY>>(new Map());
   // A session we just launched; selected as soon as its agent process shows up.
-  const awaiting = React.useRef<{ launchId: string; until: number } | null>(null);
+  const awaiting = React.useRef<string | null>(null);
 
   const lastScan = React.useRef(0);
   const previousSessions = React.useRef<ClientSession[]>([]);
-  const load = React.useCallback(async () => {
-    if (shared) { refreshRoster(); return; }
+  const loadLocal = React.useCallback(async () => {
+    if (shared && !mac) return;
     try {
       const r = await fetch(`/api/sessions?days=${days}`);
       const j = await r.json();
@@ -159,11 +172,12 @@ export function Deck({ shared = false, mac = false }: { shared?: boolean; mac?: 
       prev.current = new Map(list.map((s) => [s.key, displayState(s, j.scannedAt)]));
       const w = awaiting.current;
       if (w) {
-        const hit = list.find((s) => s.launchId === w.launchId);
-        if (hit) {
-          setSelected(hit.key);
+        const hits = list.filter(s => s.live && s.launchId === w);
+        if (hits.length === 1) {
+          openChat(undefined);
+          setSelected(hits[0].key);
           awaiting.current = null;
-        } else if (Date.now() > w.until) awaiting.current = null;
+        }
       }
       setSessions(list);
       setGhostty(j.ghostty);
@@ -171,19 +185,36 @@ export function Deck({ shared = false, mac = false }: { shared?: boolean; mac?: 
     } catch {
       /* server restarting */
     }
-  }, [days, shared, refreshRoster]);
+  }, [days, shared, mac]);
+
+  async function load() {
+    if (shared) refreshRoster();
+    await loadLocal();
+  }
+
+  function followLaunch(launchId: string) {
+    awaiting.current = launchId;
+    setFilter({status:"live", agent:"all"});
+    search("");
+    setTimeout(loadLocal, 650);
+    setTimeout(() => {
+      if (awaiting.current !== launchId) return;
+      awaiting.current = null;
+      toast.error("Couldn’t identify the new session. Check the tab in Ghostty.");
+    }, 30_000);
+  }
 
   React.useEffect(() => {
-    if (shared) return;
+    if (shared && !mac) return;
     let stopped = false;
     let timer: ReturnType<typeof setTimeout>;
     async function poll() {
-      await load();
-      if (!stopped) timer = setTimeout(poll, 2500);
+      await loadLocal();
+      if (!stopped) timer = setTimeout(poll, awaiting.current ? 800 : document.hidden ? 10000 : 2500);
     }
     timer = setTimeout(poll, 0);
     return () => { stopped = true; clearTimeout(timer); };
-  }, [load, shared]);
+  }, [loadLocal, shared, mac]);
 
   React.useEffect(() => {
     if (shared && !mac) return;
@@ -193,12 +224,9 @@ export function Deck({ shared = false, mac = false }: { shared?: boolean; mac?: 
 
   React.useEffect(() => {
     if (!mac) return;
-    const check = () => void fetch("/api/meta?ghostty=1").then(r => r.json())
-      .then(result => setGhostty(result.ghostty)).catch(() => {});
-    check();
-    window.addEventListener("focus",check);
-    return () => window.removeEventListener("focus",check);
-  }, [mac]);
+    window.addEventListener("focus",loadLocal);
+    return () => window.removeEventListener("focus",loadLocal);
+  }, [mac, loadLocal]);
 
   React.useEffect(() => {
     const down = (e: KeyboardEvent) => {
@@ -212,6 +240,7 @@ export function Deck({ shared = false, mac = false }: { shared?: boolean; mac?: 
         setNewOpen(true);
       } else if (e.key === "Escape" && !typing && !cmdOpen && !newOpen && !e.defaultPrevented) {
         toggle(false);
+        awaiting.current = null;
         openChat(undefined);
         setSelected(null);
       }
@@ -224,7 +253,7 @@ export function Deck({ shared = false, mac = false }: { shared?: boolean; mac?: 
 
   async function deleteChat(session: ClientSession) {
     if (deleting) return;
-    if (shared) {
+    if (session.sharedTask) {
       if (!window.confirm("Close “" + session.title + "”? You can reopen it from All sessions.")) return;
       setDeleting(true);
       try {
@@ -256,7 +285,7 @@ export function Deck({ shared = false, mac = false }: { shared?: boolean; mac?: 
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Couldn’t delete the chat");
     } finally {
-      await load();
+      await loadLocal();
       setDeleting(false);
     }
   }
@@ -264,10 +293,10 @@ export function Deck({ shared = false, mac = false }: { shared?: boolean; mac?: 
   React.useEffect(() => {
     for (const p of dashboard?.partners ?? []) {
       const info = stats(p);
-      const before = knownStages.current.get(p.id);
+      const before = knownStages.current.get("shared:" + p.id);
       if (before !== undefined && info.stage > before)
         toast.success(`${info.name} evolved to ${stages[info.stage]}!`, {description: agentInfo(p.agent).label + " · " + p.project});
-      knownStages.current.set(p.id, info.stage);
+      knownStages.current.set("shared:" + p.id, info.stage);
     }
     if (!dashboard) return;
     const next = new Map<string, keyof typeof DISPLAY>();
@@ -277,7 +306,7 @@ export function Deck({ shared = false, mac = false }: { shared?: boolean; mac?: 
         : row.status === "failed" ? "error" : row.status === "queued" || row.status === "running" ? "running"
         : row.status === "completed" || row.unseen ? "done" : "waiting";
       next.set(row.taskId, state);
-      const before = prev.current.get(row.taskId);
+      const before = sharedPrev.current.get(row.taskId);
       if (!before || before === state || (state !== "input" && state !== "error" && state !== "done")) continue;
       const title = row.label || (row.general ? row.owner : row.title);
       const description = state === "done" ? "Turn finished" : DISPLAY[state].label;
@@ -285,12 +314,14 @@ export function Deck({ shared = false, mac = false }: { shared?: boolean; mac?: 
       if (document.hidden && "Notification" in window && Notification.permission === "granted")
         new Notification(title, { body: description });
     }
-    prev.current = next;
+    sharedPrev.current = next;
   }, [dashboard]);
   const cloudPartners = new Map(dashboard?.partners.map(p => [p.id,p]));
-  const all = shared ? dashboard ? dashboardChats(dashboard) : [] : sessions ?? [];
-  const unread = new Set(dashboard ? dashboard.rows.filter(r => r.unseen && !r.closed).map(r => r.taskId)
-    : all.filter(s => hasUnreadReply(s, read.get(s.key))).map(s => s.key));
+  const sharedCards = dashboard ? dashboardChats(dashboard) : [];
+  const all = [...sharedCards, ...(sessions ?? [])];
+  const updated = Math.max(now, roster.updated);
+  const unread = new Set(dashboard?.rows.filter(r => r.unseen && !r.closed).map(r => r.taskId));
+  for (const s of sessions ?? []) if (hasUnreadReply(s, read.get(s.key))) unread.add(s.key);
   const reply = dashboard?.rows.find(r => r.taskId === chat?.taskId)?.unseen;
   React.useEffect(() => {
     if (!chat || !reply || residents) return;
@@ -311,18 +342,22 @@ export function Deck({ shared = false, mac = false }: { shared?: boolean; mac?: 
     catch { /* Keep read markers for this window when storage is unavailable. */ }
   }
   function openSession(key: string) {
-    if (shared) {
+    awaiting.current = null;
+    const row = all.find(s => s.key === key);
+    if (!row) return;
+    if (row.sharedTask) {
       const target = roster.rows.find(row => row.taskId === key);
       if (target) {
+        setSelected(null);
         openChat(target);
         if (dashboard?.rows.find(r => r.taskId === key)?.closed)
           void changeCard(key, "restore").then(refreshRoster).catch(e => toast.error(e.message));
       }
       return;
     }
+    openChat(undefined);
     setSelected(key);
-    const row = all.find(s => s.key === key);
-    if (row) markRead(row);
+    markRead(row);
   }
   const term = query.trim().toLowerCase();
   const listed = shared ? (dashboard?.rows.filter(row => !row.partnerId && !row.archived) ?? [])
@@ -334,7 +369,7 @@ export function Deck({ shared = false, mac = false }: { shared?: boolean; mac?: 
   if (sort === "status") visibleResidents.sort((a, b) => a.status.localeCompare(b.status));
   const visible = all.filter(
     (s) =>
-      (!shared || filter.status === "all" || s.live || !s.updatedAt || roster.updated - s.updatedAt < Number(days)*86400000) &&
+      (!s.sharedTask || filter.status === "all" || s.live || !s.updatedAt || roster.updated - s.updatedAt < Number(days)*86400000) &&
       (!term || [s.title, s.cwd, s.lastMessage, agentInfo(s.agent).label].some(value => value?.toLowerCase().includes(term))) &&
       (filter.agent === "all" || s.agent === filter.agent) &&
       (filter.status === "all" || (filter.status === "unread" ? unread.has(s.key) :
@@ -350,7 +385,7 @@ export function Deck({ shared = false, mac = false }: { shared?: boolean; mac?: 
     return b.updatedAt - a.updatedAt;
   });
   const count = (pred: (s: ClientSession) => boolean) => all.filter(pred).length;
-  const current = all.find((s) => s.key === selected) ?? null;
+  const current = sessions?.find(s => s.key === selected) ?? null;
 
   const statusNav: { id: Filter["status"]; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
     { id: "live", label: "Active sessions", icon: CircleDot },
@@ -372,7 +407,7 @@ export function Deck({ shared = false, mac = false }: { shared?: boolean; mac?: 
 
   if (residents) return (
     <div className="h-dvh overflow-hidden bg-background">
-      <Residents cards={shared ? all : undefined} updated={roster.updated} shared={shared} roster={roster.rows} refreshRoster={roster.refresh} initial={typeof residents === "object" ? residents : undefined} cloud={shared} onClose={() => { showResidents(false); refreshRoster(); }}
+      <Residents cards={shared ? sharedCards : undefined} updated={roster.updated} shared={shared} roster={roster.rows} refreshRoster={roster.refresh} initial={typeof residents === "object" ? residents : undefined} cloud={shared} onClose={() => { showResidents(false); refreshRoster(); }}
         onMission={shared && !mac ? undefined : (objective, folder) => setHandoff({objective, folder:shared ? "" : folder})} />
       {handoff && <Missions initial="new" monitor={monitor} close={() => setHandoff(undefined)}
         installed={meta.installed} folder={handoff.folder} home={meta.home} objective={handoff.objective.slice(0, 8000)} />}
@@ -493,7 +528,7 @@ export function Deck({ shared = false, mac = false }: { shared?: boolean; mac?: 
                 </TooltipTrigger>
                 <TooltipContent>Refresh — updates every few seconds</TooltipContent>
               </Tooltip>
-              <button className="dex-open" aria-label="Companion Dex" title="Companion Dex" onClick={() => showDex((chat ? all.find(s => s.key === chat.taskId) : current)?.partnerId ?? "all")}>
+              <button className="dex-open" aria-label="Companion Dex" title="Companion Dex" onClick={() => openDex((chat ? sharedCards.find(s => s.key === chat.taskId) : current)?.partnerId ?? "all", shared && !current)}>
                 <BookOpen size={17}/><span>Dex</span>
               </button>
               <Button className="start-session" onClick={() => setNewOpen(true)}>
@@ -538,7 +573,7 @@ export function Deck({ shared = false, mac = false }: { shared?: boolean; mac?: 
             <div>
               {roster.unavailable && <p className="p-3 text-xs text-muted-foreground">Agent sessions unavailable. Retrying…</p>}
               <ResidentRows rows={visibleResidents} open={showResidents} projects={dashboard?.projects} />
-              {(shared ? !dashboard : sessions === null) ? (
+              {(shared ? !dashboard && !sessions?.length : sessions === null) ? (
                 <div className="space-y-2 px-3">
                   {Array.from({ length: 6 }).map((_, i) => (
                     <Skeleton key={i} className="h-12 w-full" />
@@ -555,8 +590,9 @@ export function Deck({ shared = false, mac = false }: { shared?: boolean; mac?: 
               ) : (
                 visible.length > 0 && <SessionList
                   shared={shared}
-                  partners={shared ? cloudPartners : partners}
-                  onProfile={showDex}
+                  partners={partners}
+                  cloudPartners={cloudPartners}
+                  onProfile={openDex}
                   sessions={visible}
                   unread={unread}
                   grouped={filter.status === "live" && byFolder}
@@ -566,7 +602,7 @@ export function Deck({ shared = false, mac = false }: { shared?: boolean; mac?: 
                   onDeleteChat={deleteChat}
                   refresh={load}
                   deleting={deleting}
-                  now={shared ? roster.updated : now}
+                  now={updated}
                   home={meta.home}
                 />
               )}
@@ -576,26 +612,26 @@ export function Deck({ shared = false, mac = false }: { shared?: boolean; mac?: 
 
         {shared && chat && (
           <div className="flex w-full min-w-0 flex-col border-l lg:w-[52%] lg:max-w-3xl lg:shrink-0">
-            <Residents cards={all} updated={roster.updated} key={chat.taskId} embedded shared cloud initial={chat} roster={roster.rows}
+            <Residents cards={sharedCards} updated={roster.updated} key={chat.taskId} embedded shared cloud initial={chat} roster={roster.rows}
               refreshRoster={refreshRoster} onClose={() => { openChat(undefined); refreshRoster(); }} />
           </div>
         )}
         {current && (
           <SessionDetail
-            key={current.key}
+            key={localViewKey(current)}
             session={current}
             onRead={() => markRead(current)}
             home={meta.home}
             now={now}
             onClose={() => setSelected(null)}
-            onChanged={load}
+            onChanged={loadLocal}
           />
         )}
       </div>
 
-      {dex && <CompanionDex selected={dex} select={showDex} partners={shared ? dashboard?.partners ?? [] : [...partners.values()]} reload={load} shared={shared}/>}
+      {dex && <CompanionDex selected={dex} select={showDex} partners={sharedDex ? dashboard?.partners ?? [] : [...partners.values()]} reload={load} shared={sharedDex}/>}
       <CommandMenu
-        now={shared ? roster.updated : now}
+        now={updated}
         open={cmdOpen}
         onOpenChange={setCmdOpen}
         sessions={all}
@@ -610,7 +646,8 @@ export function Deck({ shared = false, mac = false }: { shared?: boolean; mac?: 
       {shared ? newOpen && <SharedTask defaultAgent={filter.agent !== "all" ? filter.agent : undefined} current={chat} dashboard={dashboard} refresh={refreshRoster}
         local={mac ? meta : undefined} startTeam={startTeam} onTeam={id => { showTeam(id); void teams.refresh(); }}
         close={() => { setNewOpen(false); setStartTeam(false); }}
-        open={row => { setNewOpen(false); setStartTeam(false); openChat(row); }} /> : <NewSessionDialog
+        onLaunched={followLaunch}
+        open={row => { awaiting.current = null; setSelected(null); setNewOpen(false); setStartTeam(false); openChat(row); }} /> : <NewSessionDialog
         key={newOpen ? "open" : "closed"}
         open={newOpen}
         onOpenChange={open=>{setNewOpen(open);if (!open) setStartTeam(false);}}
@@ -622,10 +659,7 @@ export function Deck({ shared = false, mac = false }: { shared?: boolean; mac?: 
         initialFolder={current?.cwd}
         home={meta.home}
         defaultAgent={filter.agent !== "all" ? filter.agent : undefined}
-        onLaunched={(launchId) => {
-          awaiting.current = { launchId, until: Date.now() + 30_000 };
-          setTimeout(load, 800);
-        }}
+        onLaunched={followLaunch}
       />}
     </div>
   );
@@ -693,7 +727,7 @@ export function StatusPill({ status }: { status: keyof typeof DISPLAY }) {
 }
 
 function SessionList({
-  shared, partners, onProfile, grouped, searching, unread,
+  shared: sharedWindow, partners, cloudPartners, onProfile, grouped, searching, unread,
   sessions,
   selected,
   onSelect,
@@ -708,7 +742,8 @@ function SessionList({
   grouped: boolean;
   searching: boolean;
   partners: Map<string,Partner>;
-  onProfile: (id:string) => void;
+  cloudPartners: Map<string,Partner>;
+  onProfile: (id:string, shared:boolean) => void;
   sessions: ClientSession[];
   selected: string | null;
   onSelect: (k: string) => void;
@@ -721,19 +756,21 @@ function SessionList({
   function renderSession(s: ClientSession) {
     const isUnread = unread.has(s.key);
     const state = isUnread ? "done" : displayState(s, now);
-    const partner = s.partnerId && partners.get(s.partnerId);
+    const shared = !!s.sharedTask;
+    const partner = s.partnerId && (shared ? cloudPartners : partners).get(s.partnerId);
     const info = partner && stats(partner);
     return (
       <div key={s.key} className="party-card" data-selected={selected === s.key}>
-        {partner && info && <button className="profile-trigger" aria-label={`View ${info.name} in Companion Dex`} onClick={()=>onProfile(partner.id)}>
+        {partner && info && <button className="profile-trigger" aria-label={`View ${info.name} in Companion Dex`} onClick={()=>onProfile(partner.id,shared)}>
           <Companion id={s.key} active={state === "running"} state={state} partner={partner}/>
           <progress aria-label="Evolution progress" value={info.progress} max={1}/>
         </button>}
-        <button className="party-row" aria-current={selected === s.key} onClick={() => onSelect(s.key)} title={s.title}>
+        <button className="party-row" data-session-key={s.key} aria-current={selected === s.key} onClick={() => onSelect(s.key)} title={s.title}>
           {!partner && <Companion id={s.key} active={state === "running"} state={state}/>}
           <span className="task">
             <strong>
               {unread.has(s.key) && <span className="mr-2 inline-block size-2 rounded-full bg-emerald-500" title="Unread reply"><span className="sr-only">Unread reply </span></span>}
+              {sharedWindow && !shared && <span className="mr-1.5 text-xs text-muted-foreground">Local</span>}
               {s.title}
             </strong>
             {state === "input" && s.approval ? <span title={s.approval}>Approval requested · {s.approval}</span> :
@@ -797,7 +834,7 @@ function SessionList({
             <strong className="truncate">{name(path)}</strong>
             {rows.some(row => unread.has(row.key)) && <span className="size-2 rounded-full bg-emerald-500" title="Unread replies" />}
             <span className="font-mono text-xs">{rows.length}</span>
-            {!shared && <small className="truncate">{shortPath(path, home)}</small>}
+            {!rows[0].sharedTask && <small className="truncate">{shortPath(path, home)}</small>}
           </summary>
           <div className="grid gap-2.5">{rows.map(renderSession)}</div>
         </details>

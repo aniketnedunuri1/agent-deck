@@ -1,7 +1,17 @@
 "use client";
 import type { Session, SessionStatus } from "./types";
 
-export type ClientSession = Omit<Session, "transcript"> & { hasTranscript: boolean; customName?: boolean; partnerId?: string; context?: number };
+export type ClientSession = Omit<Session, "transcript"> & {
+  hasTranscript: boolean; customName?: boolean; partnerId?: string; context?: number;
+  /** A shared task uses the queue even when its worker runs on the Mac. */
+  sharedTask?: true;
+};
+
+// A new terminal acquires a transcript key after the first turn. Keep its
+// composer mounted through that transition, but always send the current key.
+export function localViewKey(s: ClientSession) {
+  return s.live && s.launchId && s.pid ? `launch:${s.launchId}:${s.pid}` : s.key;
+}
 
 export async function act(body: Record<string, unknown>) {
   const res = await fetch("/api/actions", {

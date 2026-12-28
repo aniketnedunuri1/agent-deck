@@ -79,7 +79,8 @@ function Profile({partner:p, reload, shared}: {shared?: boolean; partner:Partner
           if (busy || !ref.trim()) return;
           setBusy(true);
           try {
-            const res = await deckFetch("/api/companions", { method:"POST", headers:{"x-agent-deck":"1","Content-Type":"application/json"},
+            const request = shared ? deckFetch : fetch;
+            const res = await request("/api/companions", { method:"POST", headers:{"x-agent-deck":"1","Content-Type":"application/json"},
               body:JSON.stringify({id:p.id,kind,ref}) });
             if (!res.ok) throw new Error((await res.json()).error);
             edit("");

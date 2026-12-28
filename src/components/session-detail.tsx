@@ -17,7 +17,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { PromptInput, PromptText } from "./prompt-input";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { AgentMark, StatusPill } from "@/components/deck";
-import { act, ago, desktop, refocusApp, shortPath, DISPLAY, displayState, type ClientSession } from "@/lib/client";
+import { act, ago, desktop, refocusApp, shortPath, DISPLAY, displayState, localViewKey, type ClientSession } from "@/lib/client";
 import { agentInfo, type ChatItem } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -89,7 +89,16 @@ export function SessionDetail({
   onRead: () => void;
 }) {
   const [localItems, setItems] = React.useState<ChatItem[] | null>(null);
-  const [localDraft, setDraft] = React.useState(() => drafts.get(s.key) ?? "");
+  const launchKey = localViewKey(s);
+  const draftKey = s.sessionId ? s.key : launchKey;
+  const [localDraft, setDraft] = React.useState(() => drafts.get(draftKey) ?? drafts.get(launchKey) ?? "");
+  // Retain the draft if the terminal later closes and the chat moves to history.
+  React.useEffect(() => {
+    if (shared || draftKey === launchKey) return;
+    const pendingDraft = drafts.get(launchKey);
+    if (pendingDraft && !drafts.has(draftKey)) drafts.set(draftKey, pendingDraft);
+    drafts.delete(launchKey);
+  }, [shared, draftKey, launchKey]);
   const items = shared?.messages ?? localItems;
   const draft = shared?.draft ?? localDraft;
   const remote = !!shared;
@@ -217,7 +226,7 @@ export function SessionDetail({
     if (ok && canResume) refocusApp();
     if (ok) {
       setPending((current) => current.map((message) => message.id === p.id ? { ...message, sending: false } : message));
-      if (drafts.get(s.key) === text) drafts.delete(s.key);
+      if (drafts.get(draftKey) === text) drafts.delete(draftKey);
       setDraft((current) => current === text ? "" : current);
       setAttachments((current) => current.filter((a) => !atts.includes(a)));
     } else {
@@ -483,8 +492,8 @@ export function SessionDetail({
               onChange={(e) => {
                 const value = e.target.value;
                 if (shared) return shared.changeDraft(value);
-                if (value) drafts.set(s.key, value);
-                else drafts.delete(s.key);
+                if (value) drafts.set(draftKey, value);
+                else drafts.delete(draftKey);
                 setDraft(value);
               }}
               maxLength={shared ? 16000 : undefined}

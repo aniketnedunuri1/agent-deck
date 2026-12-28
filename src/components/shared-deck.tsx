@@ -23,7 +23,7 @@ export function dashboardChats(data: Dashboard): ClientSession[] {
     if (!row.partnerId || row.archived || row.provider === "compatible") return [];
     const { status, updatedAt } = row;
     return [{
-      key: row.taskId, partnerId: row.partnerId, agent: row.provider,
+      key: row.taskId, sharedTask: true, partnerId: row.partnerId, agent: row.provider,
       cwd: names.get(row.project) ?? row.project, title: row.label || (row.general ? row.owner : row.title),
       startedAt: row.startedAt ?? updatedAt, updatedAt, finishedAt: row.unseen, live: !row.closed, hasTranscript: true,
       status: row.closed ? "completed" : status === "running" || status === "queued" ? "running" :
@@ -50,16 +50,17 @@ export function changeCard(id: string, change: "rename" | "close" | "restore" | 
   return post({action:"chatCard", id, change, name, seen});
 }
 
-export function SharedTask({ defaultAgent, dashboard, close, refresh, open, current, local, startTeam, onTeam }: {
+export function SharedTask({ defaultAgent, dashboard, close, refresh, open, current, local, startTeam, onTeam, onLaunched }: {
   dashboard?: Dashboard; close: () => void; refresh: () => void; open: (row: SessionSummary) => void;
   defaultAgent?: AgentId; current?: SessionSummary; local?: {installed: AgentId[]; home:string; recentDirs:string[]};
   startTeam: boolean; onTeam: (id:string) => void;
+  onLaunched: (launchId:string) => void;
 }) {
   const projects = dashboard?.projects ?? [];
   return <NewSessionDialog open onOpenChange={value => { if (!value) close(); }}
     defaultAgent={defaultAgent} installed={["codex","claude"]} sessions={dashboard ? dashboardChats(dashboard) : []}
     initialFolder={projects.find(p => p.folder === current?.project)?.name}
-    recentDirs={projects.map(p => p.name)} home="" startTeam={startTeam} onTeam={onTeam} onLaunched={() => {}}
+    recentDirs={projects.map(p => p.name)} home="" startTeam={startTeam} onTeam={onTeam} onLaunched={onLaunched}
     shared={{ projects, local, refresh, repositories:dashboard?.repositories, routing:dashboard?.routing, mac:dashboard?.mac, defaultEdits:dashboard?.defaultEdits, start: async (project,provider,prompt,review,useDefaultEdits,execution,requestId) => {
       const id = await post({action:"chat", project, provider, prompt, review, useDefaultEdits, execution, requestId});
       refresh();

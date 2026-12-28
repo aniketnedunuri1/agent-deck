@@ -52,6 +52,10 @@ try {
     const page=await browser.newPage({viewport:{width:1280,height:812},serviceWorkers:"block"});
     page.setDefaultTimeout(10000);
     const writes=[];
+    const local=[];
+    const partner={id:"a".repeat(64),agent:"codex",project:"/Users/test/Recent Project",turns:1,fast:0,night:0,bonuses:{}};
+    const sharedCard={taskId:"shared",partnerId:partner.id,provider:"codex",project:"/srv/Paired",
+      title:"Shared task",owner:"Forge",control:"agent",status:"idle",updatedAt:Date.now()};
     let recentRequests=0;
     let releaseHistory;
     const delayedHistory=new Promise(resolve=>{releaseHistory=resolve;});
@@ -62,10 +66,24 @@ try {
       if (url.origin!==origin) return route.abort();
       if (req.method()==="POST") {
         writes.push([url.pathname,req.postDataJSON()]);
-        return route.fulfill({json:{ok:true,launchId:"fixture"}});
+        if (req.postDataJSON().action==="launch") {
+          const pid=4242+local.length;
+          const launchId="fixture-"+pid;
+          local.push({key:"codex:pid-"+pid,agent:"codex",title:"Local test "+pid,cwd:partner.project,
+            live:true,tty:"ttys"+pid,terminalId:"term-"+pid,pid,launchId,status:"waiting",startedAt:Date.now(),
+            updatedAt:Date.now(),hasTranscript:false,partnerId:partner.id});
+          return route.fulfill({json:{ok:true,launchId}});
+        }
+        return route.fulfill({json:{ok:true}});
       }
+      if (url.pathname==="/api/sessions") return route.fulfill({json:{
+        scannedAt:Date.now(),sessions:local,ghostty:"ok",dex:[partner],
+      }});
+      if (url.pathname==="/api/transcript") return route.fulfill({json:{
+        items:[{kind:"assistant",text:"Local transcript loaded",ts:Date.now()}],
+      }});
       if (url.pathname==="/api/shared") return route.fulfill({json:{
-        projects,rows:[],partners:[],online:true,routing:true,mac:{grants:["Paired"],capabilities:[]},
+        projects,rows:[sharedCard],partners:[],online:true,routing:true,mac:{grants:["Paired"],capabilities:[]},
       }});
       if (url.pathname==="/api/meta") {
         const recentDirs=url.search ? [] : ["/Users/test/Recent Project"];
@@ -78,7 +96,7 @@ try {
     });
     await page.addInitScript(()=>{
       window.picks=[];
-      window.agentDeck={pickFolder:async start=>{
+      window.agentDeck={focusApp:async()=>{},pickFolder:async start=>{
         window.picks.push(start);
         return window.picks.length===1 ? null : "/Users/test/My Project";
       }};
@@ -128,6 +146,20 @@ try {
     await run.click();
     await cwd.waitFor({state:"detached"});
     assert.deepEqual(writes,[["/api/actions",{action:"launch",agent:"codex",cwd:"~/Recent Project",prompt:"Local draft",where:"tab"}]]);
+    await page.getByRole("heading",{name:"Local test 4242"}).waitFor();
+    await page.locator('.party-card[data-selected="true"] progress').waitFor();
+    await button("Close chat: Shared task").waitFor();
+    await button("Delete chat: Local test 4242").waitFor();
+    const composer=page.locator("section textarea");
+    await composer.fill("Local follow-up");
+    Object.assign(local[0],{key:"codex:first",sessionId:"first",hasTranscript:true});
+    // Let the normal Mac scan notice the first transcript.
+    await page.getByText("Local transcript loaded",{exact:true}).waitFor();
+    assert.equal(await composer.inputValue(),"Local follow-up");
+    await button("Send").click();
+    await page.waitForFunction(()=>document.querySelector("section textarea")?.value==="");
+    assert.deepEqual(writes[1],["/api/actions",{key:"codex:first",pid:4242,startedAt:local[0].startedAt,
+      terminalId:"term-4242",action:"send",text:"Local follow-up",images:[]}]);
     const openLocal=async()=>{
       await button("New task").click();
       await cwd.fill("Unpaired");
@@ -137,7 +169,15 @@ try {
     const start=page.getByRole("button",{name:/Start chat/});
     await start.click();
     await cwd.waitFor({state:"detached"});
-    assert.deepEqual(writes[1],["/api/actions",{action:"launch",agent:"codex",cwd:"~/Last Project",prompt:"",where:"tab"}]);
+    assert.deepEqual(writes[2],["/api/actions",{action:"launch",agent:"codex",cwd:"~/Last Project",prompt:"",where:"tab"}]);
+    await page.getByRole("heading",{name:"Local test 4243"}).waitFor();
+    assert.equal(await composer.inputValue(),"");
+    await page.locator('[data-session-key="codex:first"]').click();
+    await page.getByRole("heading",{name:"Local test 4242"}).waitFor();
+    await composer.fill("Draft for later");
+    Object.assign(local[0],{live:false,status:"completed",pid:undefined,terminalId:undefined,launchId:undefined});
+    await page.locator('[data-session-key="codex:first"]').waitFor({state:"detached"});
+    assert.equal(await composer.inputValue(),"Draft for later");
     await openLocal();
     await cwd.fill("~/Manual");
     releaseHistory();
@@ -152,9 +192,9 @@ try {
     await page.keyboard.press("Escape");
     assert.equal(await cwd.inputValue(),"");
     assert.ok(await start.isDisabled());
-    assert.equal(writes.length,2);
+    assert.equal(writes.length,3);
     await page.close();
-    console.log("Mac Recent folders, picker, paired chat, cancellation, switching and local-only launch passed");
+    console.log("Mac Recent, picker, paired chat, local launch, companion, transcript, draft and local reply passed");
   }
   for (const width of [1280,375]) {
     const page=await browser.newPage({viewport:{width,height:812},serviceWorkers:"block"});

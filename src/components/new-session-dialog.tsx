@@ -167,8 +167,8 @@ export function NewSessionDialog({
         return;
       }
       const r = await act({ action: "launch", agent, cwd: cwd.trim(), prompt: prompt.trim(), where });
-      toast(`Starting ${AGENTS.find((a) => a.id === agent)!.label}…`, { description: local ? "Opening in Ghostty on this Mac." : "It'll open here once it's up" });
-      if (!local) refocusApp();
+      toast(`Starting ${agentInfo(agent).label}…`, { description: "The chat will open here when Ghostty connects." });
+      refocusApp();
       onOpenChange(false);
       onLaunched(r.launchId);
     } catch (err) {

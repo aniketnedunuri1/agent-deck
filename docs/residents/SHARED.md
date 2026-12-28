@@ -76,7 +76,9 @@ Use `write` only to make reviewed Codex edits available in that exact folder. Sp
 
 In the Mac app, choose **New task → Local** for a project without a Mac grant. The folder defaults to your last successful Ghostty launch from Deck. If that folder is unavailable, Deck suggests the most recently active local session folder that still exists. Check the path and choose **Start chat** to open Ghostty with or without a first message. To change the folder, use **Recent**, **Browse** or type a path.
 
-This standalone session stays on the Mac. It does not create a shared chat, grant access, connect a repository or import files. Switching back to **Cloud** restores the shared project selection and its own **Recent** list. The draft stays in the dialog, so review it before sending.
+The Mac dashboard opens the matching chat as soon as it detects the agent in Ghostty. Look for **Local** under **Active sessions**. You can follow the transcript, reply to the linked terminal and check companion progress here. If the chat doesn’t open, check the new Ghostty tab for a startup prompt or error. If the tab is unlinked, confirm the correct tab in the chat before sending.
+
+This standalone session stays on the Mac. It does not create a shared chat, grant access, connect a repository or import files. Switching back to **Cloud** in New task restores the shared project selection and its own **Recent** list. The draft stays in the dialog, so review it before sending.
 
 For a paired project, **Local** in a shared chat still uses the paired worker. You can always use the destination menu to open a separate Ghostty tab or window. Phones, web browsers and shared agent creation require a project grant for Local execution. The task header shows the location. A managed Local task opens its interactive shared Ghostty client. The Mac sends provider messages, activity and answers to the shared queue. It does not upload a folder. Do not ask a provider to include sensitive files in a reply.
 

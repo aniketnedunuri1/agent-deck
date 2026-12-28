@@ -3,7 +3,8 @@
 import * as React from "react";
 import { toast } from "sonner";
 import { NewProject } from "./shared-sidebar";
-import type { SharedProject } from "@/lib/residents";
+import { HostChoice } from "./execution-host";
+import type { Execution, Routing, SharedProject } from "@/lib/residents";
 import { Companion } from "./party";
 import { Folder, History, Sparkles, CodeXml, FlaskConical, Monitor, ListChecks, ShieldCheck } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -46,8 +47,8 @@ export function NewSessionDialog({
   startTeam,
   onTeam,
 }: {
-  shared?: { defaultEdits?: boolean; projects: SharedProject[]; local?: {installed: AgentId[]; home:string; recentDirs:string[]};
-    refresh: () => void; start: (project: string, provider: AgentId, prompt: string, review: boolean, useDefaultEdits: boolean) => Promise<void> };
+  shared?: Routing & { defaultEdits?: boolean; projects: SharedProject[]; local?: {installed: AgentId[]; home:string; recentDirs:string[]};
+    refresh: () => void; start: (project: string, provider: AgentId, prompt: string, review: boolean, useDefaultEdits: boolean, execution: Execution | undefined, requestId: string) => Promise<void> };
   open: boolean;
   onOpenChange: (o: boolean) => void;
   installed: AgentId[];
@@ -91,13 +92,16 @@ export function NewSessionDialog({
   const reviewer = shared ? agent : reviewChoice ?? available.find(a=>a!==agent) ?? available[0];
   const takesPrompt = !!agent && TAKES_PROMPT.includes(agent);
   const [readOnly, setReadOnly] = React.useState(false);
-  const offerEdits = !!shared?.defaultEdits && agent === "codex" && !team && hasPrompt;
+  const [execution, setExecution] = React.useState<Execution>();
+  const creation = React.useRef<{payload:string; id:string} | null>(null);
+  const offerEdits = execution !== "local" && !!shared?.defaultEdits && agent === "codex" && !team && hasPrompt;
   const [busy, setBusy] = React.useState(false);
 
   const [adding, add] = React.useState(false);
   const project = shared?.projects.find(p => p.name === cwd);
   const [picking, setPicking] = React.useState(false);
-  const canLaunch = (!shared || !!project) && !!agent && !busy && !picking && !!cwd.trim() &&
+  const paired = !!project?.projectId && !!shared?.mac?.grants.includes(project.projectId);
+  const canLaunch = (!shared?.routing || execution==="cloud" || (execution==="local" && paired)) && (!shared || !!project) && !!agent && !busy && !picking && !!cwd.trim() &&
     (team ? hasPrompt && !!reviewer && (!!shared || !invalidUrl) : !hasPrompt || takesPrompt);
   const browse = async () => {
     if (shared) { add(true); return; }
@@ -123,7 +127,11 @@ export function NewSessionDialog({
     setBusy(true);
     try {
       if (shared) {
-        if (project) await shared.start(project.folder,agent,prompt.trim(),team,offerEdits && !readOnly);
+        if (project) {
+          const payload=JSON.stringify([project.folder,agent,prompt.trim(),team,offerEdits && !readOnly,execution]);
+          if (creation.current?.payload !== payload) creation.current={payload,id:crypto.randomUUID()};
+          await shared.start(project.folder,agent,prompt.trim(),team,offerEdits && !readOnly,execution,creation.current.id);
+        }
         return;
       }
       if (team) {
@@ -161,6 +169,7 @@ export function NewSessionDialog({
             <Toggle checked={team} change={value=>{ if (value && where==="window") setWhere("tab"); setTeam(value); }}><span className="sr-only">Add </span>Reviewer</Toggle>
           </DialogHeader>
           <div className="min-h-0 space-y-4 overflow-y-auto px-5 py-4">
+          {shared?.routing && <HostChoice value={execution} change={setExecution} available={paired} busy={busy}/>}
           <PromptInput agent={agent} shared={!!shared}
             id="prompt"
             aria-label={team ? "Team task" : "First message (optional)"}
@@ -254,7 +263,7 @@ export function NewSessionDialog({
               {agent===reviewer && <p className="col-span-full text-xs text-muted-foreground">A separate session reviews the work.</p>}
             </div> : <p>Team tasks require Codex or Claude Code.</p>}
 
-            {shared ? <p className="border-t pt-3 text-xs text-muted-foreground">Two read-only cloud runs. A second session checks the first answer against the project. Use the Mac app for local tests and browser QA.</p> : <>
+            {shared ? <p className="border-t pt-3 text-xs text-muted-foreground">Two read-only runs on the selected host. A second session checks the first answer against the project. Use the Mac app for local tests and browser QA.</p> : <>
             <div className="grid gap-2 border-t pt-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <Label htmlFor="verification">Verification</Label>

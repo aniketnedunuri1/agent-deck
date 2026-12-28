@@ -60,3 +60,16 @@ Leave `DECK_HOST_ROUTING` unset for the existing cloud-only deployment. Use the 
 From the server account with the service environment, run `node scripts/resident-pair.mjs projects`. Choose only approved project IDs. Use `node scripts/resident-pair.mjs enroll ABSOLUTE_TOKEN_FILE PROJECT_ID...` with the new file named mac-token inside the private queue data directory. Record the returned device ID. Transfer that file privately to the selected Mac, outside all project roots. Keep it mode 0600. The database keeps a digest. Never paste it into a browser or chat. One paired Mac is supported. Run `node scripts/resident-pair.mjs revoke DEVICE` to disable it immediately. Existing assignments stay pinned to that device. A different device never inherits its queue.
 
 Use `DECK_DRAIN=1` on the web service to stop new claims while heartbeats and results continue. After an interruption, check `node scripts/resident-pair.mjs holds`. Confirm the old process and its children have stopped, inspect the actual checkout and preserve any changes. Only then use `node scripts/resident-pair.mjs confirm-stopped-and-reviewed TURN ATTEMPT`. This releases a lock without retrying. Stop pending Local turns explicitly before disabling routing. Retain upgraded queue readers, all SQLite tables and unfinished work. Do not run an older binary on a queue with Local assignments. The feature flag rollback keeps those conversations visible.
+
+### Run the paired Mac worker
+
+Use Node 24 and the same release on the Mac. From the Mac account, run the following with values you have reviewed. The configuration and token files must be private and outside every mapped folder. Use a new configuration path. The project ID comes from the server enrollment. The folder is the exact canonical Mac path, including a non-Git folder if desired. Repeat the last four arguments for additional projects.
+
+```sh
+node scripts/resident-mac.mjs grant "$CONFIG" "$PRIVATE_ORIGIN" "$DEVICE_ID" "$TOKEN_FILE" "$PROJECT_ID" "$FOLDER" read codex
+node scripts/resident-mac.mjs run "$CONFIG"
+```
+
+Use `write` only to make reviewed Codex edits available in that exact folder. Specify `codex,claude` only if both providers should be available. Claude remains read-only. Local edits require a per-message decision. The runner verifies the folder identity, grant file, device and installed provider before work. Changing the file or losing the lease stops the process. Supervise the run command independently of the renderer and restart it after a lease loss. Allow the old lease to expire before restarting. A Mac without a running worker cannot take Local work.
+
+When routing is enabled, choose **Local** or **Cloud** in New task or New agent. The header shows the task location. A managed Local task opens its interactive shared Ghostty client. Standalone CLI tabs and their input remain separate. The Mac sends provider messages, activity and answers to the shared queue. It does not upload a folder. Do not ask a provider to include sensitive files in a reply.

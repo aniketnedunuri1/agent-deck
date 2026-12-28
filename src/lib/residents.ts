@@ -47,7 +47,14 @@ export type Resident = Profile & {
 };
 
 export type Room = { id: string; name: string; members: string[] };
-export type SessionSummary = {
+export type Execution = "local" | "cloud";
+export type Routing = {
+  routing?: boolean;
+  mac?: { device: string; grants: string[]; online: boolean;
+    capabilities: { projectId: string; provider: string; files: string }[] };
+};
+type Binding = { execution?: Execution; device?: string; routeRevision?: number; projectId?: string };
+export type SessionSummary = Binding & {
   context?: number;
   pinned: 0 | 1; archived: 0 | 1; general: 0 | 1;
   thread: string; taskId: string; project: string; title: string; owner: string;
@@ -85,7 +92,7 @@ export type LeadPlan = Omit<Proposal, "steps"> & {
     activity?: string; error?: string; excerpt?: string;
   })[];
 };
-export type Task = {
+export type Task = Binding & {
   proposal?: Proposal;
   plan?: LeadPlan;
   pinned?: 0 | 1;
@@ -160,8 +167,8 @@ export type Delegation = {
   status: Turn["status"];
   activity: string;
 };
-export type SharedProject = { name: string; folder: string };
-export type Snapshot = {
+export type SharedProject = { projectId?: string; name: string; folder: string };
+export type Snapshot = Routing & {
   defaultEdits?: boolean;
   projects?: SharedProject[];
   forge: ForgeRoute | null;
@@ -184,6 +191,7 @@ export type Snapshot = {
 };
 type ExpectedRoute = Pick<Profile, "folder" | "provider" | "model" | "runner" | "permissions">;
 export type Action =
+  | { action: "chooseHost"; thread: string; project: string; taskId: string; execution: Execution; routeRevision: number }
   | { action: "chat"; provider: "codex" | "claude"; project: string }
   | { action: "folderAccess"; thread: string; access: FolderAccess }
   | { action: "coordinate"; decision: "approve" | "pause" | "resume" | "cancel" | "save"; thread: string; taskId: string;
@@ -197,7 +205,7 @@ export type Action =
   | { action: "addProject"; thread: string; folder: string; expectedRoute: ExpectedRoute }
   | { action: "revokeProject"; thread: string; folder: string }
   | { action: "settings"; settings: RuntimeSettings }
-  | { action: "create"; profile: Profile }
+  | { action: "create"; execution?: Execution; requestId?: string; profile: Profile }
   | { action: "edit"; id: string; profile: Profile; expectedRoute: ExpectedRoute }
   | { action: "group"; name: string; members: string[] }
   | { action: "organizeTask"; thread: string; project: string; id: string;
@@ -214,7 +222,7 @@ export type Action =
       sourceTurnId: string; prompt: string; requestId: string; route: ForgeRoute }
   | { action: "delegate"; controlRevision?: number; thread: string; taskId: string; prompt: string; requestId: string;
       expectedRoutes: Pick<Resident, "id" | "provider" | "model">[] }
-  | { action: "send"; useDefaultEdits?: boolean; images?: string[]; accessRevision?: number; prApproval?: PRUpdate; controlRevision?: number; thread: string; taskId: string; prompt: string; requestId: string;
+  | { action: "send"; execution?: Execution; routeRevision?: number; useDefaultEdits?: boolean; images?: string[]; accessRevision?: number; prApproval?: PRUpdate; controlRevision?: number; thread: string; taskId: string; prompt: string; requestId: string;
       runner: Runner; permissions: Permissions; expectedContext?: string; expectedPersonal?: Pick<Personal, "model" | "effort">; writeGrant?: string; writeApproval?: WriteApproval;
       expectedRoutes: Pick<Resident, "id" | "provider" | "model">[]; reasoning: Reasoning }
   | { action: "retry"; accessRevision?: number; controlRevision?: number; id: string; runner: Runner; permissions: Permissions; writeGrant?: string; writeApproval?: WriteApproval }

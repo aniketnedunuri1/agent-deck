@@ -21,7 +21,7 @@ writeFileSync(join(project,".gitignore"),"private.txt");
 writeFileSync(join(project,"private.txt"),"ignored");
 delete process.env.DECK_LOGIN;
 delete process.env.DECK_HOST;
-Object.assign(process.env,{DECK_WORKSPACE:dir("Main"),DECK_PROJECTS_DIR:dir("projects"),DECK_PREVIEW:"1",DECK_SHARED_EDITS:"1",
+Object.assign(process.env,{DECK_WORKSPACE:dir("Main"),DECK_PROJECTS_DIR:dir("projects"),DECK_PREVIEW:"1",DECK_HOST_ROUTING:"1",DECK_SHARED_EDITS:"1",
   DECK_RESIDENTS_DIR:dir("state"),DECK_MANAGED_WORKER:"1",DECK_OUTBOUND_WORKER:"1",
   DECK_WORKER_TOKEN_FILE:join(root,"token")});
 writeFileSync(process.env.DECK_WORKER_TOKEN_FILE,randomBytes(32).toString("base64url"),{mode:0o600});
@@ -39,6 +39,9 @@ async function send(page,text,edit=true) {
   await page.getByRole("button",{name:/^Send( message)?$/}).click();
 }
 try {
+  const api=await import("./residents.mjs");
+  const {projectId}=api.dashboard().projects[0];
+  const paired=api.enrollMac([projectId]);
   await app.prepare();
   server.listen(0,"127.0.0.1");
   await once(server,"listening");
@@ -86,6 +89,8 @@ try {
   const folder=join(process.env.DECK_PROJECTS_DIR,"Sample app");
   assert.equal(readFileSync(join(folder,"README.md"),"utf8"),"blue");
   for (const name of [".env","private.txt"]) assert.throws(()=>readFileSync(join(folder,name)));
+  assert.ok(await laptop.getByRole("button",{name:/Start chat/}).isDisabled());
+  await button(laptop,"Cloud").click();
   await laptop.getByLabel("First message (optional)").fill("Check the README");
   assert.ok(await laptop.getByLabel("Allow edits").isChecked());
   await laptop.evaluate(()=>{window.agentDeck={openTerminal:async id=>{window.opened=id;return {local:false};}};});
@@ -157,6 +162,7 @@ try {
   await phone.locator("#agent-runner").waitFor();
   await phone.locator("#codex-files").waitFor();
   await phone.locator("#agent-name").fill("Atlas");
+  await button(phone,"Cloud").click();
   await button(phone,"Create agent").click();
   await button(phone,"New task").click();
   await phone.locator("#task-title").fill("Check colors");
@@ -191,6 +197,33 @@ try {
   assert.equal(calls[3].task.id,calls[2].task.id);
   assert.equal(calls[3].agent.folder,folder);
   assert.equal(calls[3].history[0].answer,"Reply number 3");
+  const mac=await client(1280);
+  await button(mac,"New task").click();
+  await mac.locator("#cwd").fill("Main");
+  await button(mac,"Local").click();
+  await mac.getByRole("button",{name:/Start chat/}).click();
+  await button(mac,"Run log").waitFor();
+  const mobile=await client(375);
+  await mobile.locator(".party-row").filter({hasText:"Chat 2"}).first().click();
+  assert.equal(await button(mobile,"Local").getAttribute("aria-pressed"),"true");
+  await mobile.getByRole("textbox",{name:"Message Codex"}).fill("From phone");
+  await mobile.getByRole("button",{name:"Send",exact:true}).click();
+  await mac.getByText("Waiting for Mac",{exact:true}).last().waitFor();
+  await mobile.reload();
+  assert.equal(api.dashboard().rows.filter(r=>r.execution==="local").length,1);
+  const poll={owner:crypto.randomUUID(),protocol:2,availableMemory:2**32,
+    capabilities:[{projectId,provider:"codex",files:"read"}]};
+  const {work}=api.exchangeMac({...poll,sequence:1,jobs:[]},paired.token);
+  assert.equal(work.length,1);
+  const {id,attempt}=work[0].turn;
+  api.exchangeMac({...poll,sequence:2,jobs:[{id,attempt,activity:"",result:{
+    answer:"Mac reply",error:"",durationMs:50,inputTokens:null,outputTokens:null}}]},paired.token);
+  await mac.getByText("Mac reply",{exact:true}).last().waitFor();
+  await mobile.locator(".party-row").filter({hasText:"Chat 2"}).first().waitFor({state:"attached"});
+  if (!await button(mobile,"Run log").count()) await mobile.locator(".party-row").filter({hasText:"Chat 2"}).first().click();
+  await mobile.getByText("Mac reply",{exact:true}).last().waitFor();
+  for (const client of [mac,mobile]) assert.ok(await client.evaluate(()=>document.body.scrollWidth<=innerWidth));
+  assert.equal(calls.length,4);
   assert.deepEqual(errors,[]);
   console.log("Shared regular chat, folder import, Ghostty routing, default edits, read-only override and persistent task passed on laptop and phone.");
   process.exitCode=0;

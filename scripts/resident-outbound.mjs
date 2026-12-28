@@ -53,6 +53,11 @@ export async function runOutbound({
   signal=new AbortController().signal, now=Date.now, tickMs=1000,
 }={}) {
   const config = configuration(env);
+  return pollQueue({config,runTurn,fetch,availableMemory,signal,now,tickMs,
+    check:work=>checkWork(work,config),details:()=>({workspace:config.workspace,projectsRoot:config.root})});
+}
+
+export async function pollQueue({config,runTurn,fetch,availableMemory,signal,now,tickMs,check,details}) {
   const owner = randomUUID();
   const active = new Map();
   const started = new Set();
@@ -68,7 +73,7 @@ export async function runOutbound({
     // Activity or results can arrive while fetch is pending. Only retire results
     // included in this exact request, after a matching acknowledgement.
     const jobs = Array.from(active, ([id,{activity,result,attempt}]) => ({id,activity,result,attempt}));
-    const body = JSON.stringify({protocol:2,owner,sequence:++sequence,workspace:config.workspace,projectsRoot:config.root,...memorySample(availableMemory()),jobs});
+    const body = JSON.stringify({protocol:2,owner,sequence:++sequence,...details(),...memorySample(availableMemory()),jobs});
     const timeout = AbortSignal.timeout(Math.min(4000,timeLeft()));
     const sentAt = now();
     let response, data;
@@ -93,7 +98,7 @@ export async function runOutbound({
     for (const job of jobs) if (job.result) active.delete(job.id);
     for (const id of data.cancel) active.get(id)?.controller.abort(Error("Stopped"));
     for (const work of data.work) {
-      checkWork(work,config);
+      check(work);
       const {id} = work.turn;
       if (active.has(id) || started.has(id)) continue;
       if (active.size >= 10 || data.cancel.includes(id)) throw Error("Invalid worker assignment.");
@@ -102,8 +107,8 @@ export async function runOutbound({
       started.add(id);
       if (started.size > 4096) started.delete(started.values().next().value);
       active.set(id,job);
-      const execute = config.root ? input=>runTurn({...input, sharedProject:true,
-        verifyLaunch:()=>checkWork(work,config)}) : runTurn;
+      const execute = config.root || config.mac ? input=>runTurn({...input, sharedProject:true,
+        verifyLaunch:()=>{timeLeft();check(work);}}) : runTurn;
       job.done = executeTurn(work,job.controller,execute,now,activity=>{
         job.activity = (job.activity+"\n"+activity).slice(-1500);
       }).then(result=>{job.result=result;});

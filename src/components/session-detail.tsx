@@ -38,7 +38,7 @@ export function GhosttyButton({taskId, compact=false}: {taskId:string; compact?:
       const result=await open(taskId,choice);
       setTabs(result.choices ?? []);
       if (result.error) toast.error(result.error);
-      if (result.local) toast("Original Mac tab. Shift-click Open terminal to chat in the cloud.");
+      if (result.local) toast("Original Mac tab. Shift-click Open terminal for the managed task.");
     } catch { toast.error("Couldn’t open Ghostty. Check Mac Automation permissions."); }
     finally { setBusy(false); }
   }
@@ -75,7 +75,7 @@ export function SessionDetail({
   onRead,
 }: {
   shared?: {
-    messages: ChatItem[]; draft: string; changeDraft: (value: string) => void;
+    hostChoice?: React.ReactNode; localHost?: boolean; messages: ChatItem[]; draft: string; changeDraft: (value: string) => void;
     busy: boolean; send: (images?: string[], onSent?: () => void) => void;
     closeSession: () => Promise<void>; resume: () => Promise<void>; interrupt?: () => void; openTools: () => void;
     rename: (name: string) => Promise<void>; warning?: string;
@@ -294,6 +294,7 @@ export function SessionDetail({
           <X className="size-4" />
         </Button>
         <span className="truncate text-sm text-muted-foreground">{agent.label}</span>
+        {shared?.hostChoice}
         <div className="app-no-drag ml-auto flex items-center gap-1">
           {s.cwd && <ShipProject sessionKey={s.key} shared={remote} />}
           <SessionGraph session={s} items={items} shared={remote} />
@@ -392,7 +393,7 @@ export function SessionDetail({
                 <ContextMeter value={s.context} shared={remote}/>{s.context}% {shared ? "recent chat space left" : "left"}
               </span>
             </Prop>}
-            {shared && <Prop label="Process"><span className="text-xs text-muted-foreground">Cloud worker · Fresh CLI</span></Prop>}
+            {shared && <Prop label="Process"><span className="text-xs text-muted-foreground">{shared.localHost ? "Mac" : "Cloud"} worker · Fresh CLI</span></Prop>}
             {!shared && s.live && (
               <Prop label="Process">
                 <span className="font-mono text-xs text-muted-foreground">

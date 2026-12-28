@@ -11,7 +11,7 @@ export function selectTask(snapshot,row) {
   const task=snapshot.tasks.find(t=>t.id===row.taskId);
   if(!agent || !task || task.thread!==agent.id || task.archived || snapshot.project!==row.project) throw Error("Project or task unavailable. Reopen it from Agent Deck.");
   const turns=snapshot.turns.filter(t=>t.taskId===task.id && t.thread===agent.id);
-  const writable=!!snapshot.defaultEdits && agent.provider==="codex" &&
+  const writable=task.execution!=="local" && !!snapshot.defaultEdits && agent.provider==="codex" &&
     !snapshot.delegations.some(d=>d.childTaskId===task.id);
   return {agent,task,turns,writable};
 }
@@ -21,7 +21,7 @@ export function message(state,row,prompt,edit) {
   if(task.control && task.control.state!=="agent") throw Error("Manage this task’s control in Agent Deck first.");
   const useDefaultEdits=edit && writable && prompt.toLowerCase()!=="/status";
   return {action:"send",thread:agent.id,taskId:task.id,project:row.project,prompt,requestId:randomUUID(),
-    runner:"exec",reasoning:task.reasoning,controlRevision:task.control?.revision,
+    routeRevision:task.routeRevision,execution:task.execution,runner:"exec",reasoning:task.reasoning,controlRevision:task.control?.revision,
     expectedRoutes:[{id:agent.id,provider:agent.provider,model:agent.model}],
     expectedContext:isContinuation(prompt) ? routingContext(task,turns.find(t=>t.id===task.latestTurnId)).version : undefined,
     useDefaultEdits,permissions:{config:"isolated",files:useDefaultEdits?"write":"read",mcp:"restricted",servers:[]}};
@@ -78,7 +78,7 @@ async function main(origin,taskId) {
     try {
       const next=await read();
       if (current!==revision || closed) return;
-      if(next.agent.provider!==state.agent.provider || next.agent.model!==state.agent.model) {
+      if(next.task.routeRevision!==state.task.routeRevision || next.agent.provider!==state.agent.provider || next.agent.model!==state.agent.model) {
         output("Agent changed. Reopen this task in Agent Deck.");
         return rl.close();
       }

@@ -166,3 +166,48 @@ test("repeated creation is atomic and a legacy binary cannot start a Mac turn",a
     assert.equal(read(thread).turns.length,1);
   } finally { db.close(); }
 });
+
+test("Mac and terminal share one managed conversation without sending a folder or provider token",async t=>{
+  const {grantMac,runMac}=await import("./resident-mac.mjs");
+  const {selectTask,message}=await import("./deck-terminal.mjs");
+  const {writeFileSync}=await import("node:fs");
+  const {paired,projectId,api,read,local,send,project}=await setup(t);
+  const root=process.env.HOME;
+  const file=join(root,"config"),tokenFile=join(root,"credential"),folder=join(root,"mapped");
+  mkdirSync(folder);
+  writeFileSync(tokenFile,paired.token,{mode:0o600});
+  const origin="https://fixture.ts.net";
+  grantMac({file,tokenFile,origin,device:paired.device,projects:[{folder,projectId,files:"read",providers:["codex"]}]});
+  send(local);
+  const stop=new AbortController(),calls=[];
+  const row={project,taskId:read(local).tasks[0].id,thread:local};
+  let count=0,now=Date.now();
+  await runMac(file,{signal:stop.signal,tickMs:1,availableMemory:()=>2**32,available:()=>true,
+    provider:async input=>{
+      input.verifyLaunch();
+      assert.equal(input.agent.folder,folder);
+      calls.push(input);
+      input.onActivity("Inspecting "+folder);
+      return "Reply from "+folder;
+    },
+    fetch:async(url,options)=>{
+      assert.equal(url,origin+"/api/residents/mac");
+      assert.equal(options.redirect,"error");
+      assert.ok(!options.body.includes(folder));
+      assert.ok(!options.body.includes(paired.token));
+      const poll=JSON.parse(options.body);
+      const response=api.exchangeMac(poll,options.headers.Authorization.slice(7),now+=1200);
+      const state=selectTask(read(local),row);
+      if (state.turns.length===1 && state.turns[0].answer) {
+        const follow=message(state,row,"Explain more",true);
+        assert.equal(follow.useDefaultEdits,false);
+        api.mutate(follow);
+      }
+      if (state.turns[1]?.answer || ++count>12) stop.abort();
+      return Response.json(response);
+    }});
+  assert.equal(calls.length,2);
+  assert.equal(calls[1].task.id,row.taskId);
+  assert.equal(calls[1].history[0].answer,"Reply from [project]");
+  assert.equal((await load()).snapshot(local).turns[1].answer,"Reply from [project]");
+});

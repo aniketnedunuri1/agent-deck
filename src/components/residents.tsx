@@ -14,6 +14,8 @@ import type { Action, Profile, Provider, Resident, Room, RuntimeSettings, Save, 
 import { desktop, type ClientSession } from "@/lib/client";
 import type { ChatItem } from "@/lib/types";
 import { GhosttyButton, SessionDetail } from "./session-detail";
+import { HostChoice, hostStatus } from "./execution-host";
+import type { Execution } from "@/lib/residents";
 import { changeCard } from "./shared-deck";
 import { cn } from "@/lib/utils";
 import { ConsoleLog, LiveStep } from "./resident-console";
@@ -156,8 +158,8 @@ function localDefaults(personal: Snapshot["personal"], provider: Provider): Pick
   };
 }
 
-function AgentForm({ defaultEdits, sharedFolder, personal, agent, initial, cloud, save, busy, settings, facts, secondary }: {
-  defaultEdits?: boolean; sharedFolder?: string;
+function AgentForm({ routing, paired, defaultEdits, sharedFolder, personal, agent, initial, cloud, save, busy, settings, facts, secondary }: {
+  routing?: boolean; paired: boolean; defaultEdits?: boolean; sharedFolder?: string;
   secondary: boolean;
   settings: RuntimeSettings;
   personal: Snapshot["personal"];
@@ -165,6 +167,8 @@ function AgentForm({ defaultEdits, sharedFolder, personal, agent, initial, cloud
   agent?: Resident; initial: Panel; cloud: boolean; save: Save; busy: boolean;
 }) {
   const [tab, setTab] = useState<string>(initial);
+  const [execution,setExecution]=useState<Execution>();
+  const creation=useRef<{payload:string; id:string} | null>(null);
   const [profile, setProfile] = useState<Profile>(() => {
     if (!agent) return { ...defaults, folder: sharedFolder ?? "", provider: settings.provider, model: settings.model,
       ...localDefaults(personal, settings.provider) };
@@ -180,13 +184,15 @@ function AgentForm({ defaultEdits, sharedFolder, personal, agent, initial, cloud
   const validInterval = Number.isInteger(profile.intervalMinutes) && profile.intervalMinutes >= 15 && profile.intervalMinutes <= 525600;
   const invalidMcp = profile.permissions.mcp === "inherit" && (!profile.permissions.servers.length ||
     profile.permissions.servers.some(server => !personal?.servers.includes(server)));
-  const invalid = !profile.name.trim() || !validModel || !validLimit || invalidMcp ? "profile" :
+  const invalid = (routing && !agent && (!execution || (execution==="local" && !paired))) || !profile.name.trim() || !validModel || !validLimit || invalidMcp ? "profile" :
     enabled && (!validInterval || !profile.routine.trim()) ? "routine" : "";
   return <form className="grid min-w-0 gap-4" onSubmit={e => {
     e.preventDefault();
     if (invalid) return setTab(invalid);
+    const payload=JSON.stringify([profile,execution]);
+    if (creation.current?.payload!==payload) creation.current={payload,id:crypto.randomUUID()};
     void save(agent ? { action: "edit", id: agent.id, profile,
-      expectedRoute: { folder: agent.folder, provider: agent.provider, model: agent.model, runner: agent.runner, permissions: agent.permissions } } : { action: "create", profile });
+      expectedRoute: { folder: agent.folder, provider: agent.provider, model: agent.model, runner: agent.runner, permissions: agent.permissions } } : { action: "create", profile, execution, requestId:creation.current.id });
   }}>
     <DialogHeader>
       <DialogTitle>{agent ? "Agent settings" : "New agent"}</DialogTitle>
@@ -201,6 +207,7 @@ function AgentForm({ defaultEdits, sharedFolder, personal, agent, initial, cloud
         {!secondary && <TabsTrigger value="routine">Routine</TabsTrigger>}
       </TabsList>
       <TabsContent value="profile" className="min-w-0 space-y-4">
+        {routing && !agent && <HostChoice value={execution} available={paired} change={setExecution} busy={busy}/>}
         <Field name="agent-name" title="Name">
           <Input id="agent-name" placeholder="Atlas" required maxLength={64} value={profile.name}
             onChange={e => change({ name: e.target.value })} />
@@ -253,7 +260,7 @@ function AgentForm({ defaultEdits, sharedFolder, personal, agent, initial, cloud
           Chat only. API calls may be billed separately. Set <code>DECK_MODEL_URL</code> to the API base URL, including /v1, on the host.
           Set <code>DECK_MODEL_KEY</code> there if required.
         </p> : cloud ? <p className="text-xs text-muted-foreground">
-          {sharedFolder ? defaultEdits && profile.provider==="codex" ? "Direct chats can edit the selected project. Uncheck Allow edits for a read-only message." : "Project files stay on your private server. Review edits before each run." : "Runs read-only in the configured server workspace. Sign in to the CLI on that host."}
+          {execution==="local" ? "Runs in the approved Mac folder. Review each edit request." : sharedFolder ? defaultEdits && profile.provider==="codex" ? "Direct chats can edit the selected project. Uncheck Allow edits for a read-only message." : "Project files stay on your private server. Review edits before each run." : "Runs read-only in the configured server workspace. Sign in to the CLI on that host."}
         </p> : <Field name="agent-folder" title="Trusted workspace"
           hint="This is the primary project. Leave blank for a dedicated folder. Sign in to the CLI on this host.">
           <div className="flex gap-2">
@@ -544,8 +551,17 @@ function Conversation({ card, updated, refreshCard, embedded, history, terminal,
   const [editTask, allowEdit] = useState("");
   const sharedName = data.projects?.find(p => p.folder === data.project)?.name;
   const canEdit = sharedName && agent?.provider === "codex" && !helpers.has(task.id);
-  const editsEnabled = !!canEdit && (data.defaultEdits ? editTask !== task.id : editTask === task.id);
-  const toggleEdits = (value: boolean) => allowEdit(value === !!data.defaultEdits ? "" : task.id);
+  const localHost=task.execution==="local";
+  const defaultEdits=!localHost && data.defaultEdits;
+  const waiting=hostStatus(data,task,agent?.provider);
+  const hostChoice=data.routing && agent && data.project && task.routeRevision ?
+    <HostChoice compact value={task.execution} busy={busy} available={!!task.projectId && !!data.mac?.grants.includes(task.projectId)}
+      change={execution=>{
+        if (execution===task.execution) return;
+        void save({action:"chooseHost",thread:agent.id,project:data.project!,taskId:task.id,execution,routeRevision:task.routeRevision!});
+      }}/> : undefined;
+  const editsEnabled = !!canEdit && (defaultEdits ? editTask !== task.id : editTask === task.id);
+  const toggleEdits = (value: boolean) => allowEdit(value === !!defaultEdits ? "" : task.id);
   const permissions = editsEnabled ? { ...restricted, files: "write" as const }
     : directCodex && access?.files === "read"
     ? { ...directCodex.permissions, files: "read" as const }
@@ -654,12 +670,12 @@ function Conversation({ card, updated, refreshCard, embedded, history, terminal,
     }
     const expectedRoutes = members.map(({ id, provider, model }) => ({ id, provider, model }));
     const local = lookup || preview.local;
-    const operation = { action: "send" as const, images, accessRevision: local ? undefined : access?.revision, controlRevision: task.control?.revision, thread: current.id, taskId, prompt, requestId, expectedRoutes,
+    const operation = { action: "send" as const, execution:task.execution, routeRevision:task.routeRevision, images, accessRevision: local ? undefined : access?.revision, controlRevision: task.control?.revision, thread: current.id, taskId, prompt, requestId, expectedRoutes,
       runner, reasoning: task.reasoning, permissions: local ? restricted : { ...permissions, mac },
       expectedContext: local ? undefined : context?.version,
       expectedPersonal: !local && personal ? { model: personal.model, effort: personal.effort } : undefined };
     if (!local && agent && permissions.files === "write") {
-      if (editsEnabled && data.defaultEdits) return submit({...operation,useDefaultEdits:true});
+      if (editsEnabled && defaultEdits) return submit({...operation,useDefaultEdits:true});
       const writeApproval = { mac, taskId, cwd: data.project ?? agent.folder, prompt };
       const number = suggestPR(prompt);
       if (!mac && number !== null && data.project && runner === "native" && !data.delegations.some(d => d.childTaskId === taskId)) {
@@ -671,7 +687,7 @@ function Conversation({ card, updated, refreshCard, embedded, history, terminal,
     }
     await submit(operation, lookup);
   }
-  const writeReview = review && <WriteReview sharedName={sharedName} review={review} busy={busy} cancel={() => setReview(undefined)}
+  const writeReview = review && <WriteReview localHost={localHost} sharedName={sharedName} review={review} busy={busy} cancel={() => setReview(undefined)}
       trustAgent={!review.operation.permissions.mac && agent?.runner === "native" && permissions.files === "write" && data.personal &&
         !helpers.has(review.task.id) && review.operation.runner === "native" ? agent.name : undefined}
       approve={(remember, extras) => void submit(extras
@@ -688,7 +704,7 @@ function Conversation({ card, updated, refreshCard, embedded, history, terminal,
       messages.push({kind:"user", text:"[image]\n".repeat(turn.imageCount ?? 0)+turn.prompt, ts:turn.createdAt});
       if (turn.answer) messages.push({kind:"assistant", text:turn.answer});
       if (turn.status !== "completed") messages.push({kind:"assistant", text:turn.error ||
-        ({ running:"Working…", queued:"Queued…", failed:"Run failed.", stopped:"Stopped." })[turn.status]});
+        ({ running:turn.activity || "Working…", queued:waiting || "Queued…", failed:"Run failed.", stopped:"Stopped." })[turn.status]});
     }
     const session: ClientSession = {
       key: task.id, title: card?.key === task.id ? card.title : data.tasks[0]?.id === task.id ? agent.name : task.title,
@@ -701,7 +717,7 @@ function Conversation({ card, updated, refreshCard, embedded, history, terminal,
       <SessionDetail key={task.id} session={session} home="" now={updated ?? session.updatedAt}
         onClose={back} onRead={() => {}} onChanged={() => refreshCard?.()}
         shared={{
-          messages, draft, changeDraft, send: (images,onSent) => void send(false,images,onSent),
+          hostChoice, localHost, messages, draft, changeDraft, send: (images,onSent) => void send(false,images,onSent),
           closeSession: async () => { await changeCard(task.id,"close"); refreshCard?.(); back(); },
           resume: async () => { await changeCard(task.id,"restore"); refreshCard?.(); }, busy: busy || !canSend(task) || !!planChild,
           warning: preview.warning || (!canSend(task) ? "Open the run log to manage control of this chat." : undefined),
@@ -726,6 +742,7 @@ function Conversation({ card, updated, refreshCard, embedded, history, terminal,
           ? [providers[agent.provider], agent.model || personal?.model || "CLI default", agent.paused && "Paused"].filter(Boolean).join(" · ")
           : members.map(a => a.name).join(" · ")}</p>
       </div>
+      {hostChoice}
       {agent && data.projects && <GhosttyButton key={task.id} taskId={task.id} compact/>}
       <nav aria-label="Conversation views" className="flex items-center gap-0.5 rounded-lg bg-muted/50 p-0.5 text-muted-foreground">
         {([
@@ -794,10 +811,11 @@ function Conversation({ card, updated, refreshCard, embedded, history, terminal,
         changeDraft(next);
         message.current?.focus();
       }} />}
-    {!data.online && data.expected && active.length > 0 && <p role="status" className="px-4 pt-3 text-center text-xs text-muted-foreground">
+    {waiting && active.some(t=>t.taskId===task.id) && <p role="status" className="px-4 pt-2 text-center text-xs text-muted-foreground">{waiting}</p>}
+    {!localHost && !data.online && data.expected && active.length > 0 && <p role="status" className="px-4 pt-3 text-center text-xs text-muted-foreground">
       Waiting for the worker. If this continues, check the worker on your host.
     </p>}
-    {data.online && active.length > 0 && (data.capacity.pressure || (data.capacity.memoryLimited && active.some(t => t.status === "queued"))) &&
+    {!localHost && data.online && active.length > 0 && (data.capacity.pressure || (data.capacity.memoryLimited && active.some(t => t.status === "queued"))) &&
       <p role="status" className="px-4 pt-3 text-center text-xs text-muted-foreground">
         {data.capacity.pressure === "elevated" ? "Elevated memory pressure. New runs start one per second."
           : data.capacity.pressure === "critical" ? "Critical memory pressure. New runs will resume automatically when pressure drops."
@@ -903,7 +921,7 @@ function Conversation({ card, updated, refreshCard, embedded, history, terminal,
               {agent.runsToday}{agent.dailyLimit === null ? (agent.runsToday === 1 ? " run" : " runs") : "/" + agent.dailyLimit} today
             </span>
           </> : <span className="mr-auto flex min-w-0 items-center gap-1 truncate"><ChevronsRight className="size-4" />{members.length} replies per message</span>}
-          <Button type="submit" className="ml-auto @lg:ml-0" aria-label="Send message" title={!preview.local && !writeGrant && !data.defaultEdits && permissions.files === "write" ? "Review workspace write" : "Send message"} size="icon" disabled={busy || !canSend(task) || !draft.trim() || !!preview.warning || (blocked && !preview.local)}><ArrowUp /></Button>
+          <Button type="submit" className="ml-auto @lg:ml-0" aria-label="Send message" title={!preview.local && !writeGrant && !defaultEdits && permissions.files === "write" ? "Review workspace write" : "Send message"} size="icon" disabled={busy || !canSend(task) || !draft.trim() || !!preview.warning || (blocked && !preview.local)}><ArrowUp /></Button>
         </div>
       </form>
       {agent?.provider === "codex" && data.personal && data.project && <div className="mt-1 flex min-w-0 items-center">
@@ -1182,7 +1200,7 @@ export function Residents({ cards, updated, embedded, shared, roster = [], refre
     {editor && data && <Dialog open onOpenChange={open => { if (!open && !busy) edit(undefined); }}>
       <DialogContent className="max-h-[94dvh] overflow-y-auto sm:max-w-lg">
         {editor.group ? <GroupForm agents={data.agents.filter(a => !a.chat)} save={save} busy={busy} /> :
-          <AgentForm defaultEdits={data.defaultEdits} sharedFolder={shared ? sharedFolder : undefined} personal={data.personal} settings={data.settings} agent={editor.agent} initial={editor.tab} cloud={cloud} save={save} busy={busy}
+          <AgentForm routing={data.routing} paired={!!data.projects?.some(p=>p.folder===sharedFolder && p.projectId && data.mac?.grants.includes(p.projectId))} defaultEdits={data.defaultEdits} sharedFolder={shared ? sharedFolder : undefined} personal={data.personal} settings={data.settings} agent={editor.agent} initial={editor.tab} cloud={cloud} save={save} busy={busy}
             secondary={!!editor.project && editor.project !== editor.agent?.folder}
             facts={editor.agent && editor.agent.id === thread && editor.agent.folder === data.agents.find(a => a.id === thread)?.folder &&
               <ProjectFacts data={data} busy={busy} save={save} jump={turn => { edit(undefined); editor.jump?.(turn); }} />} />}

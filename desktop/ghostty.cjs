@@ -92,6 +92,7 @@ function bridge(config,io={terminals,focus,launch}) {
     const rows=await config.roster();
     const row=rows.find(r=>r.taskId===taskId && !r.archived);
     if (!row) return {error:"Reopen this task in Agent Deck."};
+    if (row.execution==="local") choice="shared";
     const tabs=await io.terminals();
     const key=hash(config.origin+"\0"+taskId);
     const links=JSON.parse(await fs.readFile(file,"utf8").catch(error=>{

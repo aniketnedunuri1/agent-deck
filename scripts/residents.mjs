@@ -880,6 +880,19 @@ function apply(db, body, now) {
     }
     return id;
   }
+  if (shared && enabled() && action==="chooseHost") {
+    const {thread,taskId,project,execution,routeRevision}=body;
+    check(typeof taskId==="string" && taskForSend(db,thread,taskId,project)===taskId &&
+      db.prepare("SELECT 1 FROM agents WHERE id=?").get(thread),"Choose a direct task.");
+    authorizeSend(db,taskId,now,body);
+    check(!db.prepare("SELECT 1 FROM turns WHERE taskId=?").get(taskId),
+      "Save a checkpoint and review the workspace before moving this conversation.");
+    const target=preference(db,execution);
+    check(db.prepare("UPDATE task_routes SET execution=?,device=?,revision=revision+1 WHERE taskId=? AND revision=?")
+      .run(target.execution,target.device,taskId,routeRevision).changes,"Location changed. Refresh the task.");
+    checkBinding(db,taskId,{execution});
+    return taskId;
+  }
   if (shared && action==="chat") {
     const provider=body.provider;
     check(["codex","claude"].includes(provider),"Choose a chat provider.");

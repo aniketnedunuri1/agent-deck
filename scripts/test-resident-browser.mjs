@@ -53,8 +53,10 @@ try {
     page.setDefaultTimeout(10000);
     const writes=[];
     let recentRequests=0;
+    let releaseHistory;
+    const delayedHistory=new Promise(resolve=>{releaseHistory=resolve;});
     const projects=["Unpaired","Paired"].map(name=>({name,folder:"/srv/"+name,projectId:name}));
-    await page.route("**/*",route=>{
+    await page.route("**/*",async route=>{
       const req=route.request();
       const url=new URL(req.url());
       if (url.origin!==origin) return route.abort();
@@ -68,7 +70,9 @@ try {
       if (url.pathname==="/api/meta") {
         const recentDirs=url.search ? [] : ["/Users/test/Recent Project"];
         if (!url.search) recentRequests++;
-        return route.fulfill({json:{home:"/Users/test",recentDirs,installed:["codex"],ghostty:"ok"}});
+        if (!url.search && recentRequests===3) await delayedHistory;
+        const lastDir=!url.search && recentRequests!==4 ? "/Users/test/Last Project" : undefined;
+        return route.fulfill({json:{home:"/Users/test",recentDirs,lastDir,installed:["codex"],ghostty:"ok"}});
       }
       return route.continue();
     });
@@ -96,8 +100,10 @@ try {
     await button("Local").click();
     await page.getByText(/This session stays on your Mac/).waitFor();
     assert.deepEqual(await page.evaluate(()=>window.picks),[]);
-    assert.equal(await cwd.inputValue(),"");
+    await page.waitForFunction(()=>document.querySelector("#cwd")?.value==="~/Last Project");
     const run=page.getByRole("button",{name:/Run task/});
+    assert.ok(await run.isEnabled());
+    await cwd.fill("");
     assert.ok(await run.isDisabled());
     await button("Browse").click();
     assert.ok(await run.isDisabled());
@@ -122,6 +128,31 @@ try {
     await run.click();
     await cwd.waitFor({state:"detached"});
     assert.deepEqual(writes,[["/api/actions",{action:"launch",agent:"codex",cwd:"~/Recent Project",prompt:"Local draft",where:"tab"}]]);
+    const openLocal=async()=>{
+      await button("New task").click();
+      await cwd.fill("Unpaired");
+      await button("Local").click();
+    };
+    await openLocal();
+    const start=page.getByRole("button",{name:/Start chat/});
+    await start.click();
+    await cwd.waitFor({state:"detached"});
+    assert.deepEqual(writes[1],["/api/actions",{action:"launch",agent:"codex",cwd:"~/Last Project",prompt:"",where:"tab"}]);
+    await openLocal();
+    await cwd.fill("~/Manual");
+    releaseHistory();
+    await recent.click();
+    await page.getByRole("option",{name:"~/Recent Project"}).waitFor();
+    await page.keyboard.press("Escape");
+    assert.equal(await cwd.inputValue(),"~/Manual");
+    await button("Cancel").click();
+    await openLocal();
+    await recent.click();
+    await page.getByRole("option",{name:"~/Recent Project"}).waitFor();
+    await page.keyboard.press("Escape");
+    assert.equal(await cwd.inputValue(),"");
+    assert.ok(await start.isDisabled());
+    assert.equal(writes.length,2);
     await page.close();
     console.log("Mac Recent folders, picker, paired chat, cancellation, switching and local-only launch passed");
   }

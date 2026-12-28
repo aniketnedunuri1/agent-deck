@@ -1,4 +1,7 @@
 import os from "node:os";
+import { stat } from "node:fs/promises";
+import { isAbsolute } from "node:path";
+import { getLinks } from "@/lib/server/links";
 import { guard } from "@/lib/server/guard";
 import { osascript, run } from "@/lib/server/sh";
 import { getScan } from "@/lib/server/state";
@@ -25,5 +28,16 @@ export async function GET(req: Request) {
   const counts = new Map<string, number>();
   for (const s of scan.sessions) if (s.cwd) counts.set(s.cwd, (counts.get(s.cwd) ?? 0) + 1);
   const recentDirs = [...counts.entries()].sort((a, b) => b[1] - a[1]).map(([d]) => d).slice(0, 12);
-  return Response.json({ installed, recentDirs, home: os.homedir() });
+  // Recent is ranked by frequency. Prefer the last successful Ghostty launch,
+  // then the newest local session with a folder that still exists.
+  const { lastFolder } = await getLinks();
+  const folders = new Set([lastFolder, ...scan.sessions.toSorted((a,b) => b.updatedAt - a.updatedAt).map(s => s.cwd)]);
+  let lastDir: string | undefined;
+  for (const dir of folders) {
+    if (dir && isAbsolute(dir) && await stat(dir).then(s => s.isDirectory()).catch(() => false)) {
+      lastDir = dir;
+      break;
+    }
+  }
+  return Response.json({ installed, recentDirs, lastDir, home: os.homedir() });
 }

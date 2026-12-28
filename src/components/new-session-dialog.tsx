@@ -69,18 +69,18 @@ export function NewSessionDialog({
   const home = local?.home ?? root;
   // The shared dashboard loads only installed tools. Ask the Mac for its
   // session folders once per dialog, only when entering standalone mode.
-  const [macRecents, setMacRecents] = React.useState<string[] | null>();
+  const [macRecents, setMacRecents] = React.useState<{recentDirs:string[]; lastDir?:string} | null>();
   const standalone = !!local;
   React.useEffect(() => {
     if (!standalone || macRecents !== undefined) return;
     const controller = new AbortController();
     fetch("/api/meta", { cache: "no-store", signal: controller.signal })
       .then(response => response.ok ? response.json() : null)
-      .then(data => setMacRecents(data?.recentDirs ?? null))
+      .then(data => setMacRecents(data))
       .catch(() => { if (!controller.signal.aborted) setMacRecents(null); });
     return () => controller.abort();
   }, [standalone, macRecents]);
-  const recentDirs = local ? macRecents ?? local.recentDirs : roots;
+  const recentDirs = local ? macRecents?.recentDirs ?? local.recentDirs : roots;
   const [team, setTeam] = React.useState(startTeam);
   const [mode, setMode] = React.useState<ReviewMode>("auto");
   const [preview, setPreview] = React.useState("");
@@ -95,7 +95,8 @@ export function NewSessionDialog({
   const [prompt, setPrompt] = React.useState("");
   // Freeze the suggestion while the user types, even if a different chat becomes active.
   const [history] = React.useState(() => [...sessions].sort((a,b) => b.updatedAt - a.updatedAt));
-  const cwd = folder ?? (local ? "" : shortPath(initialFolder ?? history.find(s => s.cwd)?.cwd ?? recentDirs[0], home));
+  const suggestedFolder = local ? macRecents?.lastDir : initialFolder ?? history.find(s => s.cwd)?.cwd ?? recentDirs[0];
+  const cwd = folder ?? shortPath(suggestedFolder, home);
   const plan = resolveMode(mode, prompt) as Exclude<ReviewMode,"auto">;
   const browser = plan === "browser" || plan === "full";
   const invalidUrl = browser && !!preview.trim() && !previewUrl(preview.trim());

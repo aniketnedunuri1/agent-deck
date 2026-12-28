@@ -8,7 +8,7 @@ import path from "node:path";
  * - launches: tabs Agent Deck opened, keyed by the AGENT_DECK_LAUNCH id set in their environment
  * - pids: tabs the user linked by hand, keyed by agent pid
  */
-export type Store = { launches: Record<string, { terminalId: string; at: number }>; pids: Record<string, string | { terminalId: string; startedAt: number }> };
+export type Store = { lastFolder?: string; launches: Record<string, { terminalId: string; at: number }>; pids: Record<string, string | { terminalId: string; startedAt: number }> };
 
 const FILE = path.join(os.homedir(), "Library", "Caches", "agent-deck", "links.json");
 let store: Store | undefined;
@@ -34,12 +34,13 @@ export async function getLinks() {
   return load();
 }
 
-export async function rememberLaunch(launchId: string, terminalId: string) {
+export async function rememberLaunch(launchId: string, terminalId: string, cwd: string) {
   const s = await load();
   // Keep a month of launches; older tabs are long gone.
   const cutoff = Date.now() - 30 * 86400_000;
   for (const [k, v] of Object.entries(s.launches)) if (v.at < cutoff) delete s.launches[k];
-  s.launches[launchId] = { terminalId, at: Date.now() };
+  s.lastFolder = cwd;
+  if (terminalId) s.launches[launchId] = { terminalId, at: Date.now() };
   await save();
 }
 

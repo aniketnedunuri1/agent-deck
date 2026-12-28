@@ -73,3 +73,13 @@ export function displayState(s: Session, now: number) {
 export function hasUnreadReply(s: Session, seen?: number) {
   return s.live && sessionState(s) === "waiting" && !!s.finishedAt && s.finishedAt !== seen;
 }
+
+// Only the trusted desktop page needs the loopback relay. The phone already
+// runs at the cloud origin and the Mac history window stays entirely local.
+export function deckFetch(path: string, options: RequestInit) {
+  if (window.location.pathname !== "/shared") return fetch(path,options);
+  const url = new URL(path, window.location.origin);
+  const headers = new Headers(options.headers);
+  headers.set("x-deck-route", url.pathname.slice("/api/".length));
+  return fetch("/api/shared"+url.search,{...options,headers});
+}

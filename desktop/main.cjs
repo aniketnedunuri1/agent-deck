@@ -25,10 +25,13 @@ function portOpen() {
   });
 }
 
-async function startServer() {
-  if (await portOpen()) return; // already running (e.g. a previous instance's server)
+async function startServer(shared) {
+  if (await portOpen()) {
+    if (shared && !server) throw Error("Agent Deck port already in use. Close the other desktop server and reopen.");
+    return;
+  }
   server = utilityProcess.fork(path.join(__dirname, "server", "server.js"), [], {
-    env: { ...process.env, PORT: String(PORT), HOSTNAME: "127.0.0.1", NODE_ENV: "production" },
+    env: { ...process.env, DECK_DESKTOP_ORIGIN:shared || "", PORT: String(PORT), HOSTNAME: "127.0.0.1", NODE_ENV: "production" },
     stdio: "inherit",
   });
   for (let i = 0; i < 100; i++) {
@@ -48,7 +51,7 @@ function sharedOrigin() {
 }
 
 async function createWindow(remote) {
-  const origin = remote || ORIGIN;
+  const origin = ORIGIN;
   win = new BrowserWindow({
     width: 1360,
     height: 860,
@@ -58,7 +61,7 @@ async function createWindow(remote) {
     titleBarStyle: "hiddenInset",
     trafficLightPosition: { x: 14, y: 14 },
     backgroundColor: nativeTheme.shouldUseDarkColors ? "#191919" : "#ffffff",
-    webPreferences: { contextIsolation: true, sandbox: true, ...(remote ? {partition:"persist:shared-deck"} : {preload:path.join(__dirname,"preload.cjs")}) },
+    webPreferences: { contextIsolation: true, sandbox: true, preload:path.join(__dirname,"preload.cjs"), ...(remote && {partition:"persist:shared-deck"}) },
   });
   // Links in transcripts open in the default browser, never inside the app.
   win.webContents.setWindowOpenHandler(({ url }) => {
@@ -80,7 +83,7 @@ async function createWindow(remote) {
     }
   });
   while (!window.isDestroyed()) {
-    try { await window.loadURL(origin); return; }
+    try { await window.loadURL(remote ? origin+"/shared" : origin); return; }
     catch (error) {
       if (!remote || window.isDestroyed()) throw error;
       const {response} = await dialog.showMessageBox(window, {
@@ -119,10 +122,11 @@ app.whenReady().then(async () => {
     const menu = Menu.getApplicationMenu() ?? Menu.buildFromTemplate([{role:"appMenu"},{role:"editMenu"},{role:"viewMenu"},{role:"windowMenu"}]);
     menu.append(new MenuItem({label:"Deck",submenu:[
       {label:"Shared Agent Deck",click:()=>createWindow(remote)},
-      {label:"Mac tools and local history",click:async()=>{await startServer(); await createWindow();}},
+      {label:"Mac tools and local history",click:async()=>{await startServer(remote); await createWindow();}},
     ]}));
     Menu.setApplicationMenu(menu);
-  } else await startServer();
+  }
+  await startServer(remote);
   await createWindow(remote);
   app.on("activate", () => BrowserWindow.getAllWindows().length === 0 && createWindow(remote));
 });

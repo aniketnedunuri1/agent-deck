@@ -1,3 +1,4 @@
+import { deckFetch } from "@/lib/client";
 import { useCallback, useEffect, useState } from "react";
 import { Folder, Hand, RotateCcw } from "lucide-react";
 import type { Dashboard } from "./shared-deck";
@@ -23,7 +24,7 @@ export function useSessionRoster(shared = false) {
     let timer: ReturnType<typeof setTimeout>;
     async function poll() {
       try {
-        const response = await fetch(shared ? "/api/residents?view=dashboard" : "/api/residents?view=sessions", {
+        const response = await deckFetch(shared ? "/api/residents?view=dashboard" : "/api/residents?view=sessions", {
           cache: "no-store", headers: { "x-agent-deck": "1" },
         });
         if (!response.ok) throw Error();

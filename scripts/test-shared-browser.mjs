@@ -60,7 +60,7 @@ try {
     page.on("pageerror",e=>errors.push(e.message));
     page.on("response",r=>{if(r.status()>=400)console.error(r.status(),new URL(r.url()).pathname);});
     page.on("request",r=>{
-      if (/^\/api\/(sessions|meta|missions|teams|cloud|actions|companions)$/.test(new URL(r.url()).pathname))
+      if (/^\/api\/(sessions|meta|missions|teams|cloud|actions)$/.test(new URL(r.url()).pathname))
         errors.push("Unexpected desktop endpoint "+r.url());
     });
     await page.goto(origin);
@@ -72,10 +72,16 @@ try {
   const laptop=await client(1280);
   const phone=await client(375);
   await button(laptop,"New task").first().click();
+  await laptop.getByLabel("Recent folders").waitFor();
+  await button(laptop,"Browse").waitFor();
+  await laptop.getByLabel("Add Reviewer").check();
+  await laptop.getByLabel("Team task",{exact:true}).waitFor();
+  await laptop.getByLabel("Add Reviewer").uncheck();
+  if (process.env.DECK_SCREENSHOTS) await laptop.screenshot({animations:"disabled",path:"dist/qa/task-mac.png"});
   await button(laptop,"New project").click();
   await laptop.locator("input[type=file]").setInputFiles(project);
   await button(laptop,"Import project").click();
-  await laptop.locator("select[aria-label=Project] option:checked").filter({hasText:"Sample app"}).waitFor({state:"attached"});
+  await laptop.waitForFunction(()=>document.querySelector("#cwd")?.value==="Sample app");
   const folder=join(process.env.DECK_PROJECTS_DIR,"Sample app");
   assert.equal(readFileSync(join(folder,"README.md"),"utf8"),"blue");
   for (const name of [".env","private.txt"]) assert.throws(()=>readFileSync(join(folder,name)));
@@ -103,6 +109,21 @@ try {
   await button(phone,"Open terminal").click();
   await button(phone,"Back to chat").click();
   await button(phone,"Close").click();
+  await button(phone,"Companion Dex").click();
+  await phone.getByText("2 completed turns").waitFor();
+  await phone.getByText("Confirm a milestone").click();
+  await phone.getByLabel("Milestone reference").fill("QA-1");
+  await button(phone,"Confirm +25 XP").click();
+  await phone.locator(".dex-profile strong").filter({hasText:/^45 XP$/}).waitFor();
+  const secondDeck=await client(1200);
+  await button(secondDeck,"Companion Dex").click();
+  await secondDeck.locator(".dex-profile strong").filter({hasText:/^45 XP$/}).waitFor();
+  await secondDeck.close();
+  await phone.keyboard.press("Escape");
+  await button(phone,"New task").click();
+  await phone.getByLabel("Add Reviewer").waitFor();
+  if (process.env.DECK_SCREENSHOTS) await phone.screenshot({animations:"disabled",path:"dist/qa/task-phone.png"});
+  await button(phone,"Cancel").click();
   await button(phone,"Navigation").click();
   await button(phone,"Persistent agents").click();
   await phone.locator("select[aria-label=Project] option:checked").filter({hasText:"Sample app"}).waitFor({state:"attached"});

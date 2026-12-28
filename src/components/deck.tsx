@@ -67,7 +67,7 @@ const visibleRowSelector = ".party-list > .party-card .party-row, .session-folde
 
 const readKey = "agent-deck.read-turns";
 
-export function Deck({ shared = false }: { shared?: boolean }) {
+export function Deck({ shared = false, mac = false }: { shared?: boolean; mac?: boolean }) {
   const [read, setRead] = React.useState<Map<string, number>>(() => {
     if (typeof window === "undefined") return new Map();
     try { return new Map(JSON.parse(localStorage.getItem(readKey) ?? "[]")); }
@@ -96,9 +96,9 @@ export function Deck({ shared = false }: { shared?: boolean }) {
   const { dashboard, refresh: refreshRoster } = roster;
   const [handoff, setHandoff] = React.useState<{ objective: string; folder: string }>();
   const [missions,showMissions] = React.useState("");
-  const monitor = useMissionHistory(missions,showMissions,!shared);
-  const teams = useTeamHistory(!shared);
+  const monitor = useMissionHistory(missions,showMissions,!shared || (mac && !!missions));
   const [teamView, showTeam] = React.useState("");
+  const teams = useTeamHistory(!shared || (mac && !!teamView));
   const [startTeam, setStartTeam] = React.useState(false);
   const [newOpen, setNewOpen] = React.useState(false);
   const [cmdOpen, setCmdOpen] = React.useState(false);
@@ -184,10 +184,10 @@ export function Deck({ shared = false }: { shared?: boolean }) {
   }, [load, shared]);
 
   React.useEffect(() => {
-    if (shared) return;
-    fetch("/api/meta").then((r) => r.json()).then(setMeta).catch(() => {});
+    if (shared && !mac) return;
+    fetch(mac ? "/api/meta?tools=1" : "/api/meta").then((r) => r.json()).then(setMeta).catch(() => {});
     if ("Notification" in window && Notification.permission === "default") Notification.requestPermission();
-  }, [shared]);
+  }, [shared, mac]);
 
   React.useEffect(() => {
     const down = (e: KeyboardEvent) => {
@@ -250,6 +250,15 @@ export function Deck({ shared = false }: { shared?: boolean }) {
     }
   }
 
+  React.useEffect(() => {
+    for (const p of dashboard?.partners ?? []) {
+      const info = stats(p);
+      const before = knownStages.current.get(p.id);
+      if (before !== undefined && info.stage > before)
+        toast.success(`${info.name} evolved to ${stages[info.stage]}!`, {description: agentInfo(p.agent).label + " · " + p.project});
+      knownStages.current.set(p.id, info.stage);
+    }
+  }, [dashboard]);
   const cloudPartners = new Map(dashboard?.partners.map(p => [p.id,p]));
   const all = shared ? dashboard ? dashboardChats(dashboard) : [] : sessions ?? [];
   const unread = new Set(dashboard ? dashboard.rows.filter(r => r.unseen && !r.closed).map(r => r.taskId)
@@ -359,14 +368,14 @@ export function Deck({ shared = false }: { shared?: boolean }) {
           <div>
             <NavRow icon={Bot} label="Persistent agents" active={false} onClick={() => showResidents(true)}
               hint="Chat, run routines and coordinate agents across sessions" />
-            <NavRow icon={MissionMap} label="Missions" active={!!missions} onClick={()=>shared ? localTool("Missions") : showMissions("list")}
+            <NavRow icon={MissionMap} label="Missions" active={!!missions} onClick={()=>shared && !mac ? localTool("Missions") : showMissions("list")}
               count={monitor.waiting+monitor.running}
               dot={monitor.waiting?"bg-amber-400":"bg-emerald-400"} pulse={!!monitor.running&&!monitor.waiting}
               hint={monitor.unavailable?"Mission history unavailable":monitor.waiting+" need attention · "+monitor.running+" running"}/>
             <NavRow icon={Users} label="Team tasks" active={!!teamView}
               count={teams.tasks.filter(t=>runningTeam(t) || t.status==="ready").length}
-              onClick={()=>{if (shared) return localTool("Team tasks"); showTeam("list");void teams.refresh();}}/>
-            {shared ? <NavRow active={false} icon={Inbox} label="Workflow inbox" onClick={() => localTool("Workflow inbox")} /> : <WorkflowInbox/>}
+              onClick={()=>{if (shared && !mac) return localTool("Team tasks"); showTeam("list");void teams.refresh();}}/>
+            {shared && !mac ? <NavRow active={false} icon={Inbox} label="Workflow inbox" onClick={() => localTool("Workflow inbox")} /> : <WorkflowInbox lazy={mac}/>}
             <p className="mt-4 px-3 pb-2 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">Status</p>
             {statusNav.map((n) => {
               const terminals =
@@ -454,7 +463,7 @@ export function Deck({ shared = false }: { shared?: boolean }) {
                 </TooltipTrigger>
                 <TooltipContent>Refresh — updates every few seconds</TooltipContent>
               </Tooltip>
-              <button className="dex-open" aria-label="Companion Dex" title="Companion Dex" onClick={() => showDex(current?.partnerId ?? "all")}>
+              <button className="dex-open" aria-label="Companion Dex" title="Companion Dex" onClick={() => showDex((chat ? all.find(s => s.key === chat.taskId) : current)?.partnerId ?? "all")}>
                 <BookOpen size={17}/><span>Dex</span>
               </button>
               <Button className="start-session" onClick={() => setNewOpen(true)}>
@@ -554,7 +563,7 @@ export function Deck({ shared = false }: { shared?: boolean }) {
         )}
       </div>
 
-      {dex && <CompanionDex selected={dex} select={showDex} partners={shared ? dashboard?.partners ?? [] : [...partners.values()]} reload={shared ? undefined : load}/>}
+      {dex && <CompanionDex selected={dex} select={showDex} partners={shared ? dashboard?.partners ?? [] : [...partners.values()]} reload={load} shared={shared}/>}
       <CommandMenu
         now={now}
         open={cmdOpen}
@@ -568,8 +577,10 @@ export function Deck({ shared = false }: { shared?: boolean }) {
       {missions && <Missions initial={missions} monitor={monitor} close={()=>showMissions("")} installed={meta.installed} folder={current?.cwd??meta.recentDirs[0]} home={meta.home}/>}
       {teamView && <TeamTasks history={teams} selected={teamView} select={showTeam}
         create={()=>{showTeam("");setStartTeam(true);setNewOpen(true);}}/>}
-      {shared ? newOpen && <SharedTask current={chat} dashboard={dashboard} refresh={refreshRoster} close={() => setNewOpen(false)}
-        open={row => { setNewOpen(false); openChat(row); }} /> : <NewSessionDialog
+      {shared ? newOpen && <SharedTask current={chat} dashboard={dashboard} refresh={refreshRoster}
+        local={mac ? meta : undefined} startTeam={startTeam} onTeam={id => { showTeam(id); void teams.refresh(); }}
+        close={() => { setNewOpen(false); setStartTeam(false); }}
+        open={row => { setNewOpen(false); setStartTeam(false); openChat(row); }} /> : <NewSessionDialog
         key={newOpen ? "open" : "closed"}
         open={newOpen}
         onOpenChange={open=>{setNewOpen(open);if (!open) setStartTeam(false);}}

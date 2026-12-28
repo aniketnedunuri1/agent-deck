@@ -166,3 +166,49 @@ test("classic cards sync across clients without altering the underlying agent or
   assert.equal(other.snapshot(thread,second).turns[0].answer,result.answer);
   assert.throws(()=>change("rename",{id:snapshot(agent,second).tasks[0].id,name:"Wrong target"}));
 });
+
+test("Reviewer runs once in a fresh read-only session after a successful builder",async t=>{
+  const {mutate,poll,second}=await fixture(t);
+  const task={action:"chat",project:second,provider:"codex",review:true};
+  assert.throws(()=>mutate(task));
+  const id=mutate({...task,prompt:"Check colors"});
+  const [job]=poll();
+  const [review]=poll([{id:job.turn.id,result}]);
+  assert.equal(review.turn.thread,id);
+  assert.equal(review.turn.permissions.files,"read");
+  assert.equal(review.history[0].answer,result.answer);
+  assert.match(review.turn.prompt,/Independently review/);
+  assert.deepEqual(poll([{id:review.turn.id,result}]),[]);
+  mutate({...task,prompt:"Check colors"});
+  const [failed]=poll();
+  assert.deepEqual(poll([{id:failed.turn.id,result:{...result,error:"failed"}}]),[]);
+});
+
+test("restored companions keep earned XP, exclude imports and share new milestones",async t=>{
+  const {dataDir,send,poll,chat,second,dashboard,rewardCompanion,load}=await fixture(t);
+  const {DatabaseSync}=await import("node:sqlite");
+  const {seedCompanions}=await import("./resident-companions.mjs");
+  const key=dashboard().rows.find(r=>r.thread===chat).partnerId;
+  send(chat,second);
+  const [job]=poll();
+  poll([{id:job.turn.id,result}]);
+  const db=new DatabaseSync(join(dataDir,"state.sqlite"));
+  const id="a".repeat(64);
+  const seeds=[{key,id,turns:24,fast:5,night:4,zone:"UTC",bonuses:[["fix","b".repeat(64)]]}];
+  try {
+    db.prepare("UPDATE turns SET request='import:qa' WHERE id=?").run(job.turn.id);
+    for(let i=0;i<2;i++) seedCompanions(db,dashboard().projects,seeds);
+  } finally { db.close(); }
+  assert.equal(dashboard().partners.find(p=>p.id===id).turns,24);
+  send(chat,second);
+  const [next]=poll();
+  poll([{id:next.turn.id,result}]);
+  rewardCompanion({id,kind:"test",ref:"Check"});
+  assert.throws(()=>rewardCompanion({id,kind:"test",ref:" check "}),/Already awarded/);
+  const other=(await load()).dashboard();
+  assert.equal(other.rows.find(r=>r.thread===chat).partnerId,id);
+  const stats=other.partners.find(p=>p.id===id);
+  assert.equal(stats.turns,25);
+  assert.equal(stats.fast,6);
+  assert.deepEqual(stats.bonuses,{test:1,fix:1});
+});

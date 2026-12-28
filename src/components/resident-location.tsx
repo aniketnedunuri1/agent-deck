@@ -1,3 +1,4 @@
+import { deckFetch } from "@/lib/client";
 import { useEffect, useRef, useState } from "react";
 import { Check, ChevronDown, CircleAlert, GitBranch, GitPullRequest, RefreshCw } from "lucide-react";
 import type { Task } from "@/lib/residents";
@@ -46,7 +47,7 @@ export function TaskLocation({ task, project, write }: { task: Task; project: st
       const id = ++version.current;
       const params = new URLSearchParams({ view: "location", thread, project, taskId });
       try {
-        const response = await fetch("/api/residents?" + params, {
+        const response = await deckFetch("/api/residents?" + params, {
           cache: "no-store", signal: controller.signal, headers: { "x-agent-deck": "1" },
         });
         const result = response.ok ? await response.json() : null;
@@ -74,7 +75,7 @@ export function TaskLocation({ task, project, write }: { task: Task; project: st
     setBusy(true);
     report("");
     try {
-      const res = await fetch("/api/residents", {
+      const res = await deckFetch("/api/residents", {
         method: "POST", headers: { "x-agent-deck": "1", "content-type": "application/json" },
         body: JSON.stringify({ action: "checkPull", thread, project, taskId, repo: git.repo, branch: git.branch }),
       });

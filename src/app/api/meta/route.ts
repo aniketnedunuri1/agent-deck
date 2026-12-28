@@ -16,6 +16,7 @@ export async function GET(req: Request) {
     const out = await run("/bin/zsh", ["-lic", `for c in ${bins}; do command -v $c >/dev/null 2>&1 && echo "@@$c"; done`], { timeout: 15000 });
     installed = AGENTS.filter((a) => out.includes(`@@${a.bins[0]}`)).map((a) => a.id);
   }
+  if (new URL(req.url).searchParams.get("tools") === "1") return Response.json({installed, recentDirs:[], home:os.homedir()});
   const scan = await getScan(7, 10000);
   const counts = new Map<string, number>();
   for (const s of scan.sessions) if (s.cwd) counts.set(s.cwd, (counts.get(s.cwd) ?? 0) + 1);

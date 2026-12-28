@@ -1,5 +1,6 @@
 // Single-host queue. Provider execution stays in the worker process.
 // Start "node scripts/residents.mjs worker" to run jobs independently.
+import { award, companions, installCompanions } from "./resident-companions.mjs";
 import { catalog, cloudFolder, sharedRoot } from "./resident-cloud.mjs";
 import { randomUUID, createHash } from "node:crypto";
 import { mkdirSync, realpathSync, statSync } from "node:fs";
@@ -156,6 +157,11 @@ function open() {
     project TEXT, repo TEXT, branch TEXT, number INTEGER, head TEXT, checkedAt INTEGER NOT NULL,
     PRIMARY KEY(project,repo,branch)
   )`);
+  if (shared) {
+    installCompanions(db);
+    db.exec(`CREATE TABLE IF NOT EXISTS chat_reviews(
+      builder TEXT PRIMARY KEY REFERENCES turns(id) ON DELETE CASCADE, project TEXT NOT NULL)`);
+  }
   // Display preferences never delete a task or change its agent's identity.
   if (shared && !db.prepare("SELECT 1 FROM sqlite_schema WHERE name='chat_cards'").get()) transaction(db,()=>{
     db.exec(`CREATE TABLE IF NOT EXISTS chat_cards(
@@ -223,29 +229,31 @@ export function dashboard() {
       const rows=sessionRows(db,now);
       const regular=new Set(db.prepare("SELECT id FROM agents WHERE json_extract(profile,'$.chat')=1").all().map(a=>a.id));
       const counts=new Map(db.prepare(`SELECT taskId,min(createdAt) AS startedAt,
-        count(*) FILTER(WHERE status='completed' AND local=0) AS n,
         max(createdAt) FILTER(WHERE status='completed' AND local=0) AS reply
         FROM turns GROUP BY taskId`).all().map(row=>[row.taskId,row]));
       const cards=new Map(db.prepare("SELECT * FROM chat_cards").all().map(card=>[card.taskId,card]));
-      const partners=new Map();
+      const projects=catalog(cloud,shared);
+      const partners=companions(db,projects,rows.filter(row=>regular.has(row.thread)));
       for (const row of rows) {
         if (!regular.has(row.thread)) continue;
-        const id=createHash("sha256").update(JSON.stringify([row.project,row.provider])).digest("hex");
         const stats=counts.get(row.taskId);
         const card=cards.get(row.taskId);
-        row.partnerId=id;
         row.startedAt=stats?.startedAt;
         row.label=card?.label;
         row.closed=!!card?.closed;
         row.unseen=stats?.reply > (card?.seen ?? 0) ? stats.reply : undefined;
-        const partner=partners.get(id) ?? {id,project:row.project,agent:row.provider,turns:0,fast:0,night:0,bonuses:{}};
-        partner.turns+=stats?.n ?? 0;
-        partners.set(id,partner);
       }
       const online=db.prepare("SELECT seen FROM worker").get()?.seen > now-leaseMs;
-      return {rows,projects:catalog(cloud,shared),partners:[...partners.values()],online};
+      return {rows,projects,partners,online};
     },true);
   } finally { db.close(); }
+}
+
+export function rewardCompanion(body) {
+  const partners=dashboard().partners;
+  const db=open();
+  try { transaction(db,()=>award(db,partners,body)); }
+  finally { db.close(); }
 }
 
 export function listSessions() {
@@ -841,10 +849,16 @@ function apply(db, body, now) {
     const id=apply(db,{action:"create",profile:{name:(provider==="codex" ? "Codex" : "Claude Code")+" · Chat "+number,
       folder:body.project,provider,model:"",memory:"",instructions:"",routine:"",intervalMinutes:0}},now);
     db.prepare("UPDATE agents SET profile=json_set(profile,'$.chat',json('true')) WHERE id=?").run(id);
+    if (body.review===true) check(body.prompt,"Describe a task to review.");
     if (body.prompt) {
       const task=db.prepare("SELECT id,reasoning FROM tasks WHERE thread=? AND general=1").get(id);
       apply(db,{action:"send",thread:id,taskId:task.id,project:body.project,prompt:body.prompt,requestId:randomUUID(),
         permissions:restricted,runner:"exec",reasoning:task.reasoning,expectedRoutes:[{id,provider,model:""}]},now);
+      if (body.review===true) {
+        const builder=db.prepare("SELECT id FROM turns WHERE taskId=? AND local=0 AND status='queued'").get(task.id);
+        check(builder,"Choose a task that requires an agent response.");
+        db.prepare("INSERT INTO chat_reviews VALUES(?,?)").run(builder.id,body.project);
+      }
     }
     return id;
   }
@@ -1459,6 +1473,26 @@ function finish(db,turn,{answer,error,durationMs,inputTokens,outputTokens,retryA
     db.prepare(`UPDATE tasks SET objective=?,revision=revision+1
       WHERE id=? AND objective='' AND checkpointEdited=0
         AND NOT EXISTS (SELECT 1 FROM turns WHERE taskId=tasks.id AND id<>? AND status='completed' AND local=0)`).run(turn.prompt.slice(0,2000),turn.taskId,turn.id);
+  }
+  if (shared && result?.status==="completed") {
+    const review=db.prepare("SELECT project FROM chat_reviews WHERE builder=?").get(turn.id);
+    if (review) {
+      // Revalidate the original route and access. A skipped review must never
+      // roll back a completed builder or cause the worker to repeat a run.
+      db.exec("SAVEPOINT reviewer");
+      try {
+        const task=db.prepare("SELECT reasoning FROM tasks WHERE id=?").get(turn.taskId);
+        check(!db.prepare("SELECT 1 FROM turns WHERE taskId=? AND id<>?").get(turn.taskId,turn.id),
+          "The conversation has moved on.");
+        apply(db,{action:"send",thread:turn.thread,taskId:turn.taskId,project:review.project,
+          prompt:"Independently review the previous answer against the initial request and the project. Report concrete issues, missing checks, and a verdict. Do not make changes.",
+          requestId:"review-"+turn.id,permissions:restricted,runner:"exec",reasoning:task.reasoning,
+          expectedRoutes:[{id:turn.agent,provider:turn.provider,model:""}]},now);
+      } catch {
+        db.exec("ROLLBACK TO reviewer");
+        db.prepare("UPDATE turns SET activity='Review skipped. Check the conversation and agent settings.' WHERE id=?").run(turn.id);
+      } finally { db.exec("RELEASE reviewer"); }
+    }
   }
   if (retryAfterMs != null && result?.status === "failed") {
     const limitedUntil = now + Math.min(7*86_400_000,Math.max(1000,retryAfterMs));

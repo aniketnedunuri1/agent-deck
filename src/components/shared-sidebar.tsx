@@ -1,5 +1,6 @@
 "use client";
 
+import { deckFetch } from "@/lib/client";
 import { useState } from "react";
 import ignore from "ignore";
 import { Folder } from "lucide-react";
@@ -67,7 +68,7 @@ export function NewProject({ close, created }: { close: () => void; created: (fo
     try {
       const payload = [];
       for (const file of files ?? []) payload.push(await encode(file));
-      const response = await fetch("/api/projects", {method:"POST", redirect:"error",
+      const response = await deckFetch("/api/projects", {method:"POST", redirect:"error",
         headers: {"x-agent-deck":"1","content-type":"application/json"},
         body: JSON.stringify({name:name.trim(), files:payload})});
       const result = await response.json();

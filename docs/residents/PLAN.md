@@ -1,6 +1,6 @@
 # Persistent agents • implementation plan and handoff
 
-Updated 2026-12-26. Aniket is the primary operator. Optimize for his existing Codex CLI workflow. Preserve other providers and keep the desktop session manager, Team tasks and Missions working independently.
+Updated 2026-12-27. Aniket is the primary operator. Optimize for his existing Codex CLI workflow. Preserve other providers and keep the desktop session manager, Team tasks and Missions working independently.
 
 ## Decisions
 
@@ -110,11 +110,13 @@ Implemented on `feature/resident-permissions` from `a200706` after PR #11. See t
 
 **Shared Deck handoff, 2026-12-27.** [Shared mode](SHARED.md) gives the Mac and phone one private server, one project catalog and the same queue for regular chats and persistent agents. The worker validates project selection independently and serializes reviewed edits. The original workspace key preserves existing cloud history. The optional offline import moves settled direct chats, checkpoints, agent notes and facts without copying local grants or scheduling duplicate work.
 
-The private host now serves the desktop dashboard at the same origin to the Mac launcher and phone bookmark. A live, approved Codex test in an empty project received a reply in a 375 px browser after the sending desktop browser closed. Temporary test data was removed. Both widths showed the same roster and projects. Claude remains selected for its existing chats and still needs a CLI and login on the worker. No additional Mac files were imported. Physical Mac sleep, a real phone, host recovery and backup restoration remain to be tested.
+The private host supplies one shared dashboard API to the Mac launcher and phone bookmark. A live, approved Codex test in an empty project received a reply in a 375 px browser after the sending desktop browser closed. Temporary test data was removed. Both widths showed the same roster and projects. Claude remains selected for its existing chats and still needs a CLI and login on the worker. No additional Mac files were imported. Physical Mac sleep, a real phone, host recovery and backup restoration remain to be tested.
 
 Isolated checks passed on Node 24 with simulated providers. Ran npm run test:agents (220 tests), npm test, TypeScript, targeted ESLint, the production build, both browser suites and the Mac build with --no-install. The shared browser check imported a sample folder, reopened a regular conversation at 375 pixels, reviewed a write and resumed a new persistent task at 1280 pixels. The production build retains existing dynamic tracing warnings. The dashboard update passed the same checks with a phone browser already open before project creation. Its live test was separate from the simulated suite.
 
 **Original interface follow-up.** Shared mode now uses the original SessionDetail and NewSessionDialog components, with the cloud queue supplying messages and actions. Regular session counts exclude persistent tasks. Shared chat names, read markers and close/restore state use the additive chat_cards table. No transcript deletion is involved. Cloud task controls remain available from Open terminal. Local tools still require the Mac window. Node 24 passed 221 agent tests and 71 other tests, typecheck, targeted lint, production builds, isolated desktop and phone browser suites, and Mac packaging. Checks used synthetic chats and simulated providers.
+
+**Companions and New task.** The packaged Mac app now runs the shared dashboard locally and relays only Deck requests to the private host. The phone uses the same dashboard components. Shared sessions default to the remote queue. Native launches, Missions, Workflow inbox and local Team tasks need the Mac. Reviewer supports a read-only follow-up on the shared worker. Companion IDs and XP come from saved counters, completed shared turns and deduplicated milestone hashes. Node 24 passed 294 automated tests, both simulated browser suites, targeted lint, production builds and Mac packaging. Browser tests cover project selection, Reviewer, milestone persistence across clients and cross-device chat continuation. No additional live provider runs were used.
 
 - [ ] Select a private host and persistent disk with the operator. After deployment approval, configure the [two supervised services](README.md#supervised-outbound-worker), private access and backups.
 - [ ] Start independent jobs, close the browser and let the Mac sleep. Check progress and review results from a phone and laptop.

@@ -1,3 +1,4 @@
+import { deckFetch } from "@/lib/client";
 import { useEffect, useRef, useState } from "react";
 import { X } from "lucide-react";
 import { Button } from "./ui/button";
@@ -26,7 +27,7 @@ function Suggestions({ url, token, draft, changeDraft, focus }: Pick<Props, "dra
   const panel = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const controller = new AbortController();
-    fetch(url, { signal: controller.signal, cache: "no-store", headers: { "x-agent-deck": "1" } })
+    deckFetch(url, { signal: controller.signal, cache: "no-store", headers: { "x-agent-deck": "1" } })
       .then(response => response.ok ? response.json() : [])
       .then(names => {
         if (!controller.signal.aborted && Array.isArray(names)) {

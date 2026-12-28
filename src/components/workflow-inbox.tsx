@@ -8,7 +8,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 type Suggestion = { id: string; token: string; skill: string; title: string; rule: string; sessions: number; days: number; projects: number; evidence: string; benefit: string };
 type Report = { installed?: boolean; scanned: number | null; partial: boolean; items: Suggestion[] };
 
-export function WorkflowInbox() {
+export function WorkflowInbox({lazy = false}: {lazy?: boolean}) {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [report, setReport] = useState<Report>();
@@ -18,6 +18,7 @@ export function WorkflowInbox() {
   const items = report?.items ?? [];
 
   useEffect(() => {
+    if (lazy && !open) return;
     let disposed = false;
     async function read() {
       const seq = ++sequence.current;
@@ -41,7 +42,7 @@ export function WorkflowInbox() {
       window.clearInterval(timer);
       window.removeEventListener("focus", read);
     };
-  }, [open]);
+  }, [open,lazy]);
 
   async function decide(item: Suggestion, action: "approve" | "dismiss") {
     if (!item || busy) return;
@@ -62,7 +63,7 @@ export function WorkflowInbox() {
     }
   }
 
-  if (report?.installed === false) return null;
+  if (!lazy && report?.installed === false) return null;
 
   return <>
     <button className="flex h-10 w-full items-center gap-3 rounded-xl px-3 text-sm hover:bg-sidebar-accent"

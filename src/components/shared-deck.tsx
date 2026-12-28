@@ -1,7 +1,9 @@
 "use client";
 
+import { deckFetch } from "@/lib/client";
 import { NewSessionDialog } from "./new-session-dialog";
 import type { ClientSession } from "@/lib/client";
+import type { AgentId } from "@/lib/types";
 import type { Partner } from "@/lib/progression";
 import type { SessionSummary, SharedProject } from "@/lib/residents";
 
@@ -33,7 +35,7 @@ export function dashboardChats(data: Dashboard): ClientSession[] {
 }
 
 async function post(body: object) {
-  const response = await fetch("/api/residents", {
+  const response = await deckFetch("/api/residents", {
     method:"POST", redirect:"error", headers:{"x-agent-deck":"1","content-type":"application/json"},
     body: JSON.stringify(body),
   });
@@ -46,19 +48,20 @@ export function changeCard(id: string, change: "rename" | "close" | "restore" | 
   return post({action:"chatCard", id, change, name, seen});
 }
 
-export function SharedTask({ dashboard, close, refresh, open, current }: {
+export function SharedTask({ dashboard, close, refresh, open, current, local, startTeam, onTeam }: {
   dashboard?: Dashboard; close: () => void; refresh: () => void; open: (row: SessionSummary) => void;
-  current?: SessionSummary;
+  current?: SessionSummary; local?: {installed: AgentId[]; home:string; recentDirs:string[]};
+  startTeam: boolean; onTeam: (id:string) => void;
 }) {
   const projects = dashboard?.projects ?? [];
   return <NewSessionDialog open onOpenChange={value => { if (!value) close(); }}
     installed={["codex","claude"]} sessions={dashboard ? dashboardChats(dashboard) : []}
     initialFolder={projects.find(p => p.folder === current?.project)?.name}
-    recentDirs={projects.map(p => p.name)} home="" startTeam={false} onTeam={() => {}} onLaunched={() => {}}
-    shared={{ projects, refresh, start: async (project,provider,prompt) => {
-      const id = await post({action:"chat", project, provider, prompt});
+    recentDirs={projects.map(p => p.name)} home="" startTeam={startTeam} onTeam={onTeam} onLaunched={() => {}}
+    shared={{ projects, local, refresh, start: async (project,provider,prompt,review) => {
+      const id = await post({action:"chat", project, provider, prompt, review});
       refresh();
-      const roster = await fetch("/api/residents?view=sessions", {headers:{"x-agent-deck":"1"}, cache:"no-store"});
+      const roster = await deckFetch("/api/residents?view=sessions", {headers:{"x-agent-deck":"1"}, cache:"no-store"});
       const rows: SessionSummary[] = roster.ok ? await roster.json() : [];
       const chat = rows.find(r => r.thread === id && r.project === project && r.general);
       if (!chat) { close(); throw Error("Check Active sessions for your new chat."); }

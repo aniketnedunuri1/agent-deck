@@ -1,3 +1,4 @@
+import { deckFetch } from "@/lib/client";
 import { useEffect, useState } from "react";
 import type { Action, PRPreview, Turn } from "@/lib/residents";
 import { Button } from "./ui/button";
@@ -18,7 +19,7 @@ export function PRReview({ request, cancel, submit }: {
   useEffect(() => {
     const url = new URLSearchParams({ view: "pr-preview", project, thread: operation.thread, taskId: operation.taskId });
     const ctrl = new AbortController();
-    fetch("/api/residents?" + url, { signal: ctrl.signal, cache: "no-store", headers: { "x-agent-deck": "1" } })
+    deckFetch("/api/residents?" + url, { signal: ctrl.signal, cache: "no-store", headers: { "x-agent-deck": "1" } })
       .then(async res => {
         const body = await res.json();
         if (!res.ok) throw Error(body.error);

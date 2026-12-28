@@ -1,5 +1,6 @@
 "use client";
 
+import { deckFetch } from "@/lib/client";
 import { memo, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import {
   Activity, ArrowLeft, ArrowUp, BookOpen, Bot, CalendarClock, ChevronLeft,
@@ -79,7 +80,7 @@ function holdReason(agent: Resident, short = false) {
 async function request<T>(thread: string, operation?: Action, project?: string): Promise<T> {
   const query = new URLSearchParams({ thread });
   if (project) query.set("project", project);
-  const res = await fetch("/api/residents?" + query, {
+  const res = await deckFetch("/api/residents?" + query, {
     headers: { "x-agent-deck": "1", "x-deck-controller": tabController(), "content-type": "application/json" },
     cache: "no-store",
     ...(operation && { method: "POST", body: JSON.stringify(operation) }),

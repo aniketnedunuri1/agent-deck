@@ -59,15 +59,23 @@ try {
     page.setDefaultTimeout(12000);
     page.on("pageerror",e=>errors.push(e.message));
     page.on("response",r=>{if(r.status()>=400)console.error(r.status(),new URL(r.url()).pathname);});
+    page.on("request",r=>{
+      if (/^\/api\/(sessions|meta|missions|teams|cloud|actions|companions)$/.test(new URL(r.url()).pathname))
+        errors.push("Unexpected desktop endpoint "+r.url());
+    });
     await page.goto(origin);
-    await page.getByText("Cloud online").waitFor();
+    await page.getByText("Cloud online").waitFor({state:"attached"});
+    await page.locator(".deck.party .skyline").waitFor();
+    await page.getByLabel("Filter sessions").waitFor();
     return page;
   }
   const laptop=await client(1280);
+  const phone=await client(375);
+  await button(laptop,"New task").first().click();
   await button(laptop,"New project").click();
   await laptop.locator("input[type=file]").setInputFiles(project);
   await button(laptop,"Import project").click();
-  await laptop.getByText("Project ready").first().waitFor();
+  await laptop.locator("select[aria-label=Project] option:checked").filter({hasText:"Sample app"}).waitFor({state:"attached"});
   const folder=join(process.env.DECK_PROJECTS_DIR,"Sample app");
   assert.equal(readFileSync(join(folder,"README.md"),"utf8"),"blue");
   for (const name of [".env","private.txt"]) assert.throws(()=>readFileSync(join(folder,name)));
@@ -75,8 +83,11 @@ try {
   await send(laptop,"Check the README");
   await laptop.getByText("Check the README",{exact:true}).first().waitFor();
   await laptop.close();
-  const phone=await client(375);
-  await phone.getByRole("button",{name:/Chat 1/}).first().click();
+  await phone.locator(".session-folder .party-row").filter({hasText:"Chat 1"}).waitFor();
+  assert.equal(await phone.locator(".party-row").count(),1);
+  assert.equal(await phone.evaluate(()=>document.body.scrollWidth<=innerWidth),true);
+  await phone.locator(".session-folder .party-row").filter({hasText:"Chat 1"}).click();
+  await phone.getByText("Check the README",{exact:true}).first().waitFor();
   await phone.getByText("Reply number 1",{exact:false}).first().waitFor();
   await send(phone,"Edit the file",true);
   await phone.getByText("Reply number 2",{exact:false}).first().waitFor();
@@ -84,7 +95,10 @@ try {
   assert.equal(calls[1].turn.permissions.files,"write");
   assert.equal(calls[1].history[0].answer,"Reply number 1");
   assert.equal(await phone.evaluate(()=>document.body.scrollWidth<=innerWidth),true);
-  await button(phone,"All agents").click();
+  await button(phone,"Back to sessions").click();
+  await button(phone,"Navigation").click();
+  await button(phone,"Persistent agents").click();
+  await phone.locator("select[aria-label=Project] option:checked").filter({hasText:"Sample app"}).waitFor({state:"attached"});
   await button(phone,"New agent").click();
   await phone.locator("#agent-name").fill("Atlas");
   await button(phone,"Create agent").click();
@@ -94,7 +108,7 @@ try {
   await send(phone,"What color?");
   await phone.getByText("Reply number 3",{exact:false}).first().waitFor();
   const second=await client(1280);
-  await second.getByRole("button",{name:/Check colors/}).first().click();
+  await second.locator(".party-row").filter({hasText:"Check colors"}).click();
   await second.getByText("Reply number 3",{exact:false}).first().waitFor();
   await send(second,"Check again");
   await second.getByText("Reply number 4",{exact:false}).first().waitFor();

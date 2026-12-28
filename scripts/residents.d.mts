@@ -5,6 +5,7 @@ export class ControlConflict extends Error {}
 export function currentLocation(thread: string, project: string, taskId: string): unknown;
 export function checkPull(body: {thread: string; project: string; taskId: string; repo: string; branch: string}): Promise<unknown>;
 export function taskOptions(view: string, thread: string, project: string, taskId: string): unknown;
+export function dashboard(): unknown;
 export function listSessions(): SessionSummary[];
 export function snapshot(thread?: string, project?: string, controller?: string | null): Snapshot;
 export function mutate(body: Action): string;

@@ -1,7 +1,7 @@
 import { cloudAllowed } from "@/lib/server/cloud-access";
 import { guard } from "@/lib/server/guard";
 import { wakeResidents } from "@/lib/server/resident-worker";
-import { checkPull, ControlConflict, currentLocation, listSessions, mutate, snapshot, taskOptions } from "../../../../scripts/residents.mjs";
+import { checkPull, dashboard, ControlConflict, currentLocation, listSessions, mutate, snapshot, taskOptions } from "../../../../scripts/residents.mjs";
 
 export const runtime = "nodejs";
 
@@ -29,6 +29,7 @@ export async function GET(request: Request) {
   }
   try {
     if (view === "location") return reply(currentLocation(params.get("thread") || "", params.get("project") || "", params.get("taskId") || ""));
+    if (view === "dashboard" && process.env.DECK_PROJECTS_DIR) return reply(dashboard());
     if (view === "sessions") return reply(listSessions());
     const state = snapshot(params.get("thread") || undefined, params.get("project") || undefined, request.headers.get("x-deck-controller"));
     if (!state.online) await wakeResidents();

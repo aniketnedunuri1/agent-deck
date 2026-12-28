@@ -1,12 +1,14 @@
 # One private Agent Deck
 
-Open the same private HTTPS address on the Mac and phone. In the project picker, choose an existing folder or use **New project**. Start a **New chat** or pick any persistent agent. **Recent chats** opens the exact saved task, including its project, on either device. Selecting another project for a persistent agent keeps its instructions and opens that project's own tasks and facts. Private notes and routines stay with its primary project.
+Open the same private HTTPS address on the Mac and phone. Both use the Mac dashboard. Open a card under **Active sessions** to resume its exact saved task and project. On a phone the conversation fills the screen. Use the back arrow to return to the list.
+
+Select **New task**, choose an existing project or **New project**, then select **New chat**. For recurring work, open **Persistent agents** from the sidebar (the top left menu on phones). Pick the project, then the agent or **New agent**. The project catalog, roster and tasks refresh automatically from the server on both devices. **Recent chats** also opens a saved task. Selecting another project for a persistent agent keeps its instructions and opens that project's own tasks and facts. Private notes and routines stay with its primary project.
 
 The server owns the files, queue and history. An import is a one-time move into this workflow. The original Mac folder stays untouched and later local edits are not synchronized. Use the shared Deck for ongoing work. Browser imports accept up to 10,000 files and 48 MiB of content, skip common secret paths, build outputs and .gitignore matches, and omit Git history, symlinks, modes and empty directories. Check the file list for sensitive material. For larger projects or a full checkout, place a trusted server-side folder directly under the catalog before opening Deck. Use a unique, permanent name of up to 80 characters. Do not replace it with a different project.
 
 Codex starts read-only. **Allow edits** opens a review for one message. Approval lets that run edit files in the shared folder. Edits can be visible even if the run stops or fails. Keep backups. Writes wait for other work on the project. Groups, helpers and routines remain read-only. Claude requires its own installed, authenticated CLI on the worker. Compatible endpoints are chat only.
 
-Closing either client leaves the supervised worker running. A new turn uses the task checkpoint, saved facts and recent replies. Drafts stay on the device. The worker checks schedules and recovers pending jobs on restart. An interrupted attempt requires review before retry. Existing Mac terminal processes, local native sessions, desktop tools and Missions still require the Mac. Use **Deck → Mac tools and local history** for those.
+Closing either client leaves the supervised worker running. A new turn uses the task checkpoint, saved facts and recent replies. Drafts stay on the device. The worker checks schedules and recovers pending jobs on restart. An interrupted attempt requires review before retry. Existing Mac terminal processes, local native sessions, desktop tools, Missions and Team tasks still require the Mac. Changes in a separate terminal or in the local history window do not sync back into a shared chat. Use **Deck → Mac tools and local history** for those.
 
 ## Enable on one existing private host
 

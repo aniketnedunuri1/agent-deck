@@ -30,6 +30,7 @@ import {
 } from "lucide-react";
 import { matchesSession, ResidentRows, useSessionRoster } from "./resident-sessions";
 import type { SessionSummary } from "@/lib/residents";
+import { dashboardChats, SharedTask } from "./shared-deck";
 import { Residents } from "./residents";
 import { WorkflowInbox } from "./workflow-inbox";
 import { RenameChat } from "./rename-session";
@@ -66,7 +67,7 @@ const visibleRowSelector = ".party-list > .party-card .party-row, .session-folde
 
 const readKey = "agent-deck.read-turns";
 
-export function Deck() {
+export function Deck({ shared = false }: { shared?: boolean }) {
   const [read, setRead] = React.useState<Map<string, number>>(() => {
     if (typeof window === "undefined") return new Map();
     try { return new Map(JSON.parse(localStorage.getItem(readKey) ?? "[]")); }
@@ -89,12 +90,14 @@ export function Deck() {
   React.useEffect(() => {
     listPane.current?.scrollTo(0, 0);
   }, [filter, query, sort, byFolder]);
+  const [chat, openChat] = React.useState<SessionSummary>();
   const [residents, showResidents] = React.useState<boolean | SessionSummary>(false);
-  const roster = useSessionRoster();
+  const roster = useSessionRoster(shared);
+  const { dashboard, refresh: refreshRoster } = roster;
   const [handoff, setHandoff] = React.useState<{ objective: string; folder: string }>();
   const [missions,showMissions] = React.useState("");
-  const monitor = useMissionHistory(missions,showMissions);
-  const teams = useTeamHistory();
+  const monitor = useMissionHistory(missions,showMissions,!shared);
+  const teams = useTeamHistory(!shared);
   const [teamView, showTeam] = React.useState("");
   const [startTeam, setStartTeam] = React.useState(false);
   const [newOpen, setNewOpen] = React.useState(false);
@@ -108,6 +111,7 @@ export function Deck() {
   const lastScan = React.useRef(0);
   const previousSessions = React.useRef<ClientSession[]>([]);
   const load = React.useCallback(async () => {
+    if (shared) { refreshRoster(); return; }
     try {
       const r = await fetch(`/api/sessions?days=${days}`);
       const j = await r.json();
@@ -165,9 +169,10 @@ export function Deck() {
     } catch {
       /* server restarting */
     }
-  }, [days]);
+  }, [days, shared, refreshRoster]);
 
   React.useEffect(() => {
+    if (shared) return;
     let stopped = false;
     let timer: ReturnType<typeof setTimeout>;
     async function poll() {
@@ -176,12 +181,13 @@ export function Deck() {
     }
     timer = setTimeout(poll, 0);
     return () => { stopped = true; clearTimeout(timer); };
-  }, [load]);
+  }, [load, shared]);
 
   React.useEffect(() => {
+    if (shared) return;
     fetch("/api/meta").then((r) => r.json()).then(setMeta).catch(() => {});
     if ("Notification" in window && Notification.permission === "default") Notification.requestPermission();
-  }, []);
+  }, [shared]);
 
   React.useEffect(() => {
     const down = (e: KeyboardEvent) => {
@@ -195,6 +201,7 @@ export function Deck() {
         setNewOpen(true);
       } else if (e.key === "Escape" && !typing && !cmdOpen && !newOpen && !e.defaultPrevented) {
         toggle(false);
+        openChat(undefined);
         setSelected(null);
       }
     };
@@ -232,7 +239,8 @@ export function Deck() {
     }
   }
 
-  const all = sessions ?? [];
+  const cloudPartners = new Map(dashboard?.partners.map(p => [p.id,p]));
+  const all = shared ? dashboard ? dashboardChats(dashboard) : [] : sessions ?? [];
   const unread = new Set(all.filter(s => hasUnreadReply(s, read.get(s.key))).map(s => s.key));
   function markRead(row: ClientSession) {
     if (!unread.has(row.key) || !row.finishedAt) return;
@@ -243,14 +251,27 @@ export function Deck() {
     catch { /* Keep read markers for this window when storage is unavailable. */ }
   }
   function openSession(key: string) {
+    if (shared) {
+      const target = roster.rows.find(row => row.taskId === key);
+      if (target) openChat(target);
+      return;
+    }
     setSelected(key);
     const row = all.find(s => s.key === key);
     if (row) markRead(row);
   }
   const term = query.trim().toLowerCase();
-  const listed = roster.rows.filter(row => !row.archived);
+  const listed = (dashboard ? dashboard.rows.filter(r => !r.partnerId) : roster.rows).filter(row => !row.archived);
   const residentList = listed.filter(row => filter.agent === "all" || row.provider === filter.agent);
-  const visibleResidents = residentList.filter(row => matchesSession(row, filter.status) &&
+  // A completed reply stays available for the next device. Show the latest
+  // task for each persistent agent alongside any other tasks still running.
+  const recent = new Map<string, string>();
+  if (shared) for (const row of listed) {
+    if (!recent.has(row.thread)) recent.set(row.thread, row.taskId);
+  }
+  const matches = (row: SessionSummary, status: string) =>
+    matchesSession(row, status) || (status === "live" && recent.get(row.thread) === row.taskId);
+  const visibleResidents = residentList.filter(row => matches(row, filter.status) &&
     [row.title, row.project, row.owner, row.provider].some(value => value.toLowerCase().includes(term)));
   if (sort === "oldest") visibleResidents.reverse();
   if (sort === "status") visibleResidents.sort((a, b) => a.status.localeCompare(b.status));
@@ -289,8 +310,8 @@ export function Deck() {
 
   if (residents) return (
     <div className="h-dvh overflow-hidden bg-background">
-      <Residents roster={roster.rows} refreshRoster={roster.refresh} initial={typeof residents === "object" ? residents : undefined} cloud={false} onClose={() => showResidents(false)}
-        onMission={(objective, folder) => setHandoff({objective, folder})} />
+      <Residents shared={shared} roster={roster.rows} refreshRoster={roster.refresh} initial={typeof residents === "object" ? residents : undefined} cloud={shared} onClose={() => { showResidents(false); refreshRoster(); }}
+        onMission={shared ? undefined : (objective, folder) => setHandoff({objective, folder})} />
       {handoff && <Missions initial="new" monitor={monitor} close={() => setHandoff(undefined)}
         installed={meta.installed} folder={handoff.folder} home={meta.home} objective={handoff.objective.slice(0, 8000)} />}
     </div>
@@ -314,19 +335,19 @@ export function Deck() {
           <div>
             <NavRow icon={Bot} label="Persistent agents" active={false} onClick={() => showResidents(true)}
               hint="Chat, run routines and coordinate agents across sessions" />
-            <NavRow icon={MissionMap} label="Missions" active={!!missions} onClick={()=>showMissions("list")}
+            {!shared && <><NavRow icon={MissionMap} label="Missions" active={!!missions} onClick={()=>showMissions("list")}
               count={monitor.waiting+monitor.running}
               dot={monitor.waiting?"bg-amber-400":"bg-emerald-400"} pulse={!!monitor.running&&!monitor.waiting}
               hint={monitor.unavailable?"Mission history unavailable":monitor.waiting+" need attention · "+monitor.running+" running"}/>
             <NavRow icon={Users} label="Team tasks" active={!!teamView}
               count={teams.tasks.filter(t=>runningTeam(t) || t.status==="ready").length}
               onClick={()=>{showTeam("list");void teams.refresh();}}/>
-            <WorkflowInbox/>
+            <WorkflowInbox/></>}
             <p className="mt-4 px-3 pb-2 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">Status</p>
-            {statusNav.map((n) => {
+            {statusNav.filter(n => !shared || n.id !== "unread").map((n) => {
               const terminals =
                 n.id === "unread" ? unread.size : n.id === "all" ? all.length : n.id === "live" ? count((s) => s.live) : count((s) => sessionState(s) === n.id);
-              const c = terminals + listed.filter(row => matchesSession(row, n.id)).length;
+              const c = terminals + listed.filter(row => matches(row, n.id)).length;
               return (
                 <NavRow
                   key={n.id}
@@ -365,9 +386,12 @@ export function Deck() {
         </nav>
 
         <div className="space-y-2 border-t border-sidebar-border p-3">
-          <GhosttyState state={ghostty} />
+          {shared ? <p className="flex items-center gap-2 px-1 text-xs text-muted-foreground" role="status">
+            <span className={cn("size-2 rounded-full", !roster.unavailable && dashboard?.online ? "bg-emerald-400" : "bg-amber-400")} />
+            {roster.unavailable ? "Reconnecting…" : !dashboard ? "Connecting…" : dashboard.online ? "Cloud online" : "Worker offline"}
+          </p> : <GhosttyState state={ghostty} />}
           <div className="flex items-center gap-2">
-            <Select value={days} onValueChange={setDays}>
+            {!shared && <Select value={days} onValueChange={setDays}>
               <SelectTrigger size="sm" className="h-7 flex-1 text-xs">
                 <SelectValue />
               </SelectTrigger>
@@ -377,7 +401,7 @@ export function Deck() {
                 <SelectItem value="7">History: 7 days</SelectItem>
                 <SelectItem value="30">History: 30 days</SelectItem>
               </SelectContent>
-            </Select>
+            </Select>}
             <ThemeToggle />
           </div>
         </div>
@@ -385,9 +409,9 @@ export function Deck() {
 
       {/* Main */}
       <div className="flex min-w-0 flex-1">
-        <div className={cn("roster flex min-w-0 flex-1 flex-col", current && "hidden lg:flex")}>
+        <div className={cn("roster flex min-w-0 flex-1 flex-col", (current || chat) && "hidden lg:flex")}>
           <header className="app-drag skyline flex shrink-0 items-center gap-3">
-            <button className="md:hidden" aria-label="Navigation" onClick={()=>toggle(true)}><PanelLeft size={19}/></button>
+            <button className="app-no-drag grid size-10 place-items-center rounded-lg bg-black/50 md:hidden" aria-label="Navigation" onClick={()=>toggle(true)}><PanelLeft size={19}/></button>
             <div className="app-no-drag ml-auto flex items-center gap-1">
               <Tooltip>
                 <TooltipTrigger asChild>
@@ -450,8 +474,8 @@ export function Deck() {
           <div ref={listPane} className="party-scroll flex-1 overflow-y-auto">
             <div>
               {roster.unavailable && <p className="p-3 text-xs text-muted-foreground">Agent sessions unavailable. Retrying…</p>}
-              <ResidentRows rows={visibleResidents} open={showResidents} />
-              {sessions === null ? (
+              <ResidentRows rows={visibleResidents} open={showResidents} projects={dashboard?.projects} />
+              {(shared ? !dashboard : sessions === null) ? (
                 <div className="space-y-2 px-3">
                   {Array.from({ length: 6 }).map((_, i) => (
                     <Skeleton key={i} className="h-12 w-full" />
@@ -467,18 +491,19 @@ export function Deck() {
                 </div>
               ) : (
                 visible.length > 0 && <SessionList
-                  partners={partners}
+                  shared={shared}
+                  partners={shared ? cloudPartners : partners}
                   onProfile={showDex}
                   sessions={visible}
                   unread={unread}
                   grouped={filter.status === "live" && byFolder}
                   searching={!!term}
-                  selected={selected}
+                  selected={chat?.taskId ?? selected}
                   onSelect={openSession}
                   onDeleteChat={deleteChat}
                   refresh={load}
                   deleting={deleting}
-                  now={now}
+                  now={shared ? roster.updated : now}
                   home={meta.home}
                 />
               )}
@@ -486,6 +511,12 @@ export function Deck() {
           </div>
         </div>
 
+        {shared && chat && (
+          <div className="flex w-full min-w-0 flex-col border-l lg:w-[52%] lg:max-w-3xl lg:shrink-0">
+            <Residents key={chat.taskId} embedded shared cloud initial={chat} roster={roster.rows}
+              refreshRoster={refreshRoster} onClose={() => { openChat(undefined); refreshRoster(); }} />
+          </div>
+        )}
         {current && (
           <SessionDetail
             key={current.key}
@@ -499,7 +530,7 @@ export function Deck() {
         )}
       </div>
 
-      {dex && <CompanionDex selected={dex} select={showDex} partners={[...partners.values()]} reload={load}/>}
+      {dex && <CompanionDex selected={dex} select={showDex} partners={shared ? dashboard?.partners ?? [] : [...partners.values()]} reload={shared ? undefined : load}/>}
       <CommandMenu
         now={now}
         open={cmdOpen}
@@ -513,7 +544,8 @@ export function Deck() {
       {missions && <Missions initial={missions} monitor={monitor} close={()=>showMissions("")} installed={meta.installed} folder={current?.cwd??meta.recentDirs[0]} home={meta.home}/>}
       {teamView && <TeamTasks history={teams} selected={teamView} select={showTeam}
         create={()=>{showTeam("");setStartTeam(true);setNewOpen(true);}}/>}
-      <NewSessionDialog
+      {shared ? newOpen && <SharedTask dashboard={dashboard} refresh={refreshRoster} close={() => setNewOpen(false)}
+        open={row => { setNewOpen(false); openChat(row); }} /> : <NewSessionDialog
         key={newOpen ? "open" : "closed"}
         open={newOpen}
         onOpenChange={open=>{setNewOpen(open);if (!open) setStartTeam(false);}}
@@ -529,7 +561,7 @@ export function Deck() {
           awaiting.current = { launchId, until: Date.now() + 30_000 };
           setTimeout(load, 800);
         }}
-      />
+      />}
     </div>
   );
 }
@@ -596,7 +628,7 @@ export function StatusPill({ status }: { status: keyof typeof DISPLAY }) {
 }
 
 function SessionList({
-  partners, onProfile, grouped, searching, unread,
+  shared, partners, onProfile, grouped, searching, unread,
   sessions,
   selected,
   onSelect,
@@ -606,6 +638,7 @@ function SessionList({
   now,
   home,
 }: {
+  shared: boolean;
   unread: Set<string>;
   grouped: boolean;
   searching: boolean;
@@ -649,9 +682,9 @@ function SessionList({
             <small title={isUnread && s.finishedAt ? new Date(s.finishedAt).toLocaleString() : undefined}>{ago(isUnread && s.finishedAt ? s.finishedAt : s.updatedAt, now)}</small>
             {s.context != null && <meter title={`Estimated context remaining: ${s.context}%`} aria-label="Estimated context remaining" max={100} value={s.context} low={20} high={50} optimum={100}/>}
           </span>
-          {s.live && !s.terminalId && <span className="unlinked" title="Not matched to a Ghostty tab">{s.tty || "Unlinked"}</span>}
+          {!shared && s.live && !s.terminalId && <span className="unlinked" title="Not matched to a Ghostty tab">{s.tty || "Unlinked"}</span>}
         </button>
-        <RenameChat session={s} refresh={refresh} />
+        {!shared && <><RenameChat session={s} refresh={refresh} />
         <Button
           variant="ghost"
           size="icon-sm"
@@ -662,7 +695,7 @@ function SessionList({
           onClick={() => onDeleteChat(s)}
         >
           <Trash2 className="size-4" />
-        </Button>
+        </Button></>}
       </div>
     );
   }
@@ -695,7 +728,7 @@ function SessionList({
             <strong className="truncate">{name(path)}</strong>
             {rows.some(row => unread.has(row.key)) && <span className="size-2 rounded-full bg-emerald-500" title="Unread replies" />}
             <span className="font-mono text-xs">{rows.length}</span>
-            <small className="truncate">{shortPath(path, home)}</small>
+            {!shared && <small className="truncate">{shortPath(path, home)}</small>}
           </summary>
           <div className="grid gap-2.5">{rows.map(renderSession)}</div>
         </details>

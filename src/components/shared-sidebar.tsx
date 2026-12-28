@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import ignore from "ignore";
-import { Folder, FolderPlus, MessageSquare, Plus, Settings2 } from "lucide-react";
+import { ArrowLeft, Folder, FolderPlus, MessageSquare, Plus, Settings2 } from "lucide-react";
 import { toast } from "sonner";
 import type { Resident, Save, SessionSummary, SharedProject, Snapshot } from "@/lib/residents";
 import { Companion } from "./party";
@@ -45,7 +45,7 @@ async function encode(file: File) {
   return {path: relative(file), content: btoa(binary)};
 }
 
-function NewProject({ close, created }: { close: () => void; created: (folder: string) => void }) {
+export function NewProject({ close, created }: { close: () => void; created: (folder: string) => void }) {
   const [name, setName] = useState("");
   const [files, setFiles] = useState<File[]>();
   const [busy, setBusy] = useState(false);
@@ -108,8 +108,8 @@ export async function openProject(agent: Resident, folder: string, save: Save) {
   return save({action:"addProject",thread:agent.id,folder,expectedRoute:{provider,model,runner,permissions,folder:agent.folder}});
 }
 
-export function SharedSidebar({ data, roster, thread, selected, folder, choose, save, busy, open, create, group, configure, refresh }: {
-  data: Snapshot; roster: SessionSummary[]; thread: string; selected?: string; folder: string;
+export function SharedSidebar({ close, data, roster, thread, selected, folder, choose, save, busy, open, create, group, configure, refresh }: {
+  close: () => void; data: Snapshot; roster: SessionSummary[]; thread: string; selected?: string; folder: string;
   choose: (folder: string) => void; save: Save; busy: boolean; open: (thread: string, task?: string, project?: string) => void;
   create: () => void; group: () => void; configure: () => void; refresh: () => void;
 }) {
@@ -123,7 +123,7 @@ export function SharedSidebar({ data, roster, thread, selected, folder, choose, 
   const title = (r: SessionSummary) => r.general ? r.owner : r.title;
   return <>
     <header className="flex h-16 shrink-0 items-center justify-between px-4">
-      <h1 className="text-lg font-semibold tracking-tight">Agent Deck</h1>
+      <Button variant="ghost" size="sm" onClick={close}><ArrowLeft />Agent Deck</Button>
       <Button variant="ghost" size="icon" aria-label="Settings" onClick={configure}><Settings2 /></Button>
     </header>
     <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-3 pb-4">

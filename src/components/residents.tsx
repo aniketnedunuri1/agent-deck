@@ -41,6 +41,7 @@ import { Textarea } from "./ui/textarea";
 
 type Props = {
   shared?: boolean;
+  embedded?: boolean;
   initial?: SessionSummary;
   roster?: SessionSummary[];
   refreshRoster?: () => void;
@@ -493,13 +494,13 @@ function ResponseRow({ draftFix, planned, terminal, inspect, turn, agent, helper
 type ConversationProps = {
   data: Snapshot; current: Resident | Room; edit: (tab: Panel, jump: Jump) => void;
   task: Task; choose: (id: string) => void; chooseProject: (folder: string) => void;
-  save: Save; busy: boolean; onMission: Props["onMission"]; back: () => void;
+  save: Save; busy: boolean; onMission: Props["onMission"]; embedded?: boolean; back: () => void;
   visit: (thread: string, id: string, project?: string, turnId?: string) => void;
   history?: () => void; linkedTurn?: string; terminal: boolean; setTerminal: (value: boolean) => void;
   draft: string; changeDraft: (value: string) => void;
 };
 
-function Conversation({ history, terminal, setTerminal, data, current, task, choose, chooseProject, edit, save, busy, onMission, back, visit, linkedTurn, draft, changeDraft }: ConversationProps) {
+function Conversation({ embedded, history, terminal, setTerminal, data, current, task, choose, chooseProject, edit, save, busy, onMission, back, visit, linkedTurn, draft, changeDraft }: ConversationProps) {
   const [review, setReview] = useState<Review>();
   const [pr, reviewPR] = useState<PRRequest>();
   const [commandId, selectCommand] = useState<string>();
@@ -655,7 +656,7 @@ function Conversation({ history, terminal, setTerminal, data, current, task, cho
   }
   return <section className="@container/chat flex min-h-0 min-w-0 flex-1 flex-col">
     <header className="app-drag flex min-w-0 shrink-0 items-center gap-1 border-b px-2 py-2 @md/chat:gap-2 @md/chat:px-4">
-      <Button className="md:hidden" size="icon" aria-label="All agents" variant="ghost" onClick={back}><ChevronLeft /></Button>
+      <Button className={embedded ? undefined : "md:hidden"} size="icon" aria-label={embedded ? "Back to sessions" : "All agents"} variant="ghost" onClick={back}><ChevronLeft /></Button>
       <div className="hidden @md/chat:block [&_.buddy]:size-9">
         {agent ? <Companion id={agent.id} active={active.some(t => t.status === "running")} /> : <Users className="size-5" />}
       </div>
@@ -873,8 +874,8 @@ function Conversation({ history, terminal, setTerminal, data, current, task, cho
   </section>;
 }
 
-export function Residents({ shared, roster = [], refreshRoster, cloud, onClose, onMission, initial }: Props) {
-  const [selectedFolder, selectFolder] = useState("");
+export function Residents({ embedded, shared, roster = [], refreshRoster, cloud, onClose, onMission, initial }: Props) {
+  const [selectedFolder, selectFolder] = useState(initial?.project ?? "");
   const [thread, setThread] = useState(initial?.thread ?? "");
   const [project, setProject] = useState<string | undefined>(initial?.project);
   const destination = useRef<{ thread: string; id: string } | undefined>(
@@ -939,6 +940,7 @@ export function Residents({ shared, roster = [], refreshRoster, cloud, onClose, 
           } else {
             toast.error("The linked task is unavailable in the current workspace.");
             setThread(""); setProject(undefined); setLinkedTurn(undefined); setTerminal(false);
+            if (embedded) report("Reopen the task from Active sessions.");
             return;
           }
         }
@@ -958,7 +960,7 @@ export function Residents({ shared, roster = [], refreshRoster, cloud, onClose, 
     }
     void poll();
     return () => { disposed = true; clearTimeout(timer); };
-  }, [thread, project, refresh]);
+  }, [thread, project, refresh, embedded]);
 
   const revision = task?.control?.revision;
   const mine = snapshot?.thread === thread && snapshot.project === project && task?.control?.mine;
@@ -1005,11 +1007,13 @@ export function Residents({ shared, roster = [], refreshRoster, cloud, onClose, 
   const newAgent = <Button onClick={create} size="sm"><Plus />New agent</Button>;
   return <div className="flex h-full w-full flex-col bg-background text-sm text-foreground">
     {error && <p role="alert" className="px-4 py-2 text-center text-destructive">{error}</p>}
+    {embedded && !thread && <Button onClick={onClose}>Back to sessions</Button>}
     <div className="flex min-h-0 flex-1">
-      <aside className={cn("flex w-full shrink-0 flex-col border-r bg-sidebar md:w-64", thread && "hidden md:flex")}>
-        {shared ? data?.projects && <SharedSidebar data={data} roster={roster} thread={thread} selected={task?.id}
+      {!embedded && <aside className={cn("flex w-full shrink-0 flex-col border-r bg-sidebar md:w-64", thread && "hidden md:flex")}>
+        {shared ? data?.projects ? <SharedSidebar close={onClose} data={data} roster={roster} thread={thread} selected={task?.id}
           folder={sharedFolder} choose={folder => { select(""); selectFolder(folder); }} save={save} busy={busy}
           open={select} create={create} group={() => edit({ group: true })} configure={() => configure(true)} refresh={() => reload(n => n+1)} />
+          : <Button variant="ghost" onClick={onClose}><ArrowLeft />Agent Deck</Button>
           : <><div className={cn("app-drag flex h-16 shrink-0 items-center justify-between px-3", !cloud && "pt-6")}>
           <Button variant="ghost" size="sm" onClick={onClose}><ArrowLeft />Agent Deck</Button>
           {!!data?.agents.length && <Button size="icon" variant="ghost" title="New agent" aria-label="New agent" onClick={create}><Plus /></Button>}
@@ -1077,15 +1081,15 @@ export function Residents({ shared, roster = [], refreshRoster, cloud, onClose, 
             {data.capacity.pressure === "elevated" ? "Elevated memory pressure · Gradual starts" : "Low memory · New runs paused"}
           </p>}
         </footer></>}
-      </aside>
-      {thread ? current && snapshot?.thread === thread && snapshot.project === project && general && task ? <Conversation key={general.id + navigation} terminal={terminal} setTerminal={setTerminal}
+      </aside>}
+      {thread ? current && snapshot?.thread === thread && snapshot.project === project && general && task ? <Conversation embedded={embedded} key={general.id + navigation} terminal={terminal} setTerminal={setTerminal}
         history={roster.some(r => r.thread === thread && r.project === data?.project)
           ? () => browse({ thread, project: snapshot.data.project ?? undefined }) : undefined}
         current={current} chooseProject={folder => { if (shared) selectFolder(folder); setLinkedTurn(undefined); setProject(folder); }} data={snapshot.data} task={task} choose={id => choose(general.id, id)}
         edit={(tab, jump) => edit({ group: false, agent: current as Resident, project: snapshot.data.project, tab, jump })} save={save} busy={busy}
-        onMission={onMission && ((text, folder) => onMission(text, snapshot.data.project ?? folder))} visit={select} linkedTurn={linkedTurn} back={() => select("")} draft={drafts[task.id] || ""}
+        onMission={onMission && ((text, folder) => onMission(text, snapshot.data.project ?? folder))} visit={select} linkedTurn={linkedTurn} back={embedded ? onClose : () => select("")} draft={drafts[task.id] || ""}
         changeDraft={value => setDrafts(old => ({ ...old, [task.id]: value }))} />
-        : <section className="p-4"><Button variant="ghost" onClick={() => select("")}><ArrowLeft />All agents</Button>
+        : <section className="p-4"><Button variant="ghost" onClick={embedded ? onClose : () => select("")}><ArrowLeft />{embedded ? "Back to sessions" : "All agents"}</Button>
           {!error && <Skeleton className="mt-4 h-12 w-52" />}</section>
         : <section className="hidden flex-1 flex-col items-center justify-center gap-4 px-6 text-center md:flex">
           {shared && data ? <>

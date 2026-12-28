@@ -1,5 +1,6 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Folder, Hand, RotateCcw } from "lucide-react";
+import type { Dashboard } from "./shared-deck";
 import type { Save, SessionSummary, Task, Turn } from "@/lib/residents";
 import { Companion } from "./party";
 import { Button } from "./ui/button";
@@ -11,7 +12,9 @@ export function tabController() {
   return controller ??= crypto.randomUUID();
 }
 
-export function useSessionRoster() {
+export function useSessionRoster(shared = false) {
+  const [updated, setUpdated] = useState(0);
+  const [dashboard, setDashboard] = useState<Dashboard>();
   const [rows, update] = useState<SessionSummary[]>([]);
   const [unavailable, report] = useState(false);
   const [revision, refresh] = useState(0);
@@ -20,22 +23,26 @@ export function useSessionRoster() {
     let timer: ReturnType<typeof setTimeout>;
     async function poll() {
       try {
-        const response = await fetch("/api/residents?view=sessions", {
+        const response = await fetch(shared ? "/api/residents?view=dashboard" : "/api/residents?view=sessions", {
           cache: "no-store", headers: { "x-agent-deck": "1" },
         });
         if (!response.ok) throw Error();
         const data = await response.json();
-        if (!disposed) { update(data); report(false); }
+        if (!disposed) {
+          if (shared) { setDashboard(data); setUpdated(Date.now()); }
+          update(shared ? data.rows : data); report(false);
+        }
       } catch {
-        if (!disposed) { update([]); report(true); }
+        if (!disposed) { if (!shared) update([]); report(true); }
       } finally {
         if (!disposed) timer = setTimeout(poll, 2500);
       }
     }
     void poll();
     return () => { disposed = true; clearTimeout(timer); };
-  }, [revision]);
-  return { rows, unavailable, refresh: () => refresh(n => n + 1) };
+  }, [revision, shared]);
+  const reload = useCallback(() => refresh(n => n + 1), []);
+  return { dashboard, rows, updated, unavailable, refresh: reload };
 }
 
 function category(row: SessionSummary) {
@@ -52,24 +59,25 @@ export function matchesSession(row: SessionSummary, status: string) {
     : category(row) === status);
 }
 
-export function ResidentRows({ rows, open }: { rows: SessionSummary[]; open: (row: SessionSummary) => void }) {
+export function ResidentRows({ rows, open, projects }: { projects?: Dashboard["projects"]; rows: SessionSummary[]; open: (row: SessionSummary) => void }) {
   if (!rows.length) return null;
   return <section className="party-list mb-4" aria-label="Agent sessions">
     <h3 className="text-xs font-medium">Agent sessions · {rows.length}</h3>
     {rows.map(row => {
       const folder = row.project.endsWith("/" + row.thread) ? "Agent workspace" : row.project.split("/").pop() || "/";
+      const project = projects?.find(p => p.folder === row.project)?.name;
       const state = category(row);
       const owner = row.control === "expired" ? "Chat paused" : row.control === "operator" ? "Intervention" : "Agent control";
       return <div key={row.taskId} className="party-card">
-        <button className="party-row" onClick={() => open(row)} title={row.project}>
+        <button className="party-row" onClick={() => open(row)} title={project ?? row.project}>
           <Companion id={row.thread} active={state === "running"} />
           <span className="task">
             <strong>{row.owner} · {row.title}</strong>
-            <span>{owner} · {row.project}</span>
+            <span>{project ?? (owner + " · " + row.project)}</span>
           </span>
           <span className="project">
             <strong>{row.provider}</strong>
-            <span><Folder size={12} />{folder}</span>
+            <span><Folder size={12} />{project ?? folder}</span>
           </span>
           <span className="condition" data-state={state}>
             <span>{row.status}</span>

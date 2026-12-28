@@ -202,6 +202,33 @@ function hostInfo() {
   return {name,links:[...links].slice(0,12),outbound:!!cloud && process.env.DECK_OUTBOUND_WORKER === "1"};
 }
 
+// Keep the Mac dashboard independent of terminal scans. Only return roster
+// metadata and aggregate companion progress, never messages or agent notes.
+export function dashboard() {
+  if (!shared) throw Error("Shared projects are unavailable.");
+  const db=open();
+  try {
+    return transaction(db,()=>{
+      const now=Date.now();
+      const rows=sessionRows(db,now);
+      const regular=new Set(db.prepare("SELECT id FROM agents WHERE json_extract(profile,'$.chat')=1").all().map(a=>a.id));
+      const counts=new Map(db.prepare("SELECT taskId,count(*) AS n FROM turns WHERE status='completed' AND local=0 GROUP BY taskId")
+        .all().map(row=>[row.taskId,row.n]));
+      const partners=new Map();
+      for (const row of rows) {
+        if (!regular.has(row.thread)) continue;
+        const id=createHash("sha256").update(JSON.stringify([row.project,row.provider])).digest("hex");
+        row.partnerId=id;
+        const partner=partners.get(id) ?? {id,project:row.project,agent:row.provider,turns:0,fast:0,night:0,bonuses:{}};
+        partner.turns+=counts.get(row.taskId) ?? 0;
+        partners.set(id,partner);
+      }
+      const online=db.prepare("SELECT seen FROM worker").get()?.seen > now-leaseMs;
+      return {rows,projects:catalog(cloud,shared),partners:[...partners.values()],online};
+    },true);
+  } finally { db.close(); }
+}
+
 export function listSessions() {
   const db=open();
   try { return transaction(db,()=>sessionRows(db,Date.now()),true); }

@@ -21,7 +21,7 @@ writeFileSync(join(project,".gitignore"),"private.txt");
 writeFileSync(join(project,"private.txt"),"ignored");
 delete process.env.DECK_LOGIN;
 delete process.env.DECK_HOST;
-Object.assign(process.env,{DECK_WORKSPACE:dir("Main"),DECK_PROJECTS_DIR:dir("projects"),DECK_PREVIEW:"1",
+Object.assign(process.env,{DECK_WORKSPACE:dir("Main"),DECK_PROJECTS_DIR:dir("projects"),DECK_PREVIEW:"1",DECK_SHARED_EDITS:"1",
   DECK_RESIDENTS_DIR:dir("state"),DECK_MANAGED_WORKER:"1",DECK_OUTBOUND_WORKER:"1",
   DECK_WORKER_TOKEN_FILE:join(root,"token")});
 writeFileSync(process.env.DECK_WORKER_TOKEN_FILE,randomBytes(32).toString("base64url"),{mode:0o600});
@@ -31,11 +31,12 @@ const stop=new AbortController(), errors=[], calls=[];
 let browser,worker;
 process.exitCode=1;
 const button=(page,name)=>page.getByRole("button",{name,exact:true}).first();
-async function send(page,text,edit=false) {
+async function send(page,text,edit=true) {
   await page.getByRole("textbox",{name:/^Message( Codex)?$/}).fill(text);
-  if (edit) await page.getByLabel("Allow edits").check();
+  const edits=page.getByLabel("Allow edits");
+  assert.equal(await edits.isChecked(),true);
+  if (!edit) await edits.uncheck();
   await page.getByRole("button",{name:/^Send( message)?$/}).click();
-  if (edit) await button(page,"Approve and run").click();
 }
 try {
   await app.prepare();
@@ -86,8 +87,11 @@ try {
   assert.equal(readFileSync(join(folder,"README.md"),"utf8"),"blue");
   for (const name of [".env","private.txt"]) assert.throws(()=>readFileSync(join(folder,name)));
   await laptop.getByLabel("First message (optional)").fill("Check the README");
+  assert.ok(await laptop.getByLabel("Allow edits").isChecked());
+  await laptop.evaluate(()=>{window.agentDeck={openTerminal:async id=>{window.opened=id;return {local:false};}};});
   await laptop.getByRole("button",{name:/Run task/}).click();
-  await button(laptop,"Open terminal").waitFor();
+  await button(laptop,"Open terminal").click();
+  await button(laptop,"Run log").waitFor();
   assert.equal(await laptop.getByLabel("Conversation views").count(),0);
   await button(laptop,"Agent graph").waitFor();
   await button(laptop,"Ship to main").waitFor();
@@ -104,6 +108,7 @@ try {
   await message.fill("");
   await laptop.locator("section:visible").getByText("Check the README",{exact:true}).first().waitFor();
   if (process.env.DECK_SCREENSHOTS) await laptop.screenshot({path:"dist/qa/classic-mac.png"});
+  const opened=await laptop.evaluate(()=>window.opened);
   await laptop.close();
   await phone.locator(".session-folder .party-row").filter({hasText:"Chat 1"}).waitFor();
   assert.equal(await phone.locator(".party-row").count(),1);
@@ -113,6 +118,8 @@ try {
   await phone.locator(".session-folder .party-row").filter({hasText:"Chat 1"}).click();
   await phone.locator("section:visible").getByText("Check the README",{exact:true}).first().waitFor();
   await phone.locator("section:visible").getByText("Reply number 1",{exact:false}).first().waitFor();
+  assert.equal(opened,calls[0].task.id);
+  assert.equal(calls[0].turn.permissions.files,"write");
   const png="iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
   await phone.locator("input[type=file]").setInputFiles({name:"pixel.png",mimeType:"image/png",buffer:Buffer.from(png,"base64")});
   await phone.getByRole("button",{name:"Remove image"}).waitFor();
@@ -124,7 +131,8 @@ try {
   assert.equal(calls[1].history[0].answer,"Reply number 1");
   assert.equal(await phone.evaluate(()=>document.body.scrollWidth<=innerWidth),true);
   if (process.env.DECK_SCREENSHOTS) await phone.screenshot({path:"dist/qa/classic-phone.png"});
-  await button(phone,"Open terminal").click();
+  assert.equal(await button(phone,"Open terminal").count(),0);
+  await button(phone,"Run log").click();
   await button(phone,"Back to chat").click();
   await button(phone,"Close").click();
   await button(phone,"Companion Dex").click();
@@ -176,13 +184,15 @@ try {
   await button(second,"Persistent agents").click();
   await second.getByRole("button",{name:/Check colors/}).first().click();
   await second.getByText("Reply number 3",{exact:false}).first().waitFor();
-  await send(second,"Check again");
+  assert.equal(calls[2].turn.permissions.files,"write");
+  await send(second,"Check again",false);
   await second.getByText("Reply number 4",{exact:false}).first().waitFor();
+  assert.equal(calls[3].turn.permissions.files,"read");
   assert.equal(calls[3].task.id,calls[2].task.id);
   assert.equal(calls[3].agent.folder,folder);
   assert.equal(calls[3].history[0].answer,"Reply number 3");
   assert.deepEqual(errors,[]);
-  console.log("Shared regular chat, folder import, edit approval and persistent task passed on laptop and phone.");
+  console.log("Shared regular chat, folder import, Ghostty routing, default edits, read-only override and persistent task passed on laptop and phone.");
   process.exitCode=0;
 } catch(error) {
   console.error(error,errors);

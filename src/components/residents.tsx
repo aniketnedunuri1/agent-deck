@@ -13,7 +13,7 @@ import { toast } from "sonner";
 import type { Action, Profile, Provider, Resident, Room, RuntimeSettings, Save, SessionSummary, Snapshot, Task, Turn } from "@/lib/residents";
 import { desktop, type ClientSession } from "@/lib/client";
 import type { ChatItem } from "@/lib/types";
-import { SessionDetail } from "./session-detail";
+import { GhosttyButton, SessionDetail } from "./session-detail";
 import { changeCard } from "./shared-deck";
 import { cn } from "@/lib/utils";
 import { ConsoleLog, LiveStep } from "./resident-console";
@@ -156,8 +156,8 @@ function localDefaults(personal: Snapshot["personal"], provider: Provider): Pick
   };
 }
 
-function AgentForm({ sharedFolder, personal, agent, initial, cloud, save, busy, settings, facts, secondary }: {
-  sharedFolder?: string;
+function AgentForm({ defaultEdits, sharedFolder, personal, agent, initial, cloud, save, busy, settings, facts, secondary }: {
+  defaultEdits?: boolean; sharedFolder?: string;
   secondary: boolean;
   settings: RuntimeSettings;
   personal: Snapshot["personal"];
@@ -253,7 +253,7 @@ function AgentForm({ sharedFolder, personal, agent, initial, cloud, save, busy, 
           Chat only. API calls may be billed separately. Set <code>DECK_MODEL_URL</code> to the API base URL, including /v1, on the host.
           Set <code>DECK_MODEL_KEY</code> there if required.
         </p> : cloud ? <p className="text-xs text-muted-foreground">
-          {sharedFolder ? "Project files stay on your private server. Review edits before each run." : "Runs read-only in the configured server workspace. Sign in to the CLI on that host."}
+          {sharedFolder ? defaultEdits && profile.provider==="codex" ? "Direct chats can edit the selected project. Uncheck Allow edits for a read-only message." : "Project files stay on your private server. Review edits before each run." : "Runs read-only in the configured server workspace. Sign in to the CLI on that host."}
         </p> : <Field name="agent-folder" title="Trusted workspace"
           hint="This is the primary project. Leave blank for a dedicated folder. Sign in to the CLI on this host.">
           <div className="flex gap-2">
@@ -265,7 +265,7 @@ function AgentForm({ sharedFolder, personal, agent, initial, cloud, save, busy, 
             }}>Browse</Button>}
           </div>
         </Field>}
-        {profile.provider === "codex" && <PermissionFields shared={!!sharedFolder} value={profile.permissions} personal={personal}
+        {profile.provider === "codex" && <PermissionFields defaultEdits={defaultEdits} shared={!!sharedFolder} value={profile.permissions} personal={personal}
           change={permissions => change({ permissions })} />}
         <div className="space-y-2">
           <div className="flex items-center gap-3">
@@ -544,7 +544,9 @@ function Conversation({ card, updated, refreshCard, embedded, history, terminal,
   const [editTask, allowEdit] = useState("");
   const sharedName = data.projects?.find(p => p.folder === data.project)?.name;
   const canEdit = sharedName && agent?.provider === "codex" && !helpers.has(task.id);
-  const permissions = canEdit && editTask === task.id ? { ...restricted, files: "write" as const }
+  const editsEnabled = !!canEdit && (data.defaultEdits ? editTask !== task.id : editTask === task.id);
+  const toggleEdits = (value: boolean) => allowEdit(value === !!data.defaultEdits ? "" : task.id);
+  const permissions = editsEnabled ? { ...restricted, files: "write" as const }
     : directCodex && access?.files === "read"
     ? { ...directCodex.permissions, files: "read" as const }
     : directCodex?.permissions ?? restricted;
@@ -657,6 +659,7 @@ function Conversation({ card, updated, refreshCard, embedded, history, terminal,
       expectedContext: local ? undefined : context?.version,
       expectedPersonal: !local && personal ? { model: personal.model, effort: personal.effort } : undefined };
     if (!local && agent && permissions.files === "write") {
+      if (editsEnabled && data.defaultEdits) return submit({...operation,useDefaultEdits:true});
       const writeApproval = { mac, taskId, cwd: data.project ?? agent.folder, prompt };
       const number = suggestPR(prompt);
       if (!mac && number !== null && data.project && runner === "native" && !data.delegations.some(d => d.childTaskId === taskId)) {
@@ -701,11 +704,11 @@ function Conversation({ card, updated, refreshCard, embedded, history, terminal,
           messages, draft, changeDraft, send: (images,onSent) => void send(false,images,onSent),
           closeSession: async () => { await changeCard(task.id,"close"); refreshCard?.(); back(); },
           resume: async () => { await changeCard(task.id,"restore"); refreshCard?.(); }, busy: busy || !canSend(task) || !!planChild,
-          warning: preview.warning || (!canSend(task) ? "Open terminal to manage control of this chat." : undefined),
+          warning: preview.warning || (!canSend(task) ? "Open the run log to manage control of this chat." : undefined),
           interrupt: running ? () => void save({action:"stop",id:running.id}) : undefined,
           openTools: () => { setTools(true); setTerminal(true); },
           rename: async name => { await changeCard(task.id,"rename",name); refreshCard?.(); },
-          edits: canEdit ? {enabled:editTask === task.id, toggle:value => allowEdit(value ? task.id : "")} : undefined,
+          edits: canEdit ? {enabled:editsEnabled, toggle:toggleEdits} : undefined,
         }} />
       {writeReview}
     </>;
@@ -723,6 +726,7 @@ function Conversation({ card, updated, refreshCard, embedded, history, terminal,
           ? [providers[agent.provider], agent.model || personal?.model || "CLI default", agent.paused && "Paused"].filter(Boolean).join(" · ")
           : members.map(a => a.name).join(" · ")}</p>
       </div>
+      {agent && data.projects && <GhosttyButton key={task.id} taskId={task.id} compact/>}
       <nav aria-label="Conversation views" className="flex items-center gap-0.5 rounded-lg bg-muted/50 p-0.5 text-muted-foreground">
         {([
           { label: "Chat", Icon: MessageSquare, selected: !activity && !terminal },
@@ -886,8 +890,8 @@ function Conversation({ card, updated, refreshCard, embedded, history, terminal,
                   Mac access
                 </label>}
                 {canEdit ? <label className="flex shrink-0 items-center gap-1.5 py-1">
-                  <input type="checkbox" disabled={busy} checked={editTask === task.id}
-                    onChange={e => allowEdit(e.target.checked ? task.id : "")} /> Allow edits
+                  <input type="checkbox" disabled={busy} checked={editsEnabled}
+                    onChange={e => toggleEdits(e.target.checked)} /> Allow edits
                 </label> : writeGrant && data.project
                   ? <ProjectTrust folderOnly={data.folderOnly} key={writeGrant} agent={agent} project={data.project} writeGrant={writeGrant} busy={busy} save={save} />
                   : canUseMac && !task.native ? null :
@@ -899,7 +903,7 @@ function Conversation({ card, updated, refreshCard, embedded, history, terminal,
               {agent.runsToday}{agent.dailyLimit === null ? (agent.runsToday === 1 ? " run" : " runs") : "/" + agent.dailyLimit} today
             </span>
           </> : <span className="mr-auto flex min-w-0 items-center gap-1 truncate"><ChevronsRight className="size-4" />{members.length} replies per message</span>}
-          <Button type="submit" className="ml-auto @lg:ml-0" aria-label="Send message" title={!preview.local && !writeGrant && permissions.files === "write" ? "Review workspace write" : "Send message"} size="icon" disabled={busy || !canSend(task) || !draft.trim() || !!preview.warning || (blocked && !preview.local)}><ArrowUp /></Button>
+          <Button type="submit" className="ml-auto @lg:ml-0" aria-label="Send message" title={!preview.local && !writeGrant && !data.defaultEdits && permissions.files === "write" ? "Review workspace write" : "Send message"} size="icon" disabled={busy || !canSend(task) || !draft.trim() || !!preview.warning || (blocked && !preview.local)}><ArrowUp /></Button>
         </div>
       </form>
       {agent?.provider === "codex" && data.personal && data.project && <div className="mt-1 flex min-w-0 items-center">
@@ -1178,7 +1182,7 @@ export function Residents({ cards, updated, embedded, shared, roster = [], refre
     {editor && data && <Dialog open onOpenChange={open => { if (!open && !busy) edit(undefined); }}>
       <DialogContent className="max-h-[94dvh] overflow-y-auto sm:max-w-lg">
         {editor.group ? <GroupForm agents={data.agents.filter(a => !a.chat)} save={save} busy={busy} /> :
-          <AgentForm sharedFolder={shared ? sharedFolder : undefined} personal={data.personal} settings={data.settings} agent={editor.agent} initial={editor.tab} cloud={cloud} save={save} busy={busy}
+          <AgentForm defaultEdits={data.defaultEdits} sharedFolder={shared ? sharedFolder : undefined} personal={data.personal} settings={data.settings} agent={editor.agent} initial={editor.tab} cloud={cloud} save={save} busy={busy}
             secondary={!!editor.project && editor.project !== editor.agent?.folder}
             facts={editor.agent && editor.agent.id === thread && editor.agent.folder === data.agents.find(a => a.id === thread)?.folder &&
               <ProjectFacts data={data} busy={busy} save={save} jump={turn => { edit(undefined); editor.jump?.(turn); }} />} />}

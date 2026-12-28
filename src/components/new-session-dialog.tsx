@@ -46,8 +46,8 @@ export function NewSessionDialog({
   startTeam,
   onTeam,
 }: {
-  shared?: { projects: SharedProject[]; local?: {installed: AgentId[]; home:string; recentDirs:string[]};
-    refresh: () => void; start: (project: string, provider: AgentId, prompt: string, review: boolean) => Promise<void> };
+  shared?: { defaultEdits?: boolean; projects: SharedProject[]; local?: {installed: AgentId[]; home:string; recentDirs:string[]};
+    refresh: () => void; start: (project: string, provider: AgentId, prompt: string, review: boolean, useDefaultEdits: boolean) => Promise<void> };
   open: boolean;
   onOpenChange: (o: boolean) => void;
   installed: AgentId[];
@@ -90,6 +90,8 @@ export function NewSessionDialog({
   const agent = auto ? automatic : choice;
   const reviewer = shared ? agent : reviewChoice ?? available.find(a=>a!==agent) ?? available[0];
   const takesPrompt = !!agent && TAKES_PROMPT.includes(agent);
+  const [readOnly, setReadOnly] = React.useState(false);
+  const offerEdits = !!shared?.defaultEdits && agent === "codex" && !team && hasPrompt;
   const [busy, setBusy] = React.useState(false);
 
   const [adding, add] = React.useState(false);
@@ -121,7 +123,7 @@ export function NewSessionDialog({
     setBusy(true);
     try {
       if (shared) {
-        if (project) await shared.start(project.folder,agent,prompt.trim(),team);
+        if (project) await shared.start(project.folder,agent,prompt.trim(),team,offerEdits && !readOnly);
         return;
       }
       if (team) {
@@ -225,6 +227,9 @@ export function NewSessionDialog({
             </p>}
           </div>}
 
+          {offerEdits && <label className="flex items-center gap-2 text-sm">
+            <input type="checkbox" checked={!readOnly} onChange={e=>setReadOnly(!e.target.checked)}/> Allow edits
+          </label>}
           {team && <>
             {available.length ? <div className="grid gap-3 min-[460px]:grid-cols-2">
               <div className="grid gap-1.5">

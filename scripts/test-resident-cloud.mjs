@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import ghostty from "../desktop/ghostty.cjs";
+import {clean,message,selectTask} from "./deck-terminal.mjs";
+import { createHash,randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -245,4 +247,71 @@ test("only explicitly attached raster images reach the selected Codex turn",asyn
   send(chat,second);
   const [next]=poll();
   assert(!JSON.stringify(next).includes(images[0]));
+});
+
+test("direct terminal messages obey the host default, project, route and per-message selection",async t=>{
+  const {load,agent,chat,second,mutate,poll}=await fixture(t);
+  process.env.DECK_SHARED_EDITS="1";
+  const shared=await load();
+  for(const thread of [agent,chat]) {
+    const row=shared.dashboard().rows.find(r=>r.thread===thread && r.project===second);
+    const view=shared.snapshot(thread,second);
+    const state=selectTask(view,row);
+    assert.ok(state.writable);
+    assert.throws(()=>selectTask(view,{...row,project:"another"}));
+    const operation=message(state,row,"Check the folder",true);
+    assert.throws(()=>mutate(operation),/Project access changed/);
+    assert.throws(()=>shared.mutate({...operation,expectedRoutes:undefined}),/Project access changed/);
+    shared.mutate(operation);
+    const [job]=poll();
+    assert.equal(job.turn.permissions.files,"write");
+    assert.equal(job.agent.folder,second);
+    poll([{id:job.turn.id,result}]);
+    shared.mutate(message(selectTask(shared.snapshot(thread,second),row),row,"Check again",false));
+    const [read]=poll();
+    assert.equal(read.turn.permissions.files,"read");
+    poll([{id:read.turn.id,result}]);
+  }
+  assert.equal(clean("\x1b]2;fake\x07"),"]2;fake");
+  const project=createProject("New project",[]);
+  const newChat={action:"chat",project,provider:"codex",prompt:"Check",useDefaultEdits:true};
+  assert.throws(()=>shared.mutate({...newChat,provider:"claude"}),/edit setting/);
+  assert.throws(()=>shared.mutate({...newChat,review:true}),/edit setting/);
+  shared.mutate(newChat);
+  const [job]=poll();
+  assert.equal(job.agent.folder,project);
+  assert.equal(job.turn.permissions.files,"write");
+});
+
+test("Ghostty keeps native and shared task links separate, verifies choices and forgets closed tabs",async t=>{
+  const {state}=await fixture(t);
+  const cwd="/tmp/project",name="Fix colors";
+  const partnerId=createHash("sha256").update("codex\0"+cwd).digest("hex");
+  const row={thread:"a".repeat(32),owner:name+" · 01",taskId:randomUUID(),general:1,provider:"codex",partnerId};
+  const tabs=[{id:"foreign",name,cwd:"/tmp/other"},{id:"native",name,cwd}];
+  const focused=[];
+  let n=0;
+  const config={origin:"https://deck.test",store:state,roster:async()=>[row]};
+  const io={terminals:async()=>tabs,focus:async id=>focused.push(id),launch:async()=>{
+    const id="new"+(++n);
+    tabs.push({id,cwd:"/tmp",name:"Deck"});
+    return id;
+  }};
+  const open=ghostty.bridge(config,io);
+  assert.ok((await open(randomUUID())).error);
+  assert.equal((await open(row.taskId)).local,true);
+  assert.equal((await open(row.taskId,"shared")).local,false);
+  await ghostty.bridge(config,io)(row.taskId);
+  await open(row.taskId,"shared");
+  assert.deepEqual(focused,["native","native","new1"]);
+  tabs.splice(1,1,{id:"a",name,cwd},{id:"b",name,cwd});
+  assert.deepEqual((await open(row.taskId)).choices.map(t=>t.id),["a","b"]);
+  assert.ok((await open(row.taskId,"foreign")).error);
+  await open(row.taskId,"b");
+  assert.equal(focused.at(-1),"b");
+  row.taskId=randomUUID();
+  row.thread=randomUUID();
+  await Promise.all([open(row.taskId),open(row.taskId)]);
+  assert.equal(n,2);
+  assert.equal(focused.at(-1),"new2");
 });

@@ -162,6 +162,7 @@ export type Delegation = {
 };
 export type SharedProject = { name: string; folder: string };
 export type Snapshot = {
+  defaultEdits?: boolean;
   projects?: SharedProject[];
   forge: ForgeRoute | null;
   folderOnly: boolean;
@@ -213,7 +214,7 @@ export type Action =
       sourceTurnId: string; prompt: string; requestId: string; route: ForgeRoute }
   | { action: "delegate"; controlRevision?: number; thread: string; taskId: string; prompt: string; requestId: string;
       expectedRoutes: Pick<Resident, "id" | "provider" | "model">[] }
-  | { action: "send"; images?: string[]; accessRevision?: number; prApproval?: PRUpdate; controlRevision?: number; thread: string; taskId: string; prompt: string; requestId: string;
+  | { action: "send"; useDefaultEdits?: boolean; images?: string[]; accessRevision?: number; prApproval?: PRUpdate; controlRevision?: number; thread: string; taskId: string; prompt: string; requestId: string;
       runner: Runner; permissions: Permissions; expectedContext?: string; expectedPersonal?: Pick<Personal, "model" | "effort">; writeGrant?: string; writeApproval?: WriteApproval;
       expectedRoutes: Pick<Resident, "id" | "provider" | "model">[]; reasoning: Reasoning }
   | { action: "retry"; accessRevision?: number; controlRevision?: number; id: string; runner: Runner; permissions: Permissions; writeGrant?: string; writeApproval?: WriteApproval }

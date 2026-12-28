@@ -5,7 +5,7 @@ import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
 import { transcriptPaths } from "@/lib/transcript-paths";
 import remarkGfm from "remark-gfm";
 import { toast } from "sonner";
-import { Archive, ArrowUp, Sparkles, ChevronRight, Copy, Hash, History, Image as ImageIcon, ImagePlus, Link2, Loader2, OctagonX, SquareArrowOutUpRight, Wrench, X } from "lucide-react";
+import { Archive, ArrowUp, Sparkles, ChevronRight, Copy, Hash, History, Image as ImageIcon, ImagePlus, Link2, Loader2, OctagonX, ScrollText, SquareArrowOutUpRight, Wrench, X } from "lucide-react";
 import { RenameChat, RenameSession } from "./rename-session";
 import { ContextMeter } from "./resident-sessions";
 import { SessionGraph } from "./session-graph";
@@ -17,7 +17,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { PromptInput, PromptText } from "./prompt-input";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { AgentMark, StatusPill } from "@/components/deck";
-import { act, ago, refocusApp, shortPath, DISPLAY, displayState, type ClientSession } from "@/lib/client";
+import { act, ago, desktop, refocusApp, shortPath, DISPLAY, displayState, type ClientSession } from "@/lib/client";
 import { agentInfo, type ChatItem } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -25,6 +25,45 @@ type Attachment = { bytes?: number; id: string; url: string; name: string; path?
 type Pending = { id: string; text: string; images: string[]; at: number; sending: boolean };
 
 const drafts = new Map<string, string>();
+
+export function GhosttyButton({taskId, compact=false}: {taskId:string; compact?:boolean}) {
+  const [busy,setBusy]=React.useState(false);
+  const [tabs,setTabs]=React.useState<{id:string;name:string}[]>([]);
+  const open=desktop()?.openTerminal;
+  if (!open) return null;
+  async function focus(choice?:string) {
+    if (!open || busy) return;
+    setBusy(true);
+    try {
+      const result=await open(taskId,choice);
+      setTabs(result.choices ?? []);
+      if (result.error) toast.error(result.error);
+      if (result.local) toast("Original Mac tab. Shift-click Open terminal to chat in the cloud.");
+    } catch { toast.error("Couldn’t open Ghostty. Check Mac Automation permissions."); }
+    finally { setBusy(false); }
+  }
+  return <>
+    <Button variant="ghost" size="sm" className="text-muted-foreground" disabled={busy}
+      aria-label="Open terminal" title="Open in Ghostty · Shift-click for the shared chat"
+      onClick={e=>void focus(e.shiftKey ? "shared" : undefined)}>
+      {busy ? <Loader2 className="size-4 animate-spin"/> : <SquareArrowOutUpRight className="size-4"/>}
+      {!compact && <span className="@max-[640px]/detail:sr-only">Open terminal</span>}
+    </Button>
+    <Dialog open={tabs.length>0} onOpenChange={v=>{if (!v) setTabs([]);}}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>Choose a Ghostty tab</DialogTitle>
+          <DialogDescription>Original tabs stay local. Open the shared chat to continue on your phone.</DialogDescription>
+        </DialogHeader>
+        <div className="max-h-64 overflow-auto">
+          {tabs.map((t,i)=><Button key={t.id} variant="ghost" disabled={busy} className="w-full justify-start"
+            onClick={()=>void focus(t.id)}>{i+1}. <span className="truncate">{t.name}</span> · {t.id.slice(-6)}</Button>)}
+        </div>
+        <DialogFooter><Button disabled={busy} onClick={()=>void focus("shared")}>Open shared chat</Button></DialogFooter>
+      </DialogContent>
+    </Dialog>
+  </>;
+}
 
 export function SessionDetail({
   session: s,
@@ -285,9 +324,12 @@ export function SessionDetail({
               Resume
             </Button>
           )}
-          {shared ? <Button variant="ghost" size="sm" className="text-muted-foreground" onClick={shared.openTools}>
-            <SquareArrowOutUpRight className="size-4" /><span className="@max-[590px]/detail:sr-only">Open terminal</span>
-          </Button> : s.live && (
+          {shared ? <>
+            <Button variant="ghost" size="sm" className="text-muted-foreground" title="Run log" aria-label="Run log" onClick={shared.openTools}>
+              <ScrollText className="size-4" />
+            </Button>
+            <GhosttyButton taskId={s.key}/>
+          </> : s.live && (
             <Tooltip>
               <TooltipTrigger asChild>
                 <span>

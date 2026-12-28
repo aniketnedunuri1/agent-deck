@@ -17,14 +17,15 @@ export function permissionLabel(value: Permissions) {
   ].join(" · ");
 }
 
-export function PermissionFields({ shared, personal, value, change }: {
-  shared?: boolean;
+export function PermissionFields({ defaultEdits, shared, personal, value, change }: {
+  defaultEdits?: boolean; shared?: boolean;
   personal: Personal | null; value: Permissions; change: (permissions: Permissions) => void;
 }) {
   const servers = [...new Set([...(personal?.servers ?? []), ...value.servers])];
   return <fieldset className="grid min-w-0 gap-3 rounded-lg border p-3">
     <legend className="px-1 font-medium">Tools &amp; Permissions</legend>
-    <p className="text-xs leading-relaxed text-muted-foreground">{shared ? "Read only by default. Choose Allow edits in a direct chat to approve a single write."
+    <p className="text-xs leading-relaxed text-muted-foreground">{shared && defaultEdits ? "Direct chats allow project edits by default. Groups, helpers and routines stay read only."
+      : shared ? "Read only by default. Choose Allow edits in a direct chat to approve a single write."
       : personal
       ? "For direct chats only. Groups, helpers and routines run isolated with read-only files and restricted MCP."
       : "This host supports only isolated, read-only Codex runs with restricted MCP."}</p>
@@ -38,7 +39,7 @@ export function PermissionFields({ shared, personal, value, change }: {
         </SelectContent>
       </Select>
       <Label htmlFor="codex-files">File permissions</Label>
-      <Select disabled={!personal} value={value.files} onValueChange={files => change({ ...value, files: files as Permissions["files"] })}>
+      <Select disabled={!personal} value={shared && defaultEdits ? "write" : value.files} onValueChange={files => change({ ...value, files: files as Permissions["files"] })}>
         <SelectTrigger id="codex-files" className="w-full"><SelectValue /></SelectTrigger>
         <SelectContent position="popper">
           <SelectItem value="read">Read only</SelectItem>

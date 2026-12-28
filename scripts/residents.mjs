@@ -37,6 +37,9 @@ export const dataDir = path.resolve(
 );
 
 const shared = sharedRoot();
+// Configured by the private host operator. Legacy clients stay read-only
+// unless they provide their original exact-message approval.
+const defaultEdits = !!shared && process.env.DECK_SHARED_EDITS === "1";
 const leaseMs = 20_000;
 const maxSlots = 10;
 const MiB = 1024 ** 2;
@@ -249,7 +252,7 @@ export function dashboard() {
       }
       cardActivity(db,rows);
       const online=db.prepare("SELECT seen FROM worker").get()?.seen > now-leaseMs;
-      return {rows,projects,partners,online};
+      return {rows,projects,partners,online,defaultEdits};
     },true);
   } finally { db.close(); }
 }
@@ -327,7 +330,7 @@ export function snapshot(thread,requestedProject,controller) {
         }
         if (tasks.some(task=>task.forgeBrief)) forge=forgeRoute(db,thread,project);
       }
-      return {...(shared && {projects:catalog(cloud,shared)}),forge,folderOnly,writeGrant,approvals,project:direct ? project : null,personal:cloud ? null : personalDefaults(), host:hostInfo(), delegations, settings:settings(db), agents, rooms, turns, tasks, facts, online, capacity:{...counts,memoryLimited},
+      return {...(shared && {projects:catalog(cloud,shared),defaultEdits}),forge,folderOnly,writeGrant,approvals,project:direct ? project : null,personal:cloud ? null : personalDefaults(), host:hostInfo(), delegations, settings:settings(db), agents, rooms, turns, tasks, facts, online, capacity:{...counts,memoryLimited},
         expected: pending(db) || process.env.DECK_MANAGED_WORKER === "1"};
     }, true);
   } finally {
@@ -663,6 +666,11 @@ function enqueue(db, thread, members, prompt, source, now, request=randomUUID(),
       check(runner==="native" && scope.files==="write" && !options.writeApproval,"Review workspace permissions.");
       checkWrite(db,agent,project,options.writeGrant,key,scope);
       grantId=options.writeGrant;
+    } else if (options.useDefaultEdits===true) {
+      check(defaultEdits && scope.files==="write" && !retry && options.action==="send" &&
+        options.project===project && options.taskId===taskId && options.expectedRoutes &&
+        source==="user" && agent===thread && profile.provider==="codex" && runner==="exec",
+        "Project access changed. Refresh before sending.");
     } else if (scope.files==="write") {
       const approval = options.writeApproval;
       check(approval?.taskId===taskId && approval.cwd===project && approval.prompt===prompt,
@@ -864,8 +872,10 @@ function apply(db, body, now) {
     if (body.review===true) check(body.prompt,"Describe a task to review.");
     if (body.prompt) {
       const task=db.prepare("SELECT id,reasoning FROM tasks WHERE thread=? AND general=1").get(id);
+      const useDefaultEdits=body.useDefaultEdits===true;
+      check(!useDefaultEdits || (defaultEdits && provider==="codex" && !body.review),"Check the project edit setting.");
       apply(db,{action:"send",thread:id,taskId:task.id,project:body.project,prompt:body.prompt,requestId:randomUUID(),
-        permissions:restricted,runner:"exec",reasoning:task.reasoning,expectedRoutes:[{id,provider,model:""}]},now);
+        useDefaultEdits,permissions:useDefaultEdits ? {...restricted,files:"write"} : restricted,runner:"exec",reasoning:task.reasoning,expectedRoutes:[{id,provider,model:""}]},now);
       if (body.review===true) {
         const builder=db.prepare("SELECT id FROM turns WHERE taskId=? AND local=0 AND status='queued'").get(task.id);
         check(builder,"Choose a task that requires an agent response.");

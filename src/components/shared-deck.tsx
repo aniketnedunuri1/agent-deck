@@ -8,6 +8,7 @@ import type { Partner } from "@/lib/progression";
 import type { SessionSummary, SharedProject } from "@/lib/residents";
 
 export type Dashboard = {
+  defaultEdits?: boolean;
   rows: (SessionSummary & { partnerId?: string; lastMessage?: string; lastRole?: ClientSession['lastRole']; label?: string; startedAt?: number; closed?: boolean; unseen?: number })[];
   projects: SharedProject[];
   partners: Partner[];
@@ -59,8 +60,8 @@ export function SharedTask({ defaultAgent, dashboard, close, refresh, open, curr
     defaultAgent={defaultAgent} installed={["codex","claude"]} sessions={dashboard ? dashboardChats(dashboard) : []}
     initialFolder={projects.find(p => p.folder === current?.project)?.name}
     recentDirs={projects.map(p => p.name)} home="" startTeam={startTeam} onTeam={onTeam} onLaunched={() => {}}
-    shared={{ projects, local, refresh, start: async (project,provider,prompt,review) => {
-      const id = await post({action:"chat", project, provider, prompt, review});
+    shared={{ projects, local, refresh, defaultEdits:dashboard?.defaultEdits, start: async (project,provider,prompt,review,useDefaultEdits) => {
+      const id = await post({action:"chat", project, provider, prompt, review, useDefaultEdits});
       refresh();
       const roster = await deckFetch("/api/residents?view=sessions", {headers:{"x-agent-deck":"1"}, cache:"no-store"});
       const rows: SessionSummary[] = roster.ok ? await roster.json() : [];

@@ -126,6 +126,23 @@ ipcMain.handle("focus-app", () => {
 app.whenReady().then(async () => {
   const remote = sharedOrigin();
   if (remote) {
+    const openTerminal = require("./ghostty.cjs").bridge({
+      store:app.getPath("userData"),home:app.getPath("home"),executable:process.execPath,
+      script:path.join(__dirname,"server","scripts","deck-terminal.mjs"),origin:remote,
+      async roster() {
+        const response=await fetch(ORIGIN+"/api/shared?view=dashboard",{
+          headers:{"x-agent-deck":"1","x-deck-route":"residents"},redirect:"error",signal:AbortSignal.timeout(15000)
+        });
+        if(!response.ok) throw Error("Shared roster unavailable");
+        return (await response.json()).rows;
+      }
+    });
+    ipcMain.handle("open-ghostty",async (event,taskId,choice)=>{
+      if(event.senderFrame?.url!==ORIGIN+"/shared" || typeof taskId!=="string" ||
+          (choice!==undefined && typeof choice!=="string")) return {error:"Invalid terminal request."};
+      try { return await openTerminal(taskId,choice); }
+      catch { return {error:"Couldn’t open Ghostty. Check the Deck connection and macOS Automation permission."}; }
+    });
     const menu = Menu.getApplicationMenu() ?? Menu.buildFromTemplate([{role:"appMenu"},{role:"editMenu"},{role:"viewMenu"},{role:"windowMenu"}]);
     menu.append(new MenuItem({label:"Deck",submenu:[
       {label:"Shared Agent Deck",click:()=>createWindow(remote)},

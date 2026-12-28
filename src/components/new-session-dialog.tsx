@@ -67,7 +67,20 @@ export function NewSessionDialog({
   const local = !shared ? deck?.local : undefined;
   const installed = local?.installed ?? providers;
   const home = local?.home ?? root;
-  const recentDirs = local?.recentDirs ?? roots;
+  // The shared dashboard loads only installed tools. Ask the Mac for its
+  // session folders once per dialog, only when entering standalone mode.
+  const [macRecents, setMacRecents] = React.useState<string[] | null>();
+  const standalone = !!local;
+  React.useEffect(() => {
+    if (!standalone || macRecents !== undefined) return;
+    const controller = new AbortController();
+    fetch("/api/meta", { cache: "no-store", signal: controller.signal })
+      .then(response => response.ok ? response.json() : null)
+      .then(data => setMacRecents(data?.recentDirs ?? null))
+      .catch(() => { if (!controller.signal.aborted) setMacRecents(null); });
+    return () => controller.abort();
+  }, [standalone, macRecents]);
+  const recentDirs = local ? macRecents ?? local.recentDirs : roots;
   const [team, setTeam] = React.useState(startTeam);
   const [mode, setMode] = React.useState<ReviewMode>("auto");
   const [preview, setPreview] = React.useState("");
@@ -79,7 +92,6 @@ export function NewSessionDialog({
   const sharedFolder = React.useState<string>();
   const localFolder = React.useState<string>();
   const [folder, setFolder] = shared ? sharedFolder : localFolder;
-  const [macFolder, setMacFolder] = localFolder;
   const [prompt, setPrompt] = React.useState("");
   // Freeze the suggestion while the user types, even if a different chat becomes active.
   const [history] = React.useState(() => [...sessions].sort((a,b) => b.updatedAt - a.updatedAt));
@@ -107,15 +119,16 @@ export function NewSessionDialog({
   const paired = !!project?.projectId && !!shared?.mac?.grants.includes(project.projectId);
   const canLaunch = (!shared?.routing || execution==="cloud" || (execution==="local" && paired)) && (!shared || !!project) && !!agent && !busy && !picking && !!cwd.trim() &&
     (team ? hasPrompt && !!reviewer && (!!shared || !invalidUrl) : !hasPrompt || takesPrompt);
-  const pickMacFolder = async (start: string, userHome: string) => {
+  const pickMacFolder = async () => {
     setPicking(true);
     try {
+      const start = cwd.trim() || "~";
       // In the desktop app use the native sheet; in a browser, the server shows macOS's picker.
       const d = desktop();
       const picked = d
-        ? await d.pickFolder(start.replace(/^~(?=$|\/)/, userHome))
+        ? await d.pickFolder(start.replace(/^~(?=$|\/)/, home))
         : (await act({ action: "pick-folder", start })).path;
-      if (picked) setMacFolder(shortPath(picked.replace(/\/$/, "") || "/", userHome));
+      if (picked) setFolder(shortPath(picked.replace(/\/$/, "") || "/", home));
     } catch (err) {
       toast.error((err as Error).message);
     } finally {
@@ -127,7 +140,6 @@ export function NewSessionDialog({
     if (host === "local" && deck?.local && !paired) {
       if (!local) setWhere("tab");
       setExecution(undefined);
-      if (!macFolder) void pickMacFolder("~", deck.local.home);
       return;
     }
     setWhere("shared");
@@ -204,9 +216,12 @@ export function NewSessionDialog({
             <div className="flex items-center justify-between">
               <Label htmlFor="cwd">Folder</Label>
               {shared && <button type="button" className="ml-auto mr-2 text-xs font-medium text-primary" onClick={() => add(true)}>New project</button>}
-              {recentDirs.length > 0 && <Select value="" onValueChange={d=>setFolder(shortPath(d,home))}>
+              {(local || recentDirs.length > 0) && <Select key={local ? "mac" : "catalog"} value="" onValueChange={d=>setFolder(shortPath(d,home))}>
                 <SelectTrigger aria-label="Recent folders" className="task-recent"><History/> Recent</SelectTrigger>
                 <SelectContent className="task-options max-w-[min(420px,85vw)]" position="popper" align="end" collisionPadding={12}>
+                  {!recentDirs.length && <SelectItem disabled value="empty">
+                    {macRecents === undefined ? "Loading folders…" : macRecents === null ? "Couldn’t load recent folders" : "No recent folders"}
+                  </SelectItem>}
                   {recentDirs.map(d=><SelectItem key={d} value={d}>
                     <Folder/><span className="break-all">{shortPath(d,home)}</span>
                   </SelectItem>)}
@@ -218,7 +233,7 @@ export function NewSessionDialog({
               <Input id="cwd" list={shared ? "shared-folders" : undefined} autoComplete="off" value={cwd} onChange={e=>setFolder(e.target.value)} placeholder={shared ? "Search connected projects" : "~/Documents/project"} className="h-10 pr-20 pl-9 font-mono md:text-xs"/>
               {shared && <datalist id="shared-folders">{roots.map(name => <option value={name} key={name} />)}</datalist>}
               <button type="button" className="absolute inset-y-1 right-1 rounded-md px-3 text-xs font-medium text-primary hover:bg-accent"
-                onClick={() => shared ? add(true) : void pickMacFolder(cwd.trim() || "~", home)} disabled={picking || busy}>Browse</button>
+                onClick={() => shared ? add(true) : void pickMacFolder()} disabled={picking || busy}>Browse</button>
             </div>
             {shared && !project && cwd && <p className="text-xs text-muted-foreground">Choose a connected folder or use Browse to add one.</p>}
             {local && <p className="text-xs text-muted-foreground">This session stays on your Mac and won’t appear on your phone.</p>}

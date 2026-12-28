@@ -52,6 +52,7 @@ try {
     const page=await browser.newPage({viewport:{width:1280,height:812},serviceWorkers:"block"});
     page.setDefaultTimeout(10000);
     const writes=[];
+    let recentRequests=0;
     const projects=["Unpaired","Paired"].map(name=>({name,folder:"/srv/"+name,projectId:name}));
     await page.route("**/*",route=>{
       const req=route.request();
@@ -64,9 +65,11 @@ try {
       if (url.pathname==="/api/shared") return route.fulfill({json:{
         projects,rows:[],partners:[],online:true,routing:true,mac:{grants:["Paired"],capabilities:[]},
       }});
-      if (url.pathname==="/api/meta") return route.fulfill({json:{
-        home:"/Users/test",recentDirs:[],installed:["codex"],ghostty:"ok",
-      }});
+      if (url.pathname==="/api/meta") {
+        const recentDirs=url.search ? [] : ["/Users/test/Recent Project"];
+        if (!url.search) recentRequests++;
+        return route.fulfill({json:{home:"/Users/test",recentDirs,installed:["codex"],ghostty:"ok"}});
+      }
       return route.continue();
     });
     await page.addInitScript(()=>{
@@ -89,25 +92,38 @@ try {
     await button("Cloud").click();
     await cwd.fill("Unpaired");
     await prompt.fill("Local draft");
+    assert.equal(recentRequests,0);
     await button("Local").click();
     await page.getByText(/This session stays on your Mac/).waitFor();
+    assert.deepEqual(await page.evaluate(()=>window.picks),[]);
     assert.equal(await cwd.inputValue(),"");
     const run=page.getByRole("button",{name:/Run task/});
     assert.ok(await run.isDisabled());
     await button("Browse").click();
+    assert.ok(await run.isDisabled());
+    await button("Browse").click();
     assert.equal(await cwd.inputValue(),"~/My Project");
+    const recent=page.getByLabel("Recent folders");
+    await recent.click();
+    await page.getByRole("option",{name:"~/Recent Project"}).click();
+    assert.equal(await cwd.inputValue(),"~/Recent Project");
     await button("Cloud").click();
     assert.equal(await cwd.inputValue(),"Unpaired");
+    await recent.click();
+    await page.getByRole("option",{name:"Unpaired"}).waitFor();
+    assert.equal(await page.getByRole("option",{name:"~/Recent Project"}).count(),0);
+    await page.keyboard.press("Escape");
     await button("Local").click();
-    assert.equal(await cwd.inputValue(),"~/My Project");
+    assert.equal(await cwd.inputValue(),"~/Recent Project");
+    assert.equal(recentRequests,1);
     assert.equal(await prompt.inputValue(),"Local draft");
     assert.deepEqual(await page.evaluate(()=>window.picks),["/Users/test","/Users/test"]);
     assert.deepEqual(writes,[]);
     await run.click();
     await cwd.waitFor({state:"detached"});
-    assert.deepEqual(writes,[["/api/actions",{action:"launch",agent:"codex",cwd:"~/My Project",prompt:"Local draft",where:"tab"}]]);
+    assert.deepEqual(writes,[["/api/actions",{action:"launch",agent:"codex",cwd:"~/Recent Project",prompt:"Local draft",where:"tab"}]]);
     await page.close();
-    console.log("Mac picker, paired chat, cancellation, switching and local-only launch passed");
+    console.log("Mac Recent folders, picker, paired chat, cancellation, switching and local-only launch passed");
   }
   for (const width of [1280,375]) {
     const page=await browser.newPage({viewport:{width,height:812},serviceWorkers:"block"});

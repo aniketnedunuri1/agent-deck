@@ -1,3 +1,4 @@
+import { cloudWrite } from "./resident-cloud.mjs";
 import { lstatSync } from "node:fs";
 import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
 import os from "node:os";
@@ -31,7 +32,7 @@ function checkpoint(turn, task) {
 
 // Portable context is reconstructed on every invocation. Never resume a CLI
 // session across model changes or reuse a private session in a room.
-function context({ agent, turn, history, agentNames = {}, task, facts = [], canProposeForge, canProposePlan }) {
+function context({ agent, turn, history, agentNames = {}, task, facts = [], sharedProject, canProposeForge, canProposePlan }) {
   const group = turn.thread !== agent.id;
   const saved = checkpoint(turn, task);
   const references = group ? [] : facts.filter(fact => fact.thread === turn.thread)
@@ -58,6 +59,8 @@ function context({ agent, turn, history, agentNames = {}, task, facts = [], canP
     turn.provider === "compatible" ? "You have no tools or live filesystem access."
       : agent.permissions?.mac
       ? "This message uses the operator's personal Codex filesystem and network profile. Work within the requested scope. Respect the sandbox and approval decisions. Never inspect credentials, change permissions, publish, install software or contact others without explicit authorization."
+      : sharedProject && agent.permissions?.files==="write"
+      ? "Edit only the selected shared project in place. Preserve existing work. Check your changes. Do not commit, push, publish, deploy or contact external services."
       : agent.permissions?.files === "write"
       ? "Edit and test only inside this task worktree. Report checks and results. Do not commit, push, publish, deploy, delegate or access external services."
       : "Only inspect the selected workspace read-only. Never modify files, contact external services, delegate or start other agents. If blocked, explain the specific access needed. A plan in chat does not create a Mission.",
@@ -141,7 +144,10 @@ export async function runTurn(input) {
   if (turn.provider !== "codex" || turn.thread !== agent.id || turn.source !== "user" || process.env.DECK_WORKSPACE ||
       typeof input.verifyLaunch !== "function") {
     if (native) throw Error("Native sessions require a local direct task.");
-    verifyPermissions(scope);
+    if (input.sharedProject && scope.files==="write" && input.verifyLaunch) {
+      cloudWrite(agent,turn);
+      input.verifyLaunch();
+    } else verifyPermissions(scope);
   }
   if (scope.mac && !native) throw Error("Mac access requires a local Native session.");
   if (native && !input.native) throw Error("Missing native task binding.");

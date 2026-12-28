@@ -88,7 +88,7 @@ function TaskTools({ data, task, busy, save, draftPlan }: Controls & { data: Sna
   if (!agent) return null;
   const pending = data.turns.some(t => t.taskId === task.id && (t.status === "running" || t.status === "queued"));
   const allowDelegate = data.project === agent.folder && !data.delegations.some(d => d.childTaskId === task.id)
-    && data.agents.some(a => a.id !== agent.id && a.folder === agent.folder);
+    && data.agents.some(a => !a.chat && a.id !== agent.id && a.folder === agent.folder);
   const intervene = data.project && task.control?.state === "agent";
   const fresh = agent.runner === "native" && !!task.native;
   if (!draftPlan && !allowDelegate && !task.worktree && !fresh && !intervene && !tool) return null;

@@ -98,7 +98,7 @@ export function DelegateForm({ agent, task, data, busy, save, close }: Omit<Prop
   // Keep the approved provider and model fixed even if a second tab changes a profile.
   const [helpers, setHelpers] = useState<Resident[]>([]);
   const attempt = useRef<{ payload: string; requestId: string } | null>(null);
-  const candidates = data.agents.filter(a => a.id !== agent.id && a.folder === agent.folder);
+  const candidates = data.agents.filter(a => !a.chat && a.id !== agent.id && a.folder === agent.folder);
   const slots = 3 - active.length;
   const pending = (id: string) => active.some(d => d.childThread === id);
   const stale = helpers.some(h => !candidates.some(a => a.id === h.id && a.provider === h.provider && a.model === h.model));

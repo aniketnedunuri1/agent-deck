@@ -1,0 +1,42 @@
+# One private Agent Deck
+
+Open the same private HTTPS address on the Mac and phone. In the project picker, choose an existing folder or use **New project**. Start a **New chat** or pick any persistent agent. **Recent chats** opens the exact saved task, including its project, on either device. Selecting another project for a persistent agent keeps its instructions and opens that project's own tasks and facts. Private notes and routines stay with its primary project.
+
+The server owns the files, queue and history. An import is a one-time move into this workflow. The original Mac folder stays untouched and later local edits are not synchronized. Use the shared Deck for ongoing work. Browser imports accept up to 10,000 files and 48 MiB of content, skip common secret paths, build outputs and .gitignore matches, and omit Git history, symlinks, modes and empty directories. Check the file list for sensitive material. For larger projects or a full checkout, place a trusted server-side folder directly under the catalog before opening Deck. Use a unique, permanent name of up to 80 characters. Do not replace it with a different project.
+
+Codex starts read-only. **Allow edits** opens a review for one message. Approval lets that run edit files in the shared folder. Edits can be visible even if the run stops or fails. Keep backups. Writes wait for other work on the project. Groups, helpers and routines remain read-only. Claude requires its own installed, authenticated CLI on the worker. Compatible endpoints are chat only.
+
+Closing either client leaves the supervised worker running. A new turn uses the task checkpoint, saved facts and recent replies. Drafts stay on the device. The worker checks schedules and recovers pending jobs on restart. An interrupted attempt requires review before retry. Existing Mac terminal processes, local native sessions, desktop tools and Missions still require the Mac. Use **Deck → Mac tools and local history** for those.
+
+## Enable on one existing private host
+
+1. Follow the [supervised worker guide](README.md#supervised-outbound-worker) with Node 24. Drain the queue, stop both services and back up SQLite, project files and service configuration. Keep the original canonical `DECK_WORKSPACE` and `DECK_RESIDENTS_DIR` paths. Changing the former selects a different database. If upgrading a prototype with a separate working folder, mount the authoritative folder at the original path for the worker and remove any per-task routing override. Never replace an existing checkout without reviewing differences.
+2. Use a dedicated, persistent sibling directory outside the app, credentials, queue and default workspace. For the sample accounts use `install -d -o deck -g deck-runner -m 2750 /srv/deck-projects`. Ensure the web account can create files with the runner group (use an inherited setgid group and membership in a dedicated shared project group for both accounts). The runner needs traversal of the catalog and read/write inside individual project folders only. Do not grant the web process access to the runner's home. Give the worker write access to the primary checkout if edits are wanted there.
+3. Use the same environment in **both** systemd units, including the outbound flag on the runner. Set the optional display name on the web service. The web service uses the original authenticated loopback configuration.
+
+```ini
+[Service]
+Environment=DECK_OUTBOUND_WORKER=1 DECK_PROJECTS_DIR=/srv/deck-projects
+Environment="DECK_PROJECT_NAME=Main"
+```
+
+For the sample worker use a drop-in to replace the original read-only checkout mount with the intended writable directories. Keep ProtectSystem, private credentials and the separate accounts. The worker entry point is `scripts/resident-outbound.mjs`.
+
+```ini
+[Service]
+ReadOnlyPaths=
+ReadWritePaths=/srv/project /srv/deck-projects
+```
+
+4. Build from a clean release directory on Linux, copy static assets and public files into the standalone bundle, reload systemd and start the web and worker units. Serve only through the private identity proxy. Verify unauthenticated requests fail, both clients show the same roster and the worker reports online. Shared mode disables the old web-account tmux API. Replace previous dashboard shortcuts with the canonical origin. Back up all project directories along with SQLite. To roll back, drain and stop both units, retain any new data separately, and restore the release, mounts, service config and matching backup together.
+5. On the Mac place the private HTTPS origin alone in `~/Library/Application Support/Agent Deck/shared-url` or launch with `DECK_SHARED_URL`. Relaunch the updated app. The shared window has no desktop preload. The phone uses the same URL through Tailscale. A connection failure never switches to a separate local queue.
+
+## Optional one-time history import
+
+Use only after permission to transfer the selected private conversations. Use the current database schema, stop writes and schedules at the source, and back up both installations first. Use private files outside project and release directories.
+
+- Map each selected canonical Mac project path to its exact cloud display name in a JSON object. Include the primary project of each selected agent. Run `node scripts/shared-history.mjs export MAC_DB PROJECT_MAP OUTPUT`. This includes direct task prompts, answers, notes, roles, progress and facts. Review the private output before transfer. It may contain sensitive conversation text.
+- Transfer only the approved bundle over a private channel. Explicitly map existing Mac agent IDs to matching cloud IDs in a second JSON object, or use `{}` for new agents. With both cloud services stopped, run `node scripts/shared-history.mjs import BUNDLE AGENT_PAIRS` as the web account with its environment. Import once per source agent with all desired projects. Repeating the import skips that agent. The import preserves the existing cloud profile and adds missing notes. The Mac General conversation becomes a separate task when cloud General already exists.
+- Check the imported tasks and facts before restarting, then remove temporary export files. Credentials, grants, native threads, worktrees, rooms, live terminal sessions and schedules are excluded. Recreate desired routines once on the shared host. Never leave the same routine running in two places.
+
+Run `npm run test:agents` and, after `npm run build`, `npm run test:shared` with Chrome or CHROME_BIN. The latter uses separate desktop and mobile browser contexts, an isolated database and a simulated provider.

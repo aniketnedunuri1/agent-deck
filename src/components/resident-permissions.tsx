@@ -82,14 +82,27 @@ export type Review = {
   task: Task; route: string; desktopId?: string;
 };
 
-export function WriteReview({ review, busy, cancel, approve, trustAgent }: {
-  review: Review; busy: boolean; cancel: () => void; approve: (remember?: boolean, extras?: Pick<Permissions, "desktop" | "direct">) => void; trustAgent?: string;
+export function WriteReview({ sharedName, review, busy, cancel, approve, trustAgent }: {
+  sharedName?: string; review: Review; busy: boolean; cancel: () => void; approve: (remember?: boolean, extras?: Pick<Permissions, "desktop" | "direct">) => void; trustAgent?: string;
 }) {
   const { task, route, operation } = review;
   const approval = operation.writeApproval;
   const fixed = operation.action === "retry" || !!task.native;
   const [tools, setTools] = React.useState(!!(operation.permissions.desktop || task.native?.desktop));
   const [direct, setDirect] = React.useState(!!(operation.permissions.direct || task.native?.direct));
+  if (sharedName) return <Dialog open onOpenChange={open => { if (!open && !busy) cancel(); }}>
+    <DialogContent className="sm:max-w-md">
+      <DialogHeader>
+        <DialogTitle>Allow edits in {sharedName}?</DialogTitle>
+        <DialogDescription>For this message, Codex can change or delete shared files and run tests. Both devices will see the changes.</DialogDescription>
+      </DialogHeader>
+      <p className="max-h-[35dvh] overflow-auto rounded-lg bg-muted p-3 text-sm whitespace-pre-wrap wrap-anywhere">{approval.prompt}</p>
+      <DialogFooter>
+        <Button variant="ghost" disabled={busy} onClick={cancel}>Cancel</Button>
+        <Button disabled={busy} onClick={() => approve()}>Approve and run</Button>
+      </DialogFooter>
+    </DialogContent>
+  </Dialog>;
   if (approval.mac) return <Dialog open onOpenChange={open => { if (!open && !busy) cancel(); }}>
     <DialogContent className="max-h-[92dvh] overflow-y-auto sm:max-w-md">
       <DialogHeader>

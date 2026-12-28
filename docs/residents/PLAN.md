@@ -108,6 +108,12 @@ Implemented on `feature/resident-permissions` from `a200706` after PR #11. See t
 
 ### Step 7 — Verify an always-on private host
 
+**Shared Deck handoff, 2026-12-27.** [Shared mode](SHARED.md) gives the Mac and phone one private server, one project catalog and the same queue for regular chats and persistent agents. The worker validates project selection independently and serializes reviewed edits. The original workspace key preserves existing cloud history. The optional offline import moves settled direct chats, checkpoints, agent notes and facts without copying local grants or scheduling duplicate work.
+
+The private host already runs a previous release with a separate dashboard and custom routing. This revision needs operator approval before live rollout or transfer of Mac data. Preserve its existing writable files and queue, retire the custom worker override and point both clients at the same private origin. Validate the real phone, sleep, recovery, backups and provider authentication after rollout. The checks below remain live acceptance criteria.
+
+Isolated checks passed on Node 24 with simulated providers. Ran npm run test:agents (220 tests), npm test, TypeScript, targeted ESLint, the production build, both browser suites and the Mac build with --no-install. The shared browser check imported a sample folder, reopened a regular conversation at 375 pixels, reviewed a write and resumed a new persistent task at 1280 pixels. The production build retains existing dynamic tracing warnings. No live model call or deployment was used for these checks.
+
 - [ ] Select a private host and persistent disk with the operator. After deployment approval, configure the [two supervised services](README.md#supervised-outbound-worker), private access and backups.
 - [ ] Start independent jobs, close the browser and let the Mac sleep. Check progress and review results from a phone and laptop.
 - [ ] Test a real host reboot, network loss, credential revocation and duplicate delivery. Verify saved tasks survive, uncertain runs require manual retry and no job runs twice. Record recovery evidence and remaining limitations.

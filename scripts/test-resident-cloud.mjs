@@ -1,0 +1,142 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { cloudWrite, createProject } from "./resident-cloud.mjs";
+import { restricted } from "./resident-permissions.mjs";
+
+const write={...restricted,files:"write"};
+const result={answer:"blue",error:"",durationMs:100,inputTokens:1,outputTokens:1};
+
+async function fixture(t) {
+  const root=realpathSync(mkdtempSync(join(tmpdir(),"deck-shared-")));
+  const dir=name=>{const folder=join(root,name);mkdirSync(folder);return folder;};
+  const before=process.env;
+  t.after(()=>{process.env=before;rmSync(root,{recursive:true,force:true});});
+  const primary=dir("Primary"), projects=dir("projects"), state=dir("state");
+  process.env={DECK_WORKSPACE:primary,DECK_PROJECTS_DIR:projects,DECK_RESIDENTS_DIR:state,
+    DECK_OUTBOUND_WORKER:"1",DECK_MANAGED_WORKER:"1"};
+  const load=()=>import("./residents.mjs?"+randomUUID());
+  const api=await load();
+  const second=createProject("Project B",[]);
+  const agent=api.mutate({action:"create",profile:{name:"Any name",provider:"codex",model:"",
+    folder:primary,memory:"private",instructions:"role",routine:"",intervalMinutes:0}});
+  api.mutate({action:"addProject",thread:agent,folder:second});
+  const chat=api.mutate({action:"chat",provider:"codex",project:second});
+  const send=(thread,project,extra={})=>{
+    const taskId=api.snapshot(thread,project).tasks[0].id;
+    api.mutate({action:"send",thread,project,taskId,requestId:randomUUID(),prompt:"Review",...extra});
+  };
+  const owner=randomUUID();
+  let now=Date.now(),sequence=0;
+  const poll=(jobs=[])=>api.exchangeWorker({owner,sequence:++sequence,jobs,availableMemory:2**33,workspace:primary,projectsRoot:projects},now+=1100).work;
+  return {...api,load,agent,chat,primary,second,projects,state,send,poll};
+}
+
+test("a new agent, a regular chat and two projects retain independent context after reopening the deck",async t=>{
+  const {agent,chat,primary,second,send,poll,mutate,load}=await fixture(t);
+  send(agent,second);
+  send(chat,second);
+  const jobs=poll();
+  assert.equal(jobs.length,2);
+  for (const job of jobs) {
+    assert.equal(job.agent.folder,second);
+    assert.equal(job.agent.memory,"");
+  }
+  assert.ok(jobs[1].agent.chat);
+  poll(jobs.map(({turn})=>({id:turn.id,result})));
+  mutate({action:"remember",thread:agent,project:second,sourceTurnId:jobs[0].turn.id,text:"Color"});
+  const reopened=await load();
+  assert.equal(reopened.snapshot(agent,second).facts[0].text,"Color");
+  assert.equal(reopened.snapshot(chat,second).facts.length,0);
+  assert.equal(reopened.snapshot(agent,primary).turns.length,0);
+  send(agent,primary);
+  const [work]=poll();
+  assert.equal(work.agent.memory,"private");
+  assert.deepEqual(work.facts,[]);
+  assert.deepEqual(work.history,[]);
+});
+
+test("cloud writes require matching approval and serialize access across agent types",async t=>{
+  const {snapshot,agent,chat,second,primary,send,poll}=await fixture(t);
+  const taskId=snapshot(agent,second).tasks[0].id;
+  const approval={taskId,cwd:second,prompt:"Review"};
+  for(const change of [{taskId:"wrong"},{cwd:primary},{prompt:"Other"},{remember:true}]) {
+    assert.throws(()=>send(agent,second,{permissions:write,writeApproval:{...approval,...change}}));
+  }
+  assert.throws(()=>send(agent,second,{permissions:write}));
+  send(agent,second,{permissions:write,writeApproval:approval});
+  send(chat,second);
+  const work=poll();
+  assert.equal(work.length,1);
+  const [job]=work;
+  cloudWrite(job.agent,job.turn);
+  for(const change of [{source:"routine"},{thread:"other"},{provider:"claude"},{runner:"native"},{permissions:restricted}])
+    assert.throws(()=>cloudWrite(job.agent,{...job.turn,...change}));
+  const [next]=poll([{id:job.turn.id,result}]);
+  assert.equal(next.turn.agent,chat);
+  assert.equal(next.turn.permissions.files,"read");
+});
+
+test("uploads, re-grants and queued jobs reject escapes, replacement links and unapproved folders",async t=>{
+  const {snapshot,agent,second,state,projects,send,poll,mutate}=await fixture(t);
+  for (const path of ["../escape","app/../../data","app/.env","app/.codex/config.toml","a/./b","a\\b"]) {
+    assert.throws(()=>createProject("Example",[{path,content:""}]));
+  }
+  assert.throws(()=>createProject("Project B",[]));
+  assert.throws(()=>createProject("../escape",[]));
+  const link=join(projects,"Alias");
+  symlinkSync(state,link);
+  for(const folder of [link,state,projects,join(projects,"..","state")]) {
+    assert.throws(()=>mutate({action:"addProject",thread:agent,folder}));
+    assert.throws(()=>mutate({action:"chat",project:folder,provider:"codex"}));
+  }
+  send(agent,second);
+  renameSync(second,second+" old");
+  symlinkSync(state,second);
+  assert.deepEqual(poll(),[]);
+  assert.equal(snapshot(agent,second).turns[0].status,"failed");
+});
+
+test("an offline Mac import preserves task context without exporting permissions or replaying jobs",async t=>{
+  const {snapshot,agent,primary,second,send,poll,mutate,dataDir}=await fixture(t);
+  const {exportHistory,importHistory}=await import("./shared-history.mjs");
+  const {DatabaseSync}=await import("node:sqlite");
+  const file=join(dataDir,"state.sqlite");
+  const mapping={[primary]:"Primary",[second]:"Project B"};
+  send(agent,primary);
+  assert.throws(()=>exportHistory(file,mapping),/pending/);
+  const [job]=poll();
+  poll([{id:job.turn.id,result}]);
+  mutate({action:"remember",thread:agent,project:primary,sourceTurnId:job.turn.id,text:"Color"});
+  const bundle=exportHistory(file,mapping);
+  assert.ok(!JSON.stringify(bundle).includes(primary));
+  assert.ok(!JSON.stringify(bundle).includes("permissions"));
+  const original=process.env;
+  const state=join(original.DECK_RESIDENTS_DIR,"destination");
+  mkdirSync(state);
+  process.env={...original,DECK_RESIDENTS_DIR:state};
+  try {
+    const cloud=await import("./residents.mjs?"+randomUUID());
+    const target=cloud.mutate({action:"create",profile:{name:"Any name",provider:"codex",model:"",
+      folder:primary,memory:"cloud",instructions:"role",routine:"",intervalMinutes:0}});
+    const projects=cloud.snapshot().projects;
+    const db=new DatabaseSync(join(cloud.dataDir,"state.sqlite"));
+    try {
+      assert.throws(()=>importHistory(db,bundle,projects),/pair/i);
+      const pairs={[agent]:target};
+      assert.equal(importHistory(db,bundle,projects,pairs),3);
+      assert.equal(importHistory(db,bundle,projects,pairs),0);
+    } finally {db.close();}
+    const view=cloud.snapshot(target,primary);
+    assert.equal(view.agents.length,2);
+    assert.equal(view.agents[0].memory,"cloud\n\nprivate");
+    assert.equal(view.facts[0].text,"Color");
+    assert.equal(view.turns[0].id,snapshot(agent,primary).turns[0].id);
+    assert.equal(view.tasks.length,2);
+    assert.equal(view.capacity.queued,0);
+    assert.equal(view.tasks[1].latestTurnId,job.turn.id);
+  } finally {process.env=original;}
+});

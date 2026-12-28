@@ -1,3 +1,4 @@
+import { cloudFolder, cloudWrite, sharedRoot } from "./resident-cloud.mjs";
 import { verifyPermissions } from "./resident-permissions.mjs";
 // Supervised private-host runner. Only the web service opens the queue.
 import { randomUUID } from "node:crypto";
@@ -21,14 +22,18 @@ function configuration(env) {
   const workspace = realpathSync(folder);
   const token = file === undefined ? env.DECK_WORKER_TOKEN : workerToken(file,workspace);
   if (!/^[a-zA-Z0-9_-]{43,128}$/.test(token || "")) throw Error("Missing or invalid worker credential.");
-  return { url: origin + "/api/residents/worker", token, workspace, folder };
+  return { url: origin + "/api/residents/worker", token, workspace, folder, root:sharedRoot(env) };
 }
 
 function checkWork({ agent, turn, task }, config) {
   if ([agent,turn].some(item=>(item?.runner ?? "exec")!=="exec")) throw Error("Invalid outbound runner.");
-  verifyPermissions(agent?.permissions);
-  verifyPermissions(turn?.permissions);
-  if (agent?.folder !== config.workspace || realpathSync(config.folder) !== config.workspace ||
+  if (config.root && turn?.permissions?.files==="write") cloudWrite(agent,turn);
+  else {
+    verifyPermissions(agent?.permissions);
+    verifyPermissions(turn?.permissions);
+  }
+  if (config.root) cloudFolder(agent.folder,config.workspace,config.root);
+  if ((!config.root && agent?.folder !== config.workspace) || realpathSync(config.folder) !== config.workspace ||
       realpathSync(config.workspace) !== config.workspace || !statSync(config.workspace).isDirectory()) {
     throw Error("Worker workspace mismatch.");
   }
@@ -63,7 +68,7 @@ export async function runOutbound({
     // Activity or results can arrive while fetch is pending. Only retire results
     // included in this exact request, after a matching acknowledgement.
     const jobs = Array.from(active, ([id,{activity,result}]) => ({id,activity,result}));
-    const body = JSON.stringify({owner,sequence:++sequence,workspace:config.workspace,...memorySample(availableMemory()),jobs});
+    const body = JSON.stringify({owner,sequence:++sequence,workspace:config.workspace,projectsRoot:config.root,...memorySample(availableMemory()),jobs});
     const timeout = AbortSignal.timeout(Math.min(4000,timeLeft()));
     const sentAt = now();
     let response, data;
@@ -97,7 +102,9 @@ export async function runOutbound({
       started.add(id);
       if (started.size > 4096) started.delete(started.values().next().value);
       active.set(id,job);
-      job.done = executeTurn(work,job.controller,runTurn,now,activity=>{
+      const execute = config.root ? input=>runTurn({...input, sharedProject:true,
+        verifyLaunch:()=>checkWork(work,config)}) : runTurn;
+      job.done = executeTurn(work,job.controller,execute,now,activity=>{
         job.activity = (job.activity+"\n"+activity).slice(-1500);
       }).then(result=>{job.result=result;});
     }

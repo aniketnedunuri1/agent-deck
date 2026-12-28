@@ -36,6 +36,7 @@ export type Profile = {
 
 export type FolderAccess = { folder: string; files: "read" | "write"; internet: boolean; verify: boolean; revision: number };
 export type Resident = Profile & {
+  chat?: boolean;
   access?: FolderAccess[];
   projects: string[];
   id: string;
@@ -157,7 +158,9 @@ export type Delegation = {
   status: Turn["status"];
   activity: string;
 };
+export type SharedProject = { name: string; folder: string };
 export type Snapshot = {
+  projects?: SharedProject[];
   forge: ForgeRoute | null;
   folderOnly: boolean;
   writeGrant: string | null;
@@ -178,6 +181,7 @@ export type Snapshot = {
 };
 type ExpectedRoute = Pick<Profile, "folder" | "provider" | "model" | "runner" | "permissions">;
 export type Action =
+  | { action: "chat"; provider: "codex" | "claude"; project: string }
   | { action: "folderAccess"; thread: string; access: FolderAccess }
   | { action: "coordinate"; decision: "approve" | "pause" | "resume" | "cancel" | "save"; thread: string; taskId: string;
       project: string; source: string; controlRevision?: number; revision?: number; request?: string; plan?: Proposal;

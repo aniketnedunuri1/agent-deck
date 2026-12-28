@@ -1,5 +1,6 @@
 // Agent Deck desktop shell: runs the bundled Next.js server on loopback and shows it in a window.
-const { app, BrowserWindow, dialog, ipcMain, shell, utilityProcess, nativeTheme } = require("electron");
+const { app, BrowserWindow, Menu, MenuItem, dialog, ipcMain, shell, utilityProcess, nativeTheme } = require("electron");
+const fs = require("node:fs");
 const path = require("node:path");
 const net = require("node:net");
 
@@ -10,7 +11,7 @@ let win;
 
 if (!app.requestSingleInstanceLock()) app.quit();
 app.on("second-instance", () => {
-  if (win) {
+  if (win && !win.isDestroyed()) {
     if (win.isMinimized()) win.restore();
     win.focus();
   }
@@ -36,34 +37,63 @@ async function startServer() {
   }
 }
 
-async function createWindow() {
+function sharedOrigin() {
+  const file = path.join(app.getPath("userData"), "shared-url");
+  const raw = process.env.DECK_SHARED_URL || (fs.existsSync(file) && fs.readFileSync(file,"utf8").trim());
+  if (!raw) return;
+  const url = new URL(raw);
+  if (url.protocol !== "https:" || url.href !== url.origin + "/" || !url.hostname.endsWith(".ts.net"))
+    throw Error("Use the private Tailscale HTTPS origin for Agent Deck.");
+  return url.origin;
+}
+
+async function createWindow(remote) {
+  const origin = remote || ORIGIN;
   win = new BrowserWindow({
     width: 1360,
     height: 860,
     minWidth: 900,
     minHeight: 560,
     title: "Agent Deck",
-    titleBarStyle: "hiddenInset",
-    trafficLightPosition: { x: 14, y: 14 },
+    ...(!remote && {titleBarStyle:"hiddenInset", trafficLightPosition:{x:14, y:14}}),
     backgroundColor: nativeTheme.shouldUseDarkColors ? "#191919" : "#ffffff",
-    webPreferences: { contextIsolation: true, sandbox: true, preload: path.join(__dirname, "preload.cjs") },
+    webPreferences: { contextIsolation: true, sandbox: true, ...(remote ? {partition:"persist:shared-deck"} : {preload:path.join(__dirname,"preload.cjs")}) },
   });
   // Links in transcripts open in the default browser, never inside the app.
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:/.test(url)) shell.openExternal(url);
     return { action: "deny" };
   });
-  win.webContents.on("will-navigate", (e, url) => {
-    if (!url.startsWith(ORIGIN)) {
+  const window = win;
+  window.on("focus", () => { win = window; });
+  if (remote) {
+    window.webContents.session.setPermissionRequestHandler((_web, _permission, callback) => callback(false));
+    window.webContents.on("will-redirect", (event, url) => {
+      if (new URL(url).origin !== origin) event.preventDefault();
+    });
+  }
+  window.webContents.on("will-navigate", (e, url) => {
+    if (new URL(url).origin !== origin) {
       e.preventDefault();
       if (/^https?:/.test(url)) shell.openExternal(url);
     }
   });
-  await win.loadURL(ORIGIN);
+  while (!window.isDestroyed()) {
+    try { await window.loadURL(origin); return; }
+    catch (error) {
+      if (!remote || window.isDestroyed()) throw error;
+      const {response} = await dialog.showMessageBox(window, {
+        message:"Can’t reach your shared Agent Deck", detail:"Check Tailscale and your connection. Your work stays on the server.",
+        buttons:["Retry","Close"],cancelId:1,
+      });
+      if (response) { window.close(); return; }
+    }
+  }
 }
 
 // Native "choose folder" sheet for the new-session dialog.
 ipcMain.handle("pick-folder", async (e, defaultPath) => {
+  if (!e.senderFrame || new URL(e.senderFrame.url).origin !== ORIGIN) return null;
   const parent = BrowserWindow.fromWebContents(e.sender);
   const r = await dialog.showOpenDialog(parent, {
     title: "Choose a folder",
@@ -76,16 +106,24 @@ ipcMain.handle("pick-folder", async (e, defaultPath) => {
 
 // Bring Agent Deck back in front after a Ghostty tab is opened behind the scenes.
 ipcMain.handle("focus-app", () => {
-  if (!win) return;
+  if (!win || win.isDestroyed()) return;
   if (win.isMinimized()) win.restore();
   app.focus({ steal: true });
   win.focus();
 });
 
 app.whenReady().then(async () => {
-  await startServer();
-  await createWindow();
-  app.on("activate", () => BrowserWindow.getAllWindows().length === 0 && createWindow());
+  const remote = sharedOrigin();
+  if (remote) {
+    const menu = Menu.getApplicationMenu() ?? Menu.buildFromTemplate([{role:"appMenu"},{role:"editMenu"},{role:"viewMenu"},{role:"windowMenu"}]);
+    menu.append(new MenuItem({label:"Deck",submenu:[
+      {label:"Shared Agent Deck",click:()=>createWindow(remote)},
+      {label:"Mac tools and local history",click:async()=>{await startServer(); await createWindow();}},
+    ]}));
+    Menu.setApplicationMenu(menu);
+  } else await startServer();
+  await createWindow(remote);
+  app.on("activate", () => BrowserWindow.getAllWindows().length === 0 && createWindow(remote));
 });
 
 app.on("window-all-closed", () => app.quit());

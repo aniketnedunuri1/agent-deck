@@ -1,5 +1,6 @@
 // Single-host queue. Provider execution stays in the worker process.
 // Start "node scripts/residents.mjs worker" to run jobs independently.
+import { catalog, cloudFolder, sharedRoot } from "./resident-cloud.mjs";
 import { randomUUID, createHash } from "node:crypto";
 import { mkdirSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
@@ -33,6 +34,7 @@ export const dataDir = path.resolve(
   cloud ? "cloud-" + createHash("sha256").update(cloud).digest("hex") : "local"
 );
 
+const shared = sharedRoot();
 const leaseMs = 20_000;
 const maxSlots = 10;
 const MiB = 1024 ** 2;
@@ -266,7 +268,7 @@ export function snapshot(thread,requestedProject,controller) {
         }
         if (tasks.some(task=>task.forgeBrief)) forge=forgeRoute(db,thread,project);
       }
-      return {forge,folderOnly,writeGrant,approvals,project:direct ? project : null,personal:cloud ? null : personalDefaults(), host:hostInfo(), delegations, settings:settings(db), agents, rooms, turns, tasks, facts, online, capacity:{...counts,memoryLimited},
+      return {...(shared && {projects:catalog(cloud,shared)}),forge,folderOnly,writeGrant,approvals,project:direct ? project : null,personal:cloud ? null : personalDefaults(), host:hostInfo(), delegations, settings:settings(db), agents, rooms, turns, tasks, facts, online, capacity:{...counts,memoryLimited},
         expected: pending(db) || process.env.DECK_MANAGED_WORKER === "1"};
     }, true);
   } finally {
@@ -303,7 +305,7 @@ function profile(input, id, previousLimit=null) {
   const instructions = field(input.instructions,"instructions",16_000);
   const memory = field(input.memory,"memory",16_000);
   const routine = field(input.routine,"routine",4_000,!!intervalMinutes);
-  let folder = cloud || field(input.folder,"folder",4096);
+  let folder = shared ? cloudFolder(input.folder || cloud,cloud,shared) : cloud || field(input.folder,"folder",4096);
   if (!folder) {
     folder = managedWorkspace(dataDir,id);
   }
@@ -352,7 +354,14 @@ function forgeRoute(db,thread,project) {
 
 // Generic helpers remain restricted. Forge can only use its own reviewed
 // native route, even on a later follow-up, retry or worker restart.
-function effective(db, profile, thread, agent, source, taskId) {
+function effective(db, profile, thread, agent, source, taskId, write=false) {
+  if (shared && write) {
+    check(thread===agent && source==="user" && profile.provider==="codex" && profile.runner==="exec" &&
+      !db.prepare("SELECT 1 FROM delegations WHERE childTaskId=?").get(taskId),
+      "Edits require a direct Codex chat.");
+    verifyPermissions(profile.permissions);
+    return {scope:{...restricted,files:"write"},runner:"exec"};
+  }
   const local=!cloud && profile.provider==="codex" && thread===agent && source==="user";
   const folder=local && db.prepare("SELECT project FROM tasks WHERE id=? AND thread=?").get(taskId,thread)?.project;
   const base=permissions(profile.permissions);
@@ -527,7 +536,7 @@ function enqueue(db, thread, members, prompt, source, now, request=randomUUID(),
     }
     if (retry) checkRoute(profile,{...retry,model:retry.profileModel ?? retry.model});
     // The initial delegation link is installed immediately after enqueue.
-    const {scope,runner,assignment,access} = effective(db,profile,thread,agent,request.startsWith("delegate:") ? "helper" : source,taskId);
+    const {scope,runner,assignment,access} = effective(db,profile,thread,agent,request.startsWith("delegate:") ? "helper" : source,taskId,options.permissions?.files==="write");
     const decision = routePrompt({...profile,permissions:scope},prompt,reasoning,context);
     if (retry && decision.blocked) throw Error(decision.blocked);
     const route = retry || decision;
@@ -569,6 +578,11 @@ function enqueue(db, thread, members, prompt, source, now, request=randomUUID(),
     checkServers(scope);
     let grantId=null;
     const project=access?.folder ?? options.project ?? profile.folder;
+    if (shared && source!=="routine") {
+      cloudFolder(thread===agent ? project : profile.folder,cloud,shared);
+      if (scope.files==="write") check(options.project===project && ["send","retry"].includes(options.action),
+        "Review this project before approving edits.");
+    }
     if (!cloud && profile.provider==="codex") checkProject(db,agent,thread===agent ? project : profile.folder,dataDir);
     if (access) check((options.accessRevision ?? 0)===access.revision && (!retry || retry.accessRevision===access.revision),
       "Folder permissions changed. Review the folder and send a new message.");
@@ -690,7 +704,7 @@ function apply(db, body, now) {
   if (action==="addProject" || action==="revokeProject") {
     const thread = field(body.thread,"agent",64,true);
     const row = db.prepare("SELECT * FROM agents WHERE id=?").get(thread);
-    check(row && !cloud && JSON.parse(row.profile).provider==="codex","Projects require a local Codex agent.");
+    check(row && (shared || (!cloud && JSON.parse(row.profile).provider==="codex")),"Projects require a local Codex agent.");
     const folder = field(body.folder,"project",4096,true);
     if (action==="addProject") {
       const agent = resident(row,now);
@@ -700,6 +714,7 @@ function apply(db, body, now) {
         check(agent.runner===body.expectedRoute.runner && agent.folder===body.expectedRoute.folder,
           "Project settings changed. Review the profile before approving.");
       }
+      if (shared) cloudFolder(folder,cloud,shared);
       const project = grantProject(db,agent,folder,dataDir);
       ensureGeneral(db,thread,project);
     } else {
@@ -753,6 +768,15 @@ function apply(db, body, now) {
       ON CONFLICT(singleton) DO UPDATE SET maxConcurrent=excluded.maxConcurrent`).run(maxConcurrent);
     return "settings";
   }
+  if (shared && action==="chat") {
+    const provider=body.provider;
+    check(["codex","claude"].includes(provider),"Choose a chat provider.");
+    const number=db.prepare("SELECT count(*) AS n FROM agents WHERE json_extract(profile,'$.chat')=1").get().n+1;
+    const id=apply(db,{action:"create",profile:{name:(provider==="codex" ? "Codex" : "Claude Code")+" · Chat "+number,
+      folder:body.project,provider,model:"",memory:"",instructions:"",routine:"",intervalMinutes:0}},now);
+    db.prepare("UPDATE agents SET profile=json_set(profile,'$.chat',json('true')) WHERE id=?").run(id);
+    return id;
+  }
   if (action === "create" || action === "edit") {
     const id = action === "create" ? randomUUID() : field(body.id,"agent",64,true);
     const row = db.prepare("SELECT * FROM agents WHERE id=?").get(id);
@@ -760,6 +784,8 @@ function apply(db, body, now) {
     const prev = row && resident(row,now);
     if (prev && body.expectedRoute !== undefined) checkRoute(prev,body.expectedRoute);
     const next = profile(body.profile,id,prev?.dailyLimit);
+    if (shared && prev) check(next.folder===prev.folder,"Switch projects in the chat instead.");
+    if (prev?.chat) next.chat=true;
     if (!cloud && next.provider==="codex") validatePrimary(db,id,next.folder,dataDir);
     if (prev) {
       if (body.expectedRoute?.folder !== undefined) {
@@ -950,12 +976,17 @@ function schedule(db, now) {
   }
 }
 
-// Approved edits use independent task trees. The shared checkout is never a
-// lock. Parallelism is opt-in via Native direct tasks. A room, routine,
+// Cloud edits lock one project while the turn runs. Local edits use task trees.
+// Parallelism is opt-in via Native direct tasks. A room, routine,
 // generic helper or classic CLI turn still uses the original agent-wide lock.
 function candidate(db, now) {
   return db.prepare(`${dispatchable} SELECT t.id AS job,t.taskId,t.thread,t.agent,t.provider,t.model,t.prompt,t.effort,t.source,t.permissions,t.profileModel,t.runner,t.accountKey,t.writeGrant,t.routeContext,t.accessRevision,a.* FROM eligible t JOIN agents a ON t.agent=a.id
     WHERE a.paused=0
+    AND NOT EXISTS (
+      SELECT 1 FROM turns r JOIN tasks live ON live.id=r.taskId JOIN tasks next ON next.id=t.taskId
+      WHERE r.status='running' AND ? AND (json_extract(r.permissions,'$.files')='write'
+        OR json_extract(t.permissions,'$.files')='write')
+        AND (live.project=next.project OR r.thread<>r.agent OR t.thread<>t.agent))
     AND (a.runDay IS NOT ? OR json_extract(a.profile,'$.dailyLimit') IS NULL
       OR a.attempts < json_extract(a.profile,'$.dailyLimit'))
     AND NOT EXISTS (SELECT 1 FROM providerLimits l WHERE l.provider=t.provider AND l.untilMs>?)
@@ -965,7 +996,7 @@ function candidate(db, now) {
                     AND (r.runner!='native' OR t.runner!='native' OR r.taskId=t.taskId))
     AND NOT EXISTS (SELECT 1 FROM eligible p WHERE p.thread=t.thread AND p.position<t.position
                     AND (p.runner!='native' OR t.runner!='native' OR p.taskId=t.taskId))
-    ORDER BY t.position LIMIT 1`).get(now,day(now),now);
+    ORDER BY t.position LIMIT 1`).get(now,Number(!!shared),day(now),now);
 }
 
 function bindProject(db,agent,row) {
@@ -974,7 +1005,7 @@ function bindProject(db,agent,row) {
   check(task,"Task unavailable in this project.");
   row.project = projectFor(db,row.thread,task.project);
   if (row.project!==agent.folder) {
-    check(!cloud && agent.provider==="codex" && row.source==="user","Project requires direct local Codex access.");
+    check((shared || (!cloud && agent.provider==="codex")) && row.source==="user","Project requires direct local Codex access.");
     agent.folder = row.project;
     agent.memory = "";
     agent.routine = "";
@@ -983,6 +1014,7 @@ function bindProject(db,agent,row) {
 
 function verifyLaunch(db,agent,row) {
   bindProject(db,agent,row);
+  if (shared) cloudFolder(agent.folder,cloud,shared);
   if (!cloud && agent.provider==="codex") checkProject(db,row.agent,agent.folder,dataDir);
   const step=planStep(db,row.job ?? row.id);
   if (step) check(!cloud && row.project===step.project && step.route.id===row.agent &&
@@ -995,7 +1027,7 @@ function verifyLaunch(db,agent,row) {
       "Task context changed. Review the follow-up before sending.");
   }
   const scope = savedScope(row);
-  const expected = effective(db,agent,row.thread,row.agent,row.source,row.taskId);
+  const expected = effective(db,agent,row.thread,row.agent,row.source,row.taskId,scope.files==="write");
   check((expected.access?.revision ?? 0)===row.accessRevision,"Folder permissions changed.");
   if (expected.access?.revision) agent.accessPolicy=expected.access;
   if (expected.assignment) check((row.writeGrant ?? null)===expected.assignment.writeGrant,"Forge approval changed.");
@@ -1040,7 +1072,7 @@ function claim(db, now) {
     db.prepare("UPDATE turns SET status='failed',error=? WHERE id=?").run(error.message,row.job);
     return;
   }
-  if (cloud && agent.folder !== cloud) {
+  if (cloud && !shared && agent.folder !== cloud) {
     db.prepare("UPDATE turns SET status='failed',error='Workspace changed.' WHERE id=?").run(row.job);
     return;
   }
@@ -1367,8 +1399,8 @@ function finish(db,turn,{answer,error,durationMs,inputTokens,outputTokens,retryA
 // A single installation owns one lease. Each outbound poll acknowledges the
 // previous batch by listing every active or completed job. Never replay an
 // unacknowledged launch, even if the previous response was lost in transit.
-export function exchangeWorker({owner,sequence,jobs,availableMemory,pressure,workspace}, now=Date.now()) {
-  if (!hostInfo().outbound || workspace !== cloud || realpathSync(process.env.DECK_WORKSPACE) !== cloud) return;
+export function exchangeWorker({owner,sequence,jobs,availableMemory,pressure,workspace,projectsRoot}, now=Date.now()) {
+  if (!hostInfo().outbound || projectsRoot !== shared || workspace !== cloud || realpathSync(process.env.DECK_WORKSPACE) !== cloud) return;
   const db = open();
   try {
     return transaction(db,()=>{

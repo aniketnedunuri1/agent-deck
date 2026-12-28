@@ -17,6 +17,7 @@ import { TaskHistory, TaskLinks, working } from "./resident-history";
 import { Companion } from "./party";
 import { DelegationBar, HostPicker } from "./resident-delegation";
 import { canSend, SessionBar, tabController } from "./resident-sessions";
+import { SharedSidebar, ProjectSelect, openProject } from "./shared-sidebar";
 import { ProjectBar } from "./resident-projects";
 import { TaskLocation } from "./resident-location";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "./ui/dropdown-menu";
@@ -39,6 +40,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "./ui/tabs";
 import { Textarea } from "./ui/textarea";
 
 type Props = {
+  shared?: boolean;
   initial?: SessionSummary;
   roster?: SessionSummary[];
   refreshRoster?: () => void;
@@ -148,7 +150,8 @@ function localDefaults(personal: Snapshot["personal"], provider: Provider): Pick
   };
 }
 
-function AgentForm({ personal, agent, initial, cloud, save, busy, settings, facts, secondary }: {
+function AgentForm({ sharedFolder, personal, agent, initial, cloud, save, busy, settings, facts, secondary }: {
+  sharedFolder?: string;
   secondary: boolean;
   settings: RuntimeSettings;
   personal: Snapshot["personal"];
@@ -157,7 +160,7 @@ function AgentForm({ personal, agent, initial, cloud, save, busy, settings, fact
 }) {
   const [tab, setTab] = useState<string>(initial);
   const [profile, setProfile] = useState<Profile>(() => {
-    if (!agent) return { ...defaults, provider: settings.provider, model: settings.model,
+    if (!agent) return { ...defaults, folder: sharedFolder ?? "", provider: settings.provider, model: settings.model,
       ...localDefaults(personal, settings.provider) };
     const { name, provider, model, instructions, folder, memory, routine, intervalMinutes, dailyLimit } = agent;
     return { name, provider, model, instructions, folder, memory, routine, intervalMinutes, dailyLimit, runner: agent.runner, permissions: agent.permissions };
@@ -219,7 +222,7 @@ function AgentForm({ personal, agent, initial, cloud, save, busy, settings, fact
           </Field>
         </div>
         {!validModel && !!profile.model && <p role="alert" className="text-xs text-destructive">Enter a valid model ID without spaces.</p>}
-        {profile.provider === "codex" && <Field name="agent-runner" title="Codex sessions"
+        {!sharedFolder && profile.provider === "codex" && <Field name="agent-runner" title="Codex sessions"
           hint={!personal ? "Native sessions are available for local direct tasks only."
             : profile.runner === "native"
               ? "Direct tasks keep their own thread. Groups, helpers and routines stay read only."
@@ -244,7 +247,7 @@ function AgentForm({ personal, agent, initial, cloud, save, busy, settings, fact
           Chat only. API calls may be billed separately. Set <code>DECK_MODEL_URL</code> to the API base URL, including /v1, on the host.
           Set <code>DECK_MODEL_KEY</code> there if required.
         </p> : cloud ? <p className="text-xs text-muted-foreground">
-          Runs read-only in the configured server workspace. Sign in to the CLI on that host.
+          {sharedFolder ? "Project files stay on your private server. Review edits before each run." : "Runs read-only in the configured server workspace. Sign in to the CLI on that host."}
         </p> : <Field name="agent-folder" title="Trusted workspace"
           hint="This is the primary project. Leave blank for a dedicated folder. Sign in to the CLI on this host.">
           <div className="flex gap-2">
@@ -256,7 +259,7 @@ function AgentForm({ personal, agent, initial, cloud, save, busy, settings, fact
             }}>Browse</Button>}
           </div>
         </Field>}
-        {profile.provider === "codex" && <PermissionFields value={profile.permissions} personal={personal}
+        {!sharedFolder && profile.provider === "codex" && <PermissionFields value={profile.permissions} personal={personal}
           change={permissions => change({ permissions })} />}
         <div className="space-y-2">
           <div className="flex items-center gap-3">
@@ -529,7 +532,11 @@ function Conversation({ history, terminal, setTerminal, data, current, task, cho
   const directCodex = agent?.provider === "codex" && data.personal && !helpers.has(task.id) ? agent : undefined;
   const runner = directCodex?.runner ?? "exec";
   const access = directCodex?.access?.find(a => a.folder === data.project);
-  const permissions = directCodex && access?.files === "read"
+  const [editTask, allowEdit] = useState("");
+  const sharedName = data.projects?.find(p => p.folder === data.project)?.name;
+  const canEdit = sharedName && agent?.provider === "codex" && !helpers.has(task.id);
+  const permissions = canEdit && editTask === task.id ? { ...restricted, files: "write" as const }
+    : directCodex && access?.files === "read"
     ? { ...directCodex.permissions, files: "read" as const }
     : directCodex?.permissions ?? restricted;
   const [accessChoice, setAccessChoice] = useState<{ task: string; mac: boolean }>();
@@ -545,6 +552,9 @@ function Conversation({ history, terminal, setTerminal, data, current, task, cho
     ? routingContext(task, data.turns.find(turn => turn.id === task.latestTurnId)) : undefined;
   const preview = previewRoutes(members, draft, task.reasoning, data.settings.cliOnly, permissions,
     personal ?? undefined, runner, context, task.native?.model);
+  if (canEdit && preview.warning?.startsWith("Read-only agent.")) {
+    preview.warning = "Select Allow edits to review a change to this project.";
+  }
   const held = new Map<string, string[]>();
   for (const member of members) {
     const reason = holdReason(member);
@@ -612,6 +622,7 @@ function Conversation({ history, terminal, setTerminal, data, current, task, cho
     setReview(undefined);
     follow.current = true;
     if (await save(operation) && operation.action === "send" && !lookup) {
+      allowEdit("");
       attempt.current = null;
       changeDraft("");
     }
@@ -692,6 +703,10 @@ function Conversation({ history, terminal, setTerminal, data, current, task, cho
     </header>
     {(!activity || (agent?.provider === "codex" && data.personal && data.project)) &&
       <div className="flex min-w-0 shrink-0 flex-wrap items-center gap-1 border-b px-2 py-1.5 @md/chat:px-4">
+        {data.projects && agent && !agent.chat && data.project &&
+          <ProjectSelect projects={data.projects} value={data.project} busy={busy} choose={async folder => {
+            if (await openProject(agent, folder, save)) chooseProject(folder);
+          }} />}
         {agent?.provider === "codex" && data.personal && data.project &&
           <div className="min-w-0 flex-[1_1_10rem] @2xl/chat:max-w-64">
             <ProjectBar key={JSON.stringify([agent.folder, agent.model, agent.permissions, agent.runner])}
@@ -788,8 +803,12 @@ function Conversation({ history, terminal, setTerminal, data, current, task, cho
       </p>}
       {runner === "native" && <NativeSession key={task.id} task={task} data={data} busy={busy || !canSend(task)} save={save}
         pending={active.some(turn => turn.taskId === task.id)} />}
-      <RouteBar task={task} codex={members.some(member => member.provider === "codex")} preview={preview}
-        save={save} busy={busy || !canSend(task)} lookup={() => void send(true)} />
+      {data.projects && !preview.warning ? <details className="mb-2 text-xs text-muted-foreground">
+        <summary className="cursor-pointer py-1">Options</summary>
+        <RouteBar task={task} codex={members.some(member => member.provider === "codex")} preview={preview}
+          save={save} busy={busy || !canSend(task)} lookup={() => void send(true)} />
+      </details> : <RouteBar task={task} codex={members.some(member => member.provider === "codex")} preview={preview}
+        save={save} busy={busy || !canSend(task)} lookup={() => void send(true)} />}
       <form className="@container rounded-xl border focus-within:border-ring" onSubmit={e => { e.preventDefault(); void send(); }}>
         {personal && runner === "native" && data.project && !busy && canSend(task) && !data.delegations.some(d => d.childTaskId === task.id) &&
           <SkillPicker thread={current.id} taskId={task.id} project={data.project} draft={draft}
@@ -806,13 +825,16 @@ function Conversation({ history, terminal, setTerminal, data, current, task, cho
           {preview.local ? <span className="mr-auto">No model call</span> : agent ? <>
             {agent.provider === "compatible" ? <><Cpu className="size-3.5" />Chat only</> :
               <span title={task.worktree?.path ?? data.project ?? agent.folder} className="flex min-w-0 items-center gap-1">
-                <Folder className="size-3.5 shrink-0" /><span className="truncate">{!secondary && agent.folder.endsWith(agent.id) ? "Agent workspace" : (data.project ?? agent.folder).split("/").pop() || "/"}</span>
+                <Folder className="size-3.5 shrink-0" /><span className="truncate">{sharedName ?? (!secondary && agent.folder.endsWith(agent.id) ? "Agent workspace" : (data.project ?? agent.folder).split("/").pop() || "/")}</span>
                 {canUseMac && !task.native && <label className="flex shrink-0 cursor-pointer items-center gap-1.5 px-1 py-1">
                   <input type="checkbox" checked={!!mac} disabled={busy || active.some(t => t.taskId === task.id)}
                     onChange={e => setAccessChoice({ task: task.id, mac: e.target.checked })} />
                   Mac access
                 </label>}
-                {writeGrant && data.project
+                {canEdit ? <label className="flex shrink-0 items-center gap-1.5 py-1">
+                  <input type="checkbox" disabled={busy} checked={editTask === task.id}
+                    onChange={e => allowEdit(e.target.checked ? task.id : "")} /> Allow edits
+                </label> : writeGrant && data.project
                   ? <ProjectTrust folderOnly={data.folderOnly} key={writeGrant} agent={agent} project={data.project} writeGrant={writeGrant} busy={busy} save={save} />
                   : canUseMac && !task.native ? null :
                     <span className="shrink-0">{mac ? "· Mac access" : permissions.files === "write" ? "· Review first" : "· Read only"}</span>}
@@ -839,7 +861,7 @@ function Conversation({ history, terminal, setTerminal, data, current, task, cho
       }
       void submit(operation);
     }} />}
-    {review && <WriteReview review={review} busy={busy} cancel={() => setReview(undefined)}
+    {review && <WriteReview sharedName={sharedName} review={review} busy={busy} cancel={() => setReview(undefined)}
       trustAgent={!review.operation.permissions.mac && agent?.runner === "native" && permissions.files === "write" && data.personal &&
         !helpers.has(review.task.id) && review.operation.runner === "native" ? agent.name : undefined}
       approve={(remember, extras) => void submit(extras
@@ -851,7 +873,8 @@ function Conversation({ history, terminal, setTerminal, data, current, task, cho
   </section>;
 }
 
-export function Residents({ roster = [], refreshRoster, cloud, onClose, onMission, initial }: Props) {
+export function Residents({ shared, roster = [], refreshRoster, cloud, onClose, onMission, initial }: Props) {
+  const [selectedFolder, selectFolder] = useState("");
   const [thread, setThread] = useState(initial?.thread ?? "");
   const [project, setProject] = useState<string | undefined>(initial?.project);
   const destination = useRef<{ thread: string; id: string } | undefined>(
@@ -861,6 +884,7 @@ export function Residents({ roster = [], refreshRoster, cloud, onClose, onMissio
   const [navigation, navigate] = useState(0);
   const [linkedTurn, setLinkedTurn] = useState<string>();
   function select(thread: string, id?: string, folder?: string, turnId?: string) {
+    if (shared && folder) selectFolder(folder);
     navigate(n => n + 1);
     if (turnId || !id) setTerminal(false);
     // Selecting a sibling in the current project does not change the fetch URL.
@@ -888,6 +912,8 @@ export function Residents({ roster = [], refreshRoster, cloud, onClose, onMissio
   // Each project has its own General task, even when the agent stays the same.
   const [selections, setSelections] = useState<Record<string, string>>({});
   const data = snapshot?.data;
+  const recentProject = roster.find(r => r.updatedAt && !r.archived)?.project;
+  const sharedFolder = selectedFolder || (data?.projects?.some(p => p.folder === recentProject) && recentProject) || data?.projects?.[0]?.folder || "";
   const current = data && [...data.agents, ...data.rooms].find(item => item.id === thread);
   const historyAgent = data?.agents.find(a => a.id === history?.thread);
   const general = data?.tasks[0];
@@ -955,7 +981,8 @@ export function Residents({ roster = [], refreshRoster, cloud, onClose, onMissio
         "send", "retry", "newTask", "checkpoint", "reasoning", "resetNative", "remember", "editFact", "forget", "rate",
       ].includes(operation.action) ? { ...operation, project: data.project } : operation;
       const result = await request<{ id: string }>(thread, scoped);
-      if (operation.action === "create" || operation.action === "group") select(result.id);
+      if (operation.action === "chat") { select(result.id, undefined, operation.project); refreshRoster?.(); }
+      if (operation.action === "create" || operation.action === "group") select(result.id, undefined, operation.action==="create" && shared ? operation.profile.folder : undefined);
       if (["organizeTask", "newTask", "checkpoint", "send", "retry", "coordinate"].includes(operation.action)) refreshRoster?.();
       if (operation.action === "newTask") choose(operation.generalId, result.id);
       if (operation.action === "settings") {
@@ -980,7 +1007,10 @@ export function Residents({ roster = [], refreshRoster, cloud, onClose, onMissio
     {error && <p role="alert" className="px-4 py-2 text-center text-destructive">{error}</p>}
     <div className="flex min-h-0 flex-1">
       <aside className={cn("flex w-full shrink-0 flex-col border-r bg-sidebar md:w-64", thread && "hidden md:flex")}>
-        <div className={cn("app-drag flex h-16 shrink-0 items-center justify-between px-3", !cloud && "pt-6")}>
+        {shared ? data?.projects && <SharedSidebar data={data} roster={roster} thread={thread} selected={task?.id}
+          folder={sharedFolder} choose={folder => { select(""); selectFolder(folder); }} save={save} busy={busy}
+          open={select} create={create} group={() => edit({ group: true })} configure={() => configure(true)} refresh={() => reload(n => n+1)} />
+          : <><div className={cn("app-drag flex h-16 shrink-0 items-center justify-between px-3", !cloud && "pt-6")}>
           <Button variant="ghost" size="sm" onClick={onClose}><ArrowLeft />Agent Deck</Button>
           {!!data?.agents.length && <Button size="icon" variant="ghost" title="New agent" aria-label="New agent" onClick={create}><Plus /></Button>}
         </div>
@@ -1046,19 +1076,29 @@ export function Residents({ roster = [], refreshRoster, cloud, onClose, onMissio
           {data?.online && !error && (data.capacity.pressure || data.capacity.memoryLimited) && <p role="status">
             {data.capacity.pressure === "elevated" ? "Elevated memory pressure · Gradual starts" : "Low memory · New runs paused"}
           </p>}
-        </footer>
+        </footer></>}
       </aside>
       {thread ? current && snapshot?.thread === thread && snapshot.project === project && general && task ? <Conversation key={general.id + navigation} terminal={terminal} setTerminal={setTerminal}
         history={roster.some(r => r.thread === thread && r.project === data?.project)
           ? () => browse({ thread, project: snapshot.data.project ?? undefined }) : undefined}
-        current={current} chooseProject={folder => { setLinkedTurn(undefined); setProject(folder); }} data={snapshot.data} task={task} choose={id => choose(general.id, id)}
+        current={current} chooseProject={folder => { if (shared) selectFolder(folder); setLinkedTurn(undefined); setProject(folder); }} data={snapshot.data} task={task} choose={id => choose(general.id, id)}
         edit={(tab, jump) => edit({ group: false, agent: current as Resident, project: snapshot.data.project, tab, jump })} save={save} busy={busy}
         onMission={onMission && ((text, folder) => onMission(text, snapshot.data.project ?? folder))} visit={select} linkedTurn={linkedTurn} back={() => select("")} draft={drafts[task.id] || ""}
         changeDraft={value => setDrafts(old => ({ ...old, [task.id]: value }))} />
         : <section className="p-4"><Button variant="ghost" onClick={() => select("")}><ArrowLeft />All agents</Button>
           {!error && <Skeleton className="mt-4 h-12 w-52" />}</section>
         : <section className="hidden flex-1 flex-col items-center justify-center gap-4 px-6 text-center md:flex">
-          {data && <>
+          {shared && data ? <>
+            <Companion id="resident" />
+            <h1 className="text-2xl font-semibold tracking-tight">{data.projects?.find(p => p.folder===sharedFolder)?.name}</h1>
+            {roster.filter(row => row.updatedAt && !row.archived && row.project===sharedFolder).slice(0,3).map(row =>
+              <Button key={row.taskId} variant="outline" className="h-12 w-full max-w-sm justify-start"
+                onClick={() => select(row.thread,row.taskId,row.project)}>
+                <MessageSquare /><span className="truncate">{row.general ? row.owner : row.title}</span>
+                <span className="ml-auto text-xs text-muted-foreground">Continue</span>
+              </Button>)}
+            <Button variant="ghost" onClick={create}><Plus />New agent</Button>
+          </> : data && <>
             <Companion id="resident" />
             <h1 className="text-2xl font-semibold tracking-tight">{data.agents.length ? "Choose an agent" : "Create your first agent"}</h1>
             <p className="max-w-sm leading-relaxed text-muted-foreground">
@@ -1080,8 +1120,8 @@ export function Residents({ roster = [], refreshRoster, cloud, onClose, onMissio
     </Dialog>}
     {editor && data && <Dialog open onOpenChange={open => { if (!open && !busy) edit(undefined); }}>
       <DialogContent className="max-h-[94dvh] overflow-y-auto sm:max-w-lg">
-        {editor.group ? <GroupForm agents={data.agents} save={save} busy={busy} /> :
-          <AgentForm personal={data.personal} settings={data.settings} agent={editor.agent} initial={editor.tab} cloud={cloud} save={save} busy={busy}
+        {editor.group ? <GroupForm agents={data.agents.filter(a => !a.chat)} save={save} busy={busy} /> :
+          <AgentForm sharedFolder={shared ? sharedFolder : undefined} personal={data.personal} settings={data.settings} agent={editor.agent} initial={editor.tab} cloud={cloud} save={save} busy={busy}
             secondary={!!editor.project && editor.project !== editor.agent?.folder}
             facts={editor.agent && editor.agent.id === thread && editor.agent.folder === data.agents.find(a => a.id === thread)?.folder &&
               <ProjectFacts data={data} busy={busy} save={save} jump={turn => { edit(undefined); editor.jump?.(turn); }} />} />}

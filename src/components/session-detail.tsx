@@ -75,7 +75,7 @@ export function SessionDetail({
   onRead,
 }: {
   shared?: {
-    hostChoice?: React.ReactNode; localHost?: boolean; messages: ChatItem[]; draft: string; changeDraft: (value: string) => void;
+    delivery?: React.ReactNode; hostChoice?: React.ReactNode; localHost?: boolean; messages: ChatItem[]; draft: string; changeDraft: (value: string) => void;
     busy: boolean; send: (images?: string[], onSent?: () => void) => void;
     closeSession: () => Promise<void>; resume: () => Promise<void>; interrupt?: () => void; openTools: () => void;
     rename: (name: string) => Promise<void>; warning?: string;
@@ -296,7 +296,7 @@ export function SessionDetail({
         <span className="truncate text-sm text-muted-foreground">{agent.label}</span>
         {shared?.hostChoice}
         <div className="app-no-drag ml-auto flex items-center gap-1">
-          {s.cwd && <ShipProject sessionKey={s.key} shared={remote} />}
+          {shared?.delivery ?? (s.cwd && <ShipProject sessionKey={s.key} shared={remote} />)}
           <SessionGraph session={s} items={items} shared={remote} />
           {shared?.interrupt && <Button variant="ghost" size="sm" disabled={shared.busy} onClick={shared.interrupt}>
             <OctagonX className="size-4" /><span className="@max-[590px]/detail:sr-only">Interrupt</span>

@@ -3,6 +3,7 @@
 import { constants, accessSync, lstatSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
+import { publish } from "./resident-publish.mjs";
 import { runHandoff } from "./resident-handoff.mjs";
 import { pollQueue } from "./resident-outbound.mjs";
 import { runTurn } from "./resident-provider.mjs";
@@ -101,7 +102,7 @@ export function runMac(file,{signal=new AbortController().signal,fetch=globalThi
         throw Error("Mac project or provider unavailable.");
     }
     verify();
-    return runHandoff(op,{signal,local,check:verify});
+    return (op.stage==="deliver" ? publish : runHandoff)(op,{signal,local,check:verify});
   }
   return pollQueue({config,runTurn:execute,operation,fetch,availableMemory,signal,now,tickMs,check,details});
 }

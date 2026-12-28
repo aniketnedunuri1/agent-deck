@@ -21,7 +21,7 @@ writeFileSync(join(project,".gitignore"),"private.txt");
 writeFileSync(join(project,"private.txt"),"ignored");
 delete process.env.DECK_LOGIN;
 delete process.env.DECK_HOST;
-Object.assign(process.env,{DECK_WORKSPACE:dir("Main"),DECK_PROJECTS_DIR:dir("projects"),DECK_PREVIEW:"1",DECK_HOST_ROUTING:"1",DECK_REPOSITORIES:JSON.stringify([{id:1234,name:"fixture/sample",branch:"main"}]),DECK_SHARED_EDITS:"1",
+Object.assign(process.env,{DECK_WORKSPACE:dir("Main"),DECK_PROJECTS_DIR:dir("projects"),DECK_PREVIEW:"1",DECK_HOST_ROUTING:"1",DECK_PUBLISH_REPOSITORIES:"1234",DECK_REPOSITORIES:JSON.stringify([{id:1234,name:"fixture/sample",branch:"main"}]),DECK_SHARED_EDITS:"1",
   DECK_RESIDENTS_DIR:dir("state"),DECK_MANAGED_WORKER:"1",DECK_OUTBOUND_WORKER:"1",
   DECK_WORKER_TOKEN_FILE:join(root,"token")});
 writeFileSync(process.env.DECK_WORKER_TOKEN_FILE,randomBytes(32).toString("base64url"),{mode:0o600});
@@ -235,6 +235,12 @@ try {
   await connect.click();
   await mac.waitForFunction(()=>document.querySelector("#cwd")?.value==="sample");
   assert.equal(api.dashboard().projects.find(p=>p.name==="sample").repository.id,1234);
+  await button(mac,"Cloud").click();
+  await mac.getByRole("button",{name:/Start chat/}).click();
+  await button(mac,"Deliver changes").click();
+  await button(mac,"Review diff").click();
+  await button(mac,"End review").click();
+  assert.equal(calls.length,4);
   assert.deepEqual(errors,[]);
   console.log("Shared regular chat, folder import, Ghostty routing, default edits, read-only override and persistent task passed on laptop and phone.");
   process.exitCode=0;

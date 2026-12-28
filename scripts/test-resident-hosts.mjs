@@ -238,6 +238,7 @@ test("handoff locks the project, survives a lost publication receipt and changes
   const {api,worker,project,cloud,read,send,advance,paired,projectId}=await setup(t);
   const {DatabaseSync}=await import("node:sqlite");
   const repo={name:"sample/project",id:54,branch:"main"};
+  process.env.DECK_PUBLISH_REPOSITORIES=String(repo.id);
   process.env.DECK_REPOSITORIES=JSON.stringify([repo]);
   const db=new DatabaseSync(join(api.dataDir,"state.sqlite"));
   db.prepare("INSERT INTO repository_grants(folder,repository) VALUES(?,?)").run(project,JSON.stringify(repo));
@@ -295,4 +296,41 @@ test("handoff locks the project, survives a lost publication receipt and changes
   run(replacement,{attempt:back.claim.attempt,result:{commit}});
   assert.equal(state().execution,"cloud");
   assert.equal(state().routeRevision,3);
+});
+
+test("decisions are consumed once and publication recovery only permits remote verification",async t=>{
+  const {api,worker}=await setup(t);
+  const repo={name:"sample/publish",id:654,branch:"main"};
+  process.env.DECK_REPOSITORIES=JSON.stringify([repo]);
+  process.env.DECK_PUBLISH_REPOSITORIES=String(repo.id);
+  const project=api.connectRepository("Publishing",repo);
+  const thread=api.mutate({action:"chat",project,provider:"codex",execution:"cloud"});
+  const state=()=>api.snapshot(thread,project).tasks[0];
+  const action=(decision,extra={})=>{
+    const {id:taskId,routeRevision,transfer}=state();
+    return api.mutate({action:"handoff",thread,taskId,routeRevision,decision,project,
+      operationId:transfer?.id,tree:transfer?.review?.tree,commit:transfer?.commit,destination:transfer?.branch,...extra});
+  };
+  const remote=worker();
+  const poll=operation=>remote([],{operations:true,repositories:true,operation}).operation;
+  const result=(op,result)=>poll({attempt:op.claim.attempt,result});
+  action("previewDelivery");
+  const commit="c".repeat(40),base="b".repeat(40);
+  result(poll(),{head:base,base,tree:"a".repeat(40),remote:base,branch:"main",files:["test.txt"],diff:"change",commits:[]});
+  action("commit");
+  assert.throws(()=>action("commit"));
+  result(poll(),{commit});
+  assert.throws(()=>action("main",{destination:"main",confirmation:"push main"}));
+  assert.throws(()=>action("push",{commit:base}));
+  action("push");
+  result(poll(),{error:"Lost response"});
+  assert.throws(()=>action("push"));
+  action("verify");
+  const verification=poll();
+  assert.equal(verification.action,"verify");
+  result(verification,{commit});
+  assert.equal(state().transfer.stage,"pushed");
+  assert.equal(state().routeRevision,1);
+  action("cancel");
+  assert.equal(state().transfer,undefined);
 });

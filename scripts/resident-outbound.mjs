@@ -1,6 +1,7 @@
 import { cloudFolder, cloudWrite, sharedRoot } from "./resident-cloud.mjs";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { publish } from "./resident-publish.mjs";
 import { runHandoff } from "./resident-handoff.mjs";
 import { checkout } from "./resident-git.mjs";
 import { verifyPermissions } from "./resident-permissions.mjs";
@@ -81,7 +82,7 @@ export async function runOutbound({
         "--cap-drop=ALL","--security-opt=no-new-privileges","--user",String(process.getuid()),
         "--entrypoint",op.provider,env.DECK_RUNNER_IMAGE,"--version"],options);
     }
-    return runHandoff(op,{env,signal,check});
+    return (op.stage==="deliver" ? publish : runHandoff)(op,{env,signal,check});
   }
   return pollQueue({config,runTurn:dispatch,operation,fetch,availableMemory,signal,now,tickMs,
     check:work=>checkWork(work,config),details:()=>({repositories:!!env.DECK_GIT_ROOT,workspace:config.workspace,projectsRoot:config.root})});

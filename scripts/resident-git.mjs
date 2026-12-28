@@ -13,6 +13,8 @@ export const oid=value=>typeof value==="string" && /^[a-f0-9]{40}$/.test(value);
 
 export async function github(repo,scope="read",env=process.env,request=fetch) {
   approvedRepository(repo,env);
+  if (scope!=="read" && !(env.DECK_PUBLISH_REPOSITORIES || "").split(",").includes(String(repo.id)))
+    throw Error("No publishing grant for this repository.");
   const {DECK_APP_KEY:key,DECK_APP_CLIENT:client,DECK_APP_INSTALLATION:installation}=env;
   if (!client || !/^\d+$/.test(installation) || !key || !path.isAbsolute(key)) throw Error("Configure the GitHub App on the worker.");
   const stat=await lstat(key);
@@ -27,7 +29,9 @@ export async function github(repo,scope="read",env=process.env,request=fetch) {
     if (!response.ok) throw Error("GitHub rejected this operation ("+response.status+"). Check access and required checks.");
     return response.json();
   }
-  const permissions=scope==="read"?{contents:"read"}:scope==="push"?{contents:"write"}:{contents:"write",pull_requests:"write"};
+  const permissions=scope==="read"?{contents:"read"}:scope==="push"?{contents:"write"}:
+    scope==="checks"?{contents:"read",pull_requests:"read",checks:"read",statuses:"read"}:
+      {contents:"write",pull_requests:"write",checks:"read",statuses:"read"};
   const {token,expires_at:expiry}=await api("/app/installations/"+installation+"/access_tokens",jwt,"POST",
     {repository_ids:[repo.id],permissions});
   if (!token || !(Date.parse(expiry)>Date.now() && Date.parse(expiry)<=Date.now()+3660000)) throw Error("Invalid installation authorization.");

@@ -45,7 +45,7 @@ export function TaskHost({task,project,save,busy,available,empty}: {
 }) {
   const [open,show]=useState(false);
   const [destination,choose]=useState<Execution>();
-  const op=task.transfer;
+  const op=task.transfer?.delivery ? undefined : task.transfer;
   const active=op && op.stage!=="done";
   const target=active ? op.target : destination;
   const route={thread:task.thread,project,taskId:task.id,routeRevision:task.routeRevision!};

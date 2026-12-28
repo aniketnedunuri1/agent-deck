@@ -14,6 +14,7 @@ import type { Action, Profile, Provider, Resident, Room, RuntimeSettings, Save, 
 import { desktop, type ClientSession } from "@/lib/client";
 import type { ChatItem } from "@/lib/types";
 import { GhosttyButton, SessionDetail } from "./session-detail";
+import { SharedDelivery } from "./shared-delivery";
 import { HostChoice, TaskHost, hostStatus } from "./execution-host";
 import type { Execution } from "@/lib/residents";
 import { changeCard } from "./shared-deck";
@@ -559,6 +560,8 @@ function Conversation({ card, updated, refreshCard, embedded, history, terminal,
   const hostChoice=data.routing && agent && data.project && task.routeRevision ?
     <TaskHost key={task.id} task={task} project={data.project} save={save} busy={busy}
       empty={!data.turns.some(t=>t.taskId===task.id)} available={!!task.projectId && !!data.mac?.grants.includes(task.projectId)}/> : undefined;
+  const delivery=repository && data.routing && data.project && agent ?
+    <SharedDelivery key={task.id} task={task} project={data.project} repository={repository} save={save} busy={busy}/> : undefined;
   const editsEnabled = !!canEdit && (defaultEdits ? editTask !== task.id : editTask === task.id);
   const toggleEdits = (value: boolean) => allowEdit(value === !!defaultEdits ? "" : task.id);
   const permissions = editsEnabled ? { ...restricted, files: "write" as const }
@@ -716,7 +719,7 @@ function Conversation({ card, updated, refreshCard, embedded, history, terminal,
       <SessionDetail key={task.id} session={session} home="" now={updated ?? session.updatedAt}
         onClose={back} onRead={() => {}} onChanged={() => refreshCard?.()}
         shared={{
-          hostChoice, localHost, messages, draft, changeDraft, send: (images,onSent) => void send(false,images,onSent),
+          delivery, hostChoice, localHost, messages, draft, changeDraft, send: (images,onSent) => void send(false,images,onSent),
           closeSession: async () => { await changeCard(task.id,"close"); refreshCard?.(); back(); },
           resume: async () => { await changeCard(task.id,"restore"); refreshCard?.(); }, busy: busy || !canSend(task) || !!planChild,
           warning: preview.warning || (!canSend(task) ? "Open the run log to manage control of this chat." : undefined),
@@ -741,7 +744,7 @@ function Conversation({ card, updated, refreshCard, embedded, history, terminal,
           ? [providers[agent.provider], agent.model || personal?.model || "CLI default", agent.paused && "Paused"].filter(Boolean).join(" · ")
           : members.map(a => a.name).join(" · ")}</p>
       </div>
-      {hostChoice}
+      {hostChoice}{delivery}
       {agent && data.projects && <GhosttyButton key={task.id} taskId={task.id} compact/>}
       <nav aria-label="Conversation views" className="flex items-center gap-0.5 rounded-lg bg-muted/50 p-0.5 text-muted-foreground">
         {([

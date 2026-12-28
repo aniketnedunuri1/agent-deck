@@ -88,7 +88,8 @@ export async function runHandoff(op,options={}) {
   const git=(args,opts)=>taskGit(task,args,{...opts,signal});
   if (stage==="inspect") {
     const review=await inspectChanges(task,op,auth,signal);
-    delete review.diff;
+    if (!op.delivery) delete review.diff;
+    else ensure(review.diff.length<=120000,"Diff exceeds the review limit. Narrow the change.");
     return review;
   }
   if (stage==="prepare") {

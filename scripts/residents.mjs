@@ -1,4 +1,5 @@
-// Single-host queue. Provider execution stays in the worker process.
+import { binding, checkBinding, eligibleHost, enabled, enroll, expireMac, installHosts, interrupt, leaseMs, macSession, preference, routingInfo } from "./resident-hosts.mjs";
+// One authoritative queue. Provider execution stays in the worker process.
 // Start "node scripts/residents.mjs worker" to run jobs independently.
 import { cardActivity, decodeChatImages, historyBudget } from "./resident-cloud.mjs";
 import { award, companions, installCompanions } from "./resident-companions.mjs";
@@ -40,7 +41,7 @@ const shared = sharedRoot();
 // Configured by the private host operator. Legacy clients stay read-only
 // unless they provide their original exact-message approval.
 const defaultEdits = !!shared && process.env.DECK_SHARED_EDITS === "1";
-const leaseMs = 20_000;
+
 const maxSlots = 10;
 const MiB = 1024 ** 2;
 const day = now => new Date(now).toISOString().slice(0,10);
@@ -163,6 +164,7 @@ function open() {
   )`);
   if (shared) {
     installCompanions(db);
+    if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='task_routes'").get()) transaction(db,()=>installHosts(db));
     db.exec(`CREATE TABLE IF NOT EXISTS chat_images(
       turnId TEXT PRIMARY KEY REFERENCES turns(id) ON DELETE CASCADE, payload TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS chat_reviews(
@@ -227,6 +229,17 @@ function hostInfo() {
 // Keep the Mac dashboard independent of terminal scans. Only return roster
 // metadata, aggregate progress and a bounded preview for active cloud chats.
 // Imported exchanges and private agent notes stay out of previews.
+function sharedCatalog(db) {
+  const projects=catalog(cloud,shared);
+  if (enabled()) {
+    for (const project of projects) {
+      db.prepare("INSERT OR IGNORE INTO logical_projects VALUES(?,lower(hex(randomblob(16))))").run(project.folder);
+      project.projectId=db.prepare("SELECT projectId FROM logical_projects WHERE folder=?").get(project.folder).projectId;
+    }
+  }
+  return projects;
+}
+
 export function dashboard() {
   if (!shared) throw Error("Shared projects are unavailable.");
   const db=open();
@@ -239,9 +252,10 @@ export function dashboard() {
         max(createdAt) FILTER(WHERE status='completed' AND local=0) AS reply
         FROM turns GROUP BY taskId`).all().map(row=>[row.taskId,row]));
       const cards=new Map(db.prepare("SELECT * FROM chat_cards").all().map(card=>[card.taskId,card]));
-      const projects=catalog(cloud,shared);
+      const projects=sharedCatalog(db);
       const partners=companions(db,projects,rows.filter(row=>regular.has(row.thread)));
       for (const row of rows) {
+        Object.assign(row,binding(db,row.taskId));
         if (!regular.has(row.thread)) continue;
         const stats=counts.get(row.taskId);
         const card=cards.get(row.taskId);
@@ -252,8 +266,8 @@ export function dashboard() {
       }
       cardActivity(db,rows);
       const online=db.prepare("SELECT seen FROM worker").get()?.seen > now-leaseMs;
-      return {rows,projects,partners,online,defaultEdits};
-    },true);
+      return {rows,projects,partners,online,defaultEdits,...routingInfo(db,now)};
+    },!enabled());
   } finally { db.close(); }
 }
 
@@ -289,6 +303,7 @@ export function snapshot(thread,requestedProject,controller) {
         : rooms.some(r=>r.id===thread) ? projectFor(db,thread) : null;
       const tasks = project ? tasksFor(db,thread,project) : [];
       for (const task of tasks) {
+        if (shared) Object.assign(task,binding(db,task.id));
         if (direct) task.control = sessionControl(db,task.id,now,controller);
         task.worktree = getWorktree(db,task.id);
         task.native = nativeState(db,task.id);
@@ -330,9 +345,9 @@ export function snapshot(thread,requestedProject,controller) {
         }
         if (tasks.some(task=>task.forgeBrief)) forge=forgeRoute(db,thread,project);
       }
-      return {...(shared && {projects:catalog(cloud,shared),defaultEdits}),forge,folderOnly,writeGrant,approvals,project:direct ? project : null,personal:cloud ? null : personalDefaults(), host:hostInfo(), delegations, settings:settings(db), agents, rooms, turns, tasks, facts, online, capacity:{...counts,memoryLimited},
+      return {...(shared && {projects:sharedCatalog(db),defaultEdits,...routingInfo(db,now)}),forge,folderOnly,writeGrant,approvals,project:direct ? project : null,personal:cloud ? null : personalDefaults(), host:hostInfo(), delegations, settings:settings(db), agents, rooms, turns, tasks, facts, online, capacity:{...counts,memoryLimited},
         expected: pending(db) || process.env.DECK_MANAGED_WORKER === "1"};
-    }, true);
+    }, !(shared && enabled()));
   } finally {
     db.close();
   }
@@ -574,6 +589,7 @@ function enqueue(db, thread, members, prompt, source, now, request=randomUUID(),
     check(prior.thread === thread && prior.taskId === taskId && prior.prompt === prompt,"Request ID was already used.");
     return;
   }
+  if (shared) checkBinding(db,taskId,options,retry);
   // A new turn reopens the task. Duplicate requests above leave it archived.
   db.prepare("UPDATE tasks SET archived=0 WHERE id=? AND archived=1").run(taskId);
   if (shared) db.prepare("UPDATE chat_cards SET closed=0 WHERE taskId=? AND closed=1").run(taskId);
@@ -714,6 +730,8 @@ function enqueue(db, thread, members, prompt, source, now, request=randomUUID(),
 
 function apply(db, body, now) {
   const {action} = body ?? {};
+  if (shared && ["command","cwd","path","shell","argv","device"].some(k=>Object.hasOwn(body,k)))
+    throw Error("Use a managed task and approved project.");
   if ((action==="workspace" || action==="cancelWorkspaceReview") && !cloud) {
     const {thread,taskId,project}=body;
     check(typeof taskId==="string" && typeof project==="string" && typeof thread==="string","Select a task.");
@@ -866,7 +884,7 @@ function apply(db, body, now) {
     const provider=body.provider;
     check(["codex","claude"].includes(provider),"Choose a chat provider.");
     const number=db.prepare("SELECT count(*) AS n FROM agents WHERE json_extract(profile,'$.chat')=1").get().n+1;
-    const id=apply(db,{action:"create",profile:{name:(provider==="codex" ? "Codex" : "Claude Code")+" · Chat "+number,
+    const id=apply(db,{action:"create",execution:body.execution,profile:{name:(provider==="codex" ? "Codex" : "Claude Code")+" · Chat "+number,
       folder:body.project,provider,model:"",memory:"",instructions:"",routine:"",intervalMinutes:0}},now);
     db.prepare("UPDATE agents SET profile=json_set(profile,'$.chat',json('true')) WHERE id=?").run(id);
     if (body.review===true) check(body.prompt,"Describe a task to review.");
@@ -892,6 +910,7 @@ function apply(db, body, now) {
     if (prev && body.expectedRoute !== undefined) checkRoute(prev,body.expectedRoute);
     const next = profile(body.profile,id,prev?.dailyLimit);
     if (shared && prev) check(next.folder===prev.folder,"Switch projects in the chat instead.");
+    if (shared) Object.assign(next,prev ? {execution:prev.execution ?? "cloud",device:prev.device ?? "cloud"} : preference(db,body.execution));
     if (prev?.chat) next.chat=true;
     if (!cloud && next.provider==="codex") validatePrimary(db,id,next.folder,dataDir);
     if (prev) {
@@ -941,6 +960,7 @@ function apply(db, body, now) {
     db.prepare(`INSERT INTO agents(id,profile,nextRun) VALUES(?,?,?)
       ON CONFLICT(id) DO UPDATE SET profile=excluded.profile,nextRun=excluded.nextRun`).run(id, JSON.stringify(next),due);
     if (!prev || moved) ensureGeneral(db,id);
+    if (shared && !prev && next.execution==="local") checkBinding(db,taskForSend(db,id),body);
     for (const room of rooms) ensureGeneral(db,room.id);
     if (prev && (prev.intervalMinutes !== next.intervalMinutes || prev.routine !== next.routine)) {
       db.prepare("UPDATE turns SET status='stopped' WHERE agent=? AND source='routine' AND status='queued'").run(id);
@@ -1002,7 +1022,20 @@ function apply(db, body, now) {
 export function mutate(body) {
   const db = open();
   try {
-    const result=transaction(db, () => apply(db,body,Date.now()));
+    const result=transaction(db, () => {
+      if (!shared || !["chat","create"].includes(body.action) || body.requestId===undefined)
+        return apply(db,body,Date.now());
+      const key=field(body.requestId,"request",100,true);
+      const fingerprint=createHash("sha256").update(JSON.stringify(body)).digest("hex");
+      const prior=db.prepare("SELECT * FROM creation_requests WHERE request=?").get(key);
+      if (prior) {
+        check(prior.fingerprint===fingerprint,"Request ID was already used.");
+        return prior.thread;
+      }
+      const thread=apply(db,body,Date.now());
+      db.prepare("INSERT INTO creation_requests VALUES(?,?,?)").run(key,fingerprint,thread);
+      return thread;
+    });
     if (body.action!=="workspace" || !body.decision) return result;
     try {
       const deadline=JSON.parse(result.review).expires;
@@ -1057,6 +1090,10 @@ function acquire(db, owner, now) {
       ON CONFLICT(singleton) DO UPDATE SET owner=excluded.owner,seen=excluded.seen WHERE seen<=?`)
     .run(owner,now,now-leaseMs).changes) return false;
   db.exec("INSERT OR IGNORE INTO host(singleton) VALUES(1); UPDATE host SET memoryLimited=0");
+  if (shared) {
+    for (const turn of runningOn(db,"cloud")) interrupt(db,turn);
+    return true;
+  }
   db.exec("DELETE FROM command_reviews");
   for (const turn of db.prepare("SELECT taskId,permissions,runner FROM turns WHERE status='running'").all()) {
     if (turn.runner==="native") blockNative(db,turn.taskId);
@@ -1086,9 +1123,9 @@ function schedule(db, now) {
 // Cloud edits lock one project while the turn runs. Local edits use task trees.
 // Parallelism is opt-in via Native direct tasks. A room, routine,
 // generic helper or classic CLI turn still uses the original agent-wide lock.
-function candidate(db, now) {
+function candidate(db, now, host={device:"cloud"}) {
   return db.prepare(`${dispatchable} SELECT t.id AS job,t.taskId,t.thread,t.agent,t.provider,t.model,t.prompt,t.effort,t.source,t.permissions,t.profileModel,t.runner,t.accountKey,t.writeGrant,t.routeContext,t.accessRevision,a.* FROM eligible t JOIN agents a ON t.agent=a.id
-    WHERE a.paused=0
+    WHERE a.paused=0 ${shared ? eligibleHost : ""}
     AND NOT EXISTS (
       SELECT 1 FROM turns r JOIN tasks live ON live.id=r.taskId JOIN tasks next ON next.id=t.taskId
       WHERE r.status='running' AND ? AND (json_extract(r.permissions,'$.files')='write'
@@ -1103,7 +1140,7 @@ function candidate(db, now) {
                     AND (r.runner!='native' OR t.runner!='native' OR r.taskId=t.taskId))
     AND NOT EXISTS (SELECT 1 FROM eligible p WHERE p.thread=t.thread AND p.position<t.position
                     AND (p.runner!='native' OR t.runner!='native' OR p.taskId=t.taskId))
-    ORDER BY t.position LIMIT 1`).get(now,Number(!!shared),day(now),now);
+    ORDER BY t.position LIMIT 1`).get(now,...(shared ? [host.device,JSON.stringify(host.capabilities ?? [])] : []),Number(!!shared),day(now),now);
 }
 
 function bindProject(db,agent,row) {
@@ -1159,8 +1196,8 @@ function verifyLaunch(db,agent,row) {
   return scope;
 }
 
-function claim(db, now) {
-  const row = candidate(db,now);
+function claim(db, now, host) {
+  const row = candidate(db,now,host);
   if (!row) return;
   const agent = resident(row,now);
   // Enforce again at claim time, including work queued by an older server.
@@ -1190,11 +1227,19 @@ function claim(db, now) {
   }
   // Controller turns may overtake held prompts. Keep provider history and
   // checkpoint excerpts in execution order even when submission order differs.
+  let attempt;
+  if (shared) {
+    attempt=randomUUID();
+    db.prepare("UPDATE turn_routes SET attempt=?,owner=?,protocol=? WHERE turnId=?")
+      .run(attempt,host.owner,host.protocol,row.job);
+  }
   const turn = db.prepare(`UPDATE turns SET status='running',activity='Starting…',
     dispatchOrder=max(rowid,coalesce((SELECT max(coalesce(dispatchOrder,rowid))+1 FROM turns
       WHERE taskId=? AND status IN ('completed','failed','stopped')),0))
     WHERE id=? RETURNING ${turnFields}`).get(row.taskId,row.job);
   if (shared) {
+    Object.assign(turn,binding(db,turn.taskId),{attempt});
+    if (turn.execution==="local") delete agent.folder;
     const images=db.prepare("SELECT payload FROM chat_images WHERE turnId=?").get(turn.id);
     if (images) turn.images=JSON.parse(images.payload);
   }
@@ -1528,10 +1573,95 @@ function finish(db,turn,{answer,error,durationMs,inputTokens,outputTokens,retryA
   }
 }
 
-// A single installation owns one lease. Each outbound poll acknowledges the
-// previous batch by listing every active or completed job. Never replay an
-// unacknowledged launch, even if the previous response was lost in transit.
-export function exchangeWorker({owner,sequence,jobs,availableMemory,pressure,workspace,projectsRoot}, now=Date.now()) {
+function withQueue(work) {
+  if (!shared) throw Error("Shared mode required.");
+  const db=open();
+  try { return transaction(db,()=>work(db)); }
+  finally { db.close(); }
+}
+
+export const enrollMac=grants=>withQueue(db=>enroll(db,grants));
+export const revokeMac=device=>withQueue(db=>{
+  check(db.prepare("UPDATE mac_devices SET digest=NULL,revoked=1 WHERE device=? AND revoked=0").run(device).changes,"Unknown device.");
+  expireMac(db,Date.now());
+});
+export const reconcileWrite=(id,attempt)=>withQueue(db=>{
+  check(db.prepare("UPDATE turn_routes SET reconcile=0 WHERE turnId=? AND attempt=? AND reconcile=1").run(id,attempt).changes,
+    "Review the interrupted turn and attempt.");
+});
+export const holds=()=>withQueue(db=>db.prepare("SELECT turnId,attempt,projectId,device FROM turn_routes WHERE reconcile=1").all());
+
+function runningOn(db,device) {
+  if (!shared) return db.prepare("SELECT * FROM turns WHERE status='running'").all();
+  return db.prepare(`SELECT t.*,r.attempt,r.protocol,r.owner FROM turns t JOIN turn_routes r ON r.turnId=t.id
+    WHERE t.status='running' AND r.device=?`).all(device);
+}
+
+// A poll acknowledges every job from the previous batch. Never replay
+// an unacknowledged launch, even if the response was lost in transit.
+function exchange(db,poll,host,now) {
+  const {jobs,sequence,owner,availableMemory,pressure}=poll;
+  const mac=host.device!=="cloud";
+  const reported=new Map(jobs.map(j=>[j.id,j]));
+  const active=runningOn(db,host.device);
+  for (const turn of active) {
+    const job=reported.get(turn.id);
+    if (turn.owner && (turn.owner!==owner || (job && turn.protocol===2 && job.attempt!==turn.attempt)))
+      throw Error("Stale attempt.");
+  }
+  const cancel=[],work=[];
+  let running=0;
+  for (const turn of active) {
+    const job=reported.get(turn.id);
+    if (!job) {
+      if (shared) interrupt(db,turn);
+      else finish(db,turn,{answer:"",error:"Worker lost delivery. Check before retrying.",
+        durationMs:null,inputTokens:null,outputTokens:null},now);
+      continue;
+    }
+    reported.delete(turn.id);
+    if (job.activity && !turn.cancelled)
+      db.prepare("UPDATE turns SET activity=? WHERE id=? AND activity<>?").run(job.activity,turn.id,job.activity);
+    if (job.result) finish(db,turn,job.result,now);
+    else {
+      running++;
+      if (turn.cancelled) cancel.push(turn.id);
+    }
+  }
+  for (const job of reported.values()) if (!job.result) cancel.push(job.id);
+  if (shared) expireMac(db,now);
+  if (!mac) schedule(db,now);
+  const free=ceiling(db)-running;
+  const ready=free>0 && (!shared || ((!enabled() || poll.protocol===2) && process.env.DECK_DRAIN!=="1")) &&
+    !!candidate(db,now,host);
+  const {slots,state}=memoryPolicy({availableMemory,pressure},ready);
+  if (!mac) db.prepare("UPDATE host SET memoryLimited=?").run(state);
+  let lastBatch=host.lastBatch;
+  if (ready && slots>0 && now-lastBatch>=1000) {
+    for (let i=0;i<Math.min(free,slots);i++) {
+      const item=claim(db,now,{...host,owner,protocol:poll.protocol===2 ? 2 : 1});
+      if (!item) break;
+      work.push(item);
+    }
+    if (work.length) lastBatch=now;
+  }
+  if (mac) db.prepare("UPDATE host_sessions SET lastBatch=? WHERE owner=?").run(lastBatch,owner);
+  else db.prepare("INSERT OR REPLACE INTO outbound VALUES(1,?,?,?)").run(owner,sequence,lastBatch);
+  return {sequence,work,cancel};
+}
+
+export function exchangeMac(poll,token,now=Date.now()) {
+  if (!shared || !enabled()) return;
+  return withQueue(db=>{
+    const host=macSession(db,poll,token,now);
+    if (!host) return;
+    expireMac(db,now);
+    return exchange(db,poll,host,now);
+  });
+}
+
+export function exchangeWorker(poll, now=Date.now()) {
+  const {owner,sequence,jobs,workspace,projectsRoot}=poll;
   if (!hostInfo().outbound || projectsRoot !== shared || workspace !== cloud || realpathSync(process.env.DECK_WORKSPACE) !== cloud) return;
   const db = open();
   try {
@@ -1544,46 +1674,7 @@ export function exchangeWorker({owner,sequence,jobs,availableMemory,pressure,wor
       } else {
         if (jobs.length || !acquire(db,owner,now)) return;
       }
-      const reported = new Map(jobs.map(job=>[job.id,job]));
-      const cancel = [];
-      let running = 0;
-      for (const turn of db.prepare("SELECT * FROM turns WHERE status='running'").all()) {
-        const job = reported.get(turn.id);
-        if (!job) {
-          finish(db,turn,{answer:"",error:"Worker lost delivery. Check before retrying.",
-            durationMs:null,inputTokens:null,outputTokens:null});
-          continue;
-        }
-        reported.delete(turn.id);
-        if (job.activity && !turn.cancelled) {
-          db.prepare("UPDATE turns SET activity=? WHERE id=? AND activity<>?").run(job.activity,turn.id,job.activity);
-        }
-        if (job.result) {
-          finish(db,turn,job.result,now);
-        } else {
-          running++;
-          if (turn.cancelled) cancel.push(turn.id);
-        }
-      }
-      // A result repeated after a lost acknowledgement is already settled.
-      for (const job of reported.values()) if (!job.result) cancel.push(job.id);
-      schedule(db,now);
-      const free = ceiling(db)-running;
-      const ready = free>0 && !!candidate(db,now);
-      const {slots,state} = memoryPolicy({availableMemory,pressure},ready);
-      db.prepare("UPDATE host SET memoryLimited=?").run(state);
-      let lastBatch = previous?.lastBatch ?? 0;
-      const work = [];
-      if (ready && slots>0 && now-lastBatch>=1000) {
-        for (let i=0; i<Math.min(free,slots); i++) {
-          const item = claim(db,now);
-          if (!item) break;
-          work.push(item);
-        }
-        if (work.length) lastBatch=now;
-      }
-      db.prepare("INSERT OR REPLACE INTO outbound VALUES(1,?,?,?)").run(owner,sequence,lastBatch);
-      return {sequence,work,cancel};
+      return exchange(db,poll,{device:"cloud",lastBatch:previous?.lastBatch ?? 0},now);
     });
   } finally { db.close(); }
 }

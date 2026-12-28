@@ -1,0 +1,168 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const result={answer:"Synthetic reply",error:"",durationMs:1,inputTokens:null,outputTokens:null};
+const report=({turn},extra={})=>({id:turn.id,attempt:turn.attempt,activity:"Testing",...extra});
+const load=()=>import("./residents.mjs?"+randomUUID());
+async function setup(t,reverse=false) {
+  const home=realpathSync(mkdtempSync(join(tmpdir(),"deck-hosts-")));
+  const before=process.env;
+  t.after(()=>{process.env=before;rmSync(home,{recursive:true,force:true});});
+  function dir(name) {const d=join(home,name); mkdirSync(d); return d;}
+  const project=dir("sample"),projectsRoot=dir("catalog");
+  process.env={HOME:home,DECK_WORKSPACE:project,DECK_PROJECTS_DIR:projectsRoot,
+    DECK_RESIDENTS_DIR:dir("state"),DECK_OUTBOUND_WORKER:"1",DECK_MANAGED_WORKER:"1",DECK_HOST_ROUTING:"1"};
+  const api=await load();
+  const projectId=api.dashboard().projects[0].projectId;
+  const paired=api.enrollMac([projectId]);
+  const chat=api.mutate({action:"chat",project,provider:"codex",execution:reverse?"cloud":"local"});
+  const agent=api.mutate({action:"create",execution:reverse?"local":"cloud",profile:{
+    name:"Agent",folder:project,provider:"codex",model:"",memory:"",instructions:"",routine:"",intervalMinutes:0}});
+  const read=thread=>api.snapshot(thread,project);
+  const send=(thread,requestId=randomUUID(),extra={})=>api.mutate({action:"send",thread,project,
+    taskId:read(thread).tasks[0].id,prompt:"Inspect",requestId,...extra});
+  let now=Date.now();
+  const worker=(mac=false)=>{
+    const owner=randomUUID();
+    let sequence=0;
+    return (jobs=[],extra={})=>{
+      const poll={owner,sequence:++sequence,availableMemory:2**33,jobs,protocol:2,capabilities:[{projectId,provider:"codex",files:"write"}],...extra};
+      now+=1100;
+      return mac ? api.exchangeMac(poll,mac.token,now) : api.exchangeWorker({...poll,workspace:project,projectsRoot},now);
+    };
+  };
+  return {api,paired,projectId,local:reverse?agent:chat,cloud:reverse?chat:agent,read,send,worker,project,advance:ms=>now+=ms};
+}
+
+for (const reverse of [false,true]) test("Mac offline with "+(reverse?"persistent agent":"regular chat")+" assigned locally",async t=>{
+  const {paired,local,cloud,read,send,worker}=await setup(t,reverse);
+  const key=randomUUID();
+  send(local,key);send(local,key);send(cloud);
+  const remote=worker();
+  const {work}=remote();
+  assert.deepEqual(work.map(w=>w.turn.agent),[cloud]);
+  remote([report(work[0],{result})]);
+  assert.equal(read(local).turns.length,1);
+  assert.equal(read(local).turns[0].status,"queued");
+  assert.equal(read(cloud).turns[0].answer,result.answer);
+  const mac=worker(paired);
+  const [job]=mac().work;
+  assert.equal(job.turn.agent,local);
+  const phone=await load();
+  phone.mutate({action:"stop",id:job.turn.id});
+  assert.deepEqual(mac([report(job)]).cancel,[job.turn.id]);
+  mac([report(job,{result})]);
+  assert.equal(read(local).turns[0].status,"stopped");
+});
+
+test("capabilities, device revocation, restart and stale attempts fence both directions",async t=>{
+  const {api,paired,local,cloud,read,send,worker,advance,projectId}=await setup(t);
+  assert.throws(()=>send(local,randomUUID(),{command:"pwd"}));
+  assert.throws(()=>send(local,randomUUID(),{routeRevision:0}));
+  send(local);
+  const mac=worker(paired);
+  assert.equal(worker({token:randomUUID()})(),undefined);
+  assert.deepEqual(mac([],{capabilities:[{projectId,provider:"claude",files:"read"}]}).work,[]);
+  const [job]=mac().work;
+  assert.equal(job.agent.folder,undefined);
+  assert.equal(job.turn.projectId,projectId);
+  assert.throws(()=>mac([report(job,{result,attempt:randomUUID()})]),/Stale/);
+  const remote=worker();
+  send(cloud);
+  const [other]=remote().work;
+  assert.equal(read(local).turns[0].status,"running");
+  mac([report(job)]);
+  assert.equal((await load()).snapshot(local).turns[0].activity,"Testing");
+  remote([report(other,{result})]);
+  advance(21000);
+  assert.equal(mac([report(job,{result})]),undefined);
+  const replacement=worker(paired);
+  assert.deepEqual(replacement().work,[]);
+  assert.equal(read(local).turns[0].status,"failed");
+  send(local);
+  const [next]=replacement().work;
+  assert.equal(mac([report(job,{result})]),undefined);
+  replacement([report(next,{result})]);
+  assert.deepEqual(read(local).turns.map(turn=>turn.answer),["",result.answer]);
+  api.revokeMac(paired.device);
+  assert.equal(replacement(),undefined);
+  assert.throws(()=>send(local),/access/);
+  assert.ok(!JSON.stringify(read(local)).includes(paired.token));
+});
+
+test("an uncertain writer holds the project across leases until operator reconciliation",async t=>{
+  const {api,paired,local,cloud,read,send,worker,advance,project}=await setup(t);
+  const taskId=read(local).tasks[0].id;
+  send(local,randomUUID(),{permissions:{config:"isolated",mcp:"restricted",servers:[],files:"write"},
+    writeApproval:{taskId,cwd:project,prompt:"Inspect"}});
+  const mac=worker(paired);
+  const [job]=mac().work;
+  send(cloud);
+  const remote=worker();
+  assert.deepEqual(remote().work,[]);
+  advance(22000);
+  const replacement=worker();
+  assert.deepEqual(replacement().work,[]);
+  assert.equal(mac([report(job,{result})]),undefined);
+  const restarted=await load();
+  assert.throws(()=>send(cloud),/Reconcile/);
+  assert.throws(()=>api.reconcileWrite(job.turn.id,randomUUID()));
+  restarted.reconcileWrite(job.turn.id,job.turn.attempt);
+  assert.equal(replacement().work[0].turn.agent,cloud);
+});
+
+test("rollback drains without redirecting queued jobs, preserving cloud history and offline cancellation",async t=>{
+  const {paired,local,cloud,send,worker,read}=await setup(t);
+  send(local);send(cloud);
+  const remote=worker(),mac=worker(paired);
+  process.env.DECK_DRAIN="1";
+  assert.deepEqual(mac().work,[]);
+  assert.deepEqual(remote().work,[]);
+  delete process.env.DECK_DRAIN;
+  delete process.env.DECK_HOST_ROUTING;
+  const previous=await load();
+  assert.equal(mac(),undefined);
+  const [job]=remote([],{protocol:1}).work;
+  assert.equal(job.turn.agent,cloud);
+  remote([report(job,{result})],{protocol:1});
+  previous.mutate({action:"stop",id:read(local).turns[0].id});
+  process.env.DECK_HOST_ROUTING="1";
+  assert.deepEqual(mac().work,[]);
+  assert.equal(read(local).turns[0].status,"stopped");
+  assert.equal(read(cloud).turns[0].answer,result.answer);
+});
+
+test("the Mac endpoint requires both private proxy identity and an enrolled credential",async t=>{
+  const {api,paired}=await setup(t);
+  const {macRequest}=await import("./resident-broker.mjs");
+  Object.assign(process.env,{DECK_HOST:"test.ts.net",DECK_LOGIN:"fixture"});
+  const poll=(headers={},extra={})=>{
+    const body=JSON.stringify({protocol:2,sequence:1,owner:randomUUID(),jobs:[],capabilities:[],availableMemory:10,...extra});
+    return macRequest(new Request("https://test.ts.net/api/residents/mac",{method:"POST",body,
+      headers:{authorization:"Bearer "+paired.token,"tailscale-user-login":"fixture","content-length":String(body.length),...headers}}),api.exchangeMac);
+  };
+  for (const headers of [{origin:"https://test.ts.net"},{"tailscale-user-login":"unknown"},{authorization:""}])
+    assert.equal((await poll(headers)).status,403);
+  assert.equal((await poll({},{workspace:"/tmp"})).status,400);
+  assert.equal((await poll()).status,200);
+  api.revokeMac(paired.device);
+  assert.equal((await poll()).status,409);
+});
+
+test("repeated creation is atomic and a legacy binary cannot start a Mac turn",async t=>{
+  const {DatabaseSync}=await import("node:sqlite");
+  const {api,project,read}=await setup(t);
+  const body={action:"chat",execution:"local",provider:"codex",prompt:"Review",project,requestId:randomUUID()};
+  const thread=api.mutate(body);
+  assert.equal((await load()).mutate(body),thread);
+  assert.throws(()=>api.mutate({...body,execution:"cloud"}));
+  const db=new DatabaseSync(join(api.dataDir,"state.sqlite"));
+  try {
+    assert.throws(()=>db.prepare("UPDATE turns SET status='running' WHERE thread=?").run(thread),/routed worker/);
+    assert.equal(read(thread).turns.length,1);
+  } finally { db.close(); }
+});

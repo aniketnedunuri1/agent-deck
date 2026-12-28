@@ -67,8 +67,8 @@ export async function runOutbound({
   async function poll() {
     // Activity or results can arrive while fetch is pending. Only retire results
     // included in this exact request, after a matching acknowledgement.
-    const jobs = Array.from(active, ([id,{activity,result}]) => ({id,activity,result}));
-    const body = JSON.stringify({owner,sequence:++sequence,workspace:config.workspace,projectsRoot:config.root,...memorySample(availableMemory()),jobs});
+    const jobs = Array.from(active, ([id,{activity,result,attempt}]) => ({id,activity,result,attempt}));
+    const body = JSON.stringify({protocol:2,owner,sequence:++sequence,workspace:config.workspace,projectsRoot:config.root,...memorySample(availableMemory()),jobs});
     const timeout = AbortSignal.timeout(Math.min(4000,timeLeft()));
     const sentAt = now();
     let response, data;
@@ -97,7 +97,7 @@ export async function runOutbound({
       const {id} = work.turn;
       if (active.has(id) || started.has(id)) continue;
       if (active.size >= 10 || data.cancel.includes(id)) throw Error("Invalid worker assignment.");
-      const job = {controller:new AbortController(), activity:"Starting…"};
+      const job = {attempt:work.turn.attempt,controller:new AbortController(), activity:"Starting…"};
       // The broker owns permanent deduplication. Keep only a recent process-local guard.
       started.add(id);
       if (started.size > 4096) started.delete(started.values().next().value);

@@ -24,6 +24,8 @@ const data={personal:{desktop:"b".repeat(64),mac:"a".repeat(64),model:agent.mode
   host:{name:"Fixture",outbound:false,links:[]},project:folder,tasks:[task],rooms:[],delegations:[],turns:[turn],
   facts:[],capacity:{running:0,queued:0,memoryLimited:false},online:true,expected:false,
   approvals:[],forge:null,folderOnly:true,writeGrant:null};
+// Exercise the Mac renderer without connecting to an actual shared Deck.
+process.env.DECK_DESKTOP_ORIGIN="https://fixture.invalid";
 const app=next({dev:false,hostname:"127.0.0.1"});
 const handle=app.getRequestHandler();
 const server=createServer((req,res)=>{
@@ -46,6 +48,67 @@ try {
   const origin="http://127.0.0.1:"+server.address().port;
   browser=await chromium.launch({headless:true,chromiumSandbox:true,
     ...(process.env.CHROME_BIN ? {executablePath:process.env.CHROME_BIN} : {channel:"chrome"})});
+  {
+    const page=await browser.newPage({viewport:{width:1280,height:812},serviceWorkers:"block"});
+    page.setDefaultTimeout(10000);
+    const writes=[];
+    const projects=["Unpaired","Paired"].map(name=>({name,folder:"/srv/"+name,projectId:name}));
+    await page.route("**/*",route=>{
+      const req=route.request();
+      const url=new URL(req.url());
+      if (url.origin!==origin) return route.abort();
+      if (req.method()==="POST") {
+        writes.push([url.pathname,req.postDataJSON()]);
+        return route.fulfill({json:{ok:true,launchId:"fixture"}});
+      }
+      if (url.pathname==="/api/shared") return route.fulfill({json:{
+        projects,rows:[],partners:[],online:true,routing:true,mac:{grants:["Paired"],capabilities:[]},
+      }});
+      if (url.pathname==="/api/meta") return route.fulfill({json:{
+        home:"/Users/test",recentDirs:[],installed:["codex"],ghostty:"ok",
+      }});
+      return route.continue();
+    });
+    await page.addInitScript(()=>{
+      window.picks=[];
+      window.agentDeck={pickFolder:async start=>{
+        window.picks.push(start);
+        return window.picks.length===1 ? null : "/Users/test/My Project";
+      }};
+    });
+    await page.goto(origin+"/shared");
+    await page.getByText("Cloud online").waitFor({state:"attached"});
+    const button=name=>page.getByRole("button",{name,exact:true}).first();
+    await button("New task").click();
+    const cwd=page.locator("#cwd");
+    const prompt=page.getByLabel("First message (optional)");
+    await cwd.fill("Paired");
+    await button("Local").click();
+    assert.equal(await page.getByLabel("Launch destination").innerText(),"Shared chat");
+    assert.deepEqual(await page.evaluate(()=>window.picks),[]);
+    await button("Cloud").click();
+    await cwd.fill("Unpaired");
+    await prompt.fill("Local draft");
+    await button("Local").click();
+    await page.getByText(/This session stays on your Mac/).waitFor();
+    assert.equal(await cwd.inputValue(),"");
+    const run=page.getByRole("button",{name:/Run task/});
+    assert.ok(await run.isDisabled());
+    await button("Browse").click();
+    assert.equal(await cwd.inputValue(),"~/My Project");
+    await button("Cloud").click();
+    assert.equal(await cwd.inputValue(),"Unpaired");
+    await button("Local").click();
+    assert.equal(await cwd.inputValue(),"~/My Project");
+    assert.equal(await prompt.inputValue(),"Local draft");
+    assert.deepEqual(await page.evaluate(()=>window.picks),["/Users/test","/Users/test"]);
+    assert.deepEqual(writes,[]);
+    await run.click();
+    await cwd.waitFor({state:"detached"});
+    assert.deepEqual(writes,[["/api/actions",{action:"launch",agent:"codex",cwd:"~/My Project",prompt:"Local draft",where:"tab"}]]);
+    await page.close();
+    console.log("Mac picker, paired chat, cancellation, switching and local-only launch passed");
+  }
   for (const width of [1280,375]) {
     const page=await browser.newPage({viewport:{width,height:812},serviceWorkers:"block"});
     const errors=[];

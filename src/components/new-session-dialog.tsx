@@ -75,7 +75,11 @@ export function NewSessionDialog({
   const [reviewChoice, setReviewChoice] = React.useState<TeamAgent>();
   const available = teamAgents.filter(id => installed.includes(id));
   const [choice, setChoice] = React.useState<AgentId | "auto">(defaultAgent ?? "auto");
-  const [folder, setFolder] = React.useState<string>();
+  // Never treat a catalog name as a Mac path or send a picked path to the catalog.
+  const sharedFolder = React.useState<string>();
+  const localFolder = React.useState<string>();
+  const [folder, setFolder] = shared ? sharedFolder : localFolder;
+  const [macFolder, setMacFolder] = localFolder;
   const [prompt, setPrompt] = React.useState("");
   // Freeze the suggestion while the user types, even if a different chat becomes active.
   const [history] = React.useState(() => [...sessions].sort((a,b) => b.updatedAt - a.updatedAt));
@@ -103,22 +107,31 @@ export function NewSessionDialog({
   const paired = !!project?.projectId && !!shared?.mac?.grants.includes(project.projectId);
   const canLaunch = (!shared?.routing || execution==="cloud" || (execution==="local" && paired)) && (!shared || !!project) && !!agent && !busy && !picking && !!cwd.trim() &&
     (team ? hasPrompt && !!reviewer && (!!shared || !invalidUrl) : !hasPrompt || takesPrompt);
-  const browse = async () => {
-    if (shared) { add(true); return; }
+  const pickMacFolder = async (start: string, userHome: string) => {
     setPicking(true);
     try {
-      const start = cwd.trim() || "~";
       // In the desktop app use the native sheet; in a browser, the server shows macOS's picker.
       const d = desktop();
       const picked = d
-        ? await d.pickFolder(start.replace(/^~(?=$|\/)/, home))
+        ? await d.pickFolder(start.replace(/^~(?=$|\/)/, userHome))
         : (await act({ action: "pick-folder", start })).path;
-      if (picked) setFolder(shortPath(picked.replace(/\/$/, "") || "/", home));
+      if (picked) setMacFolder(shortPath(picked.replace(/\/$/, "") || "/", userHome));
     } catch (err) {
       toast.error((err as Error).message);
     } finally {
       setPicking(false);
     }
+  };
+
+  const chooseHost = (host: Execution) => {
+    if (host === "local" && deck?.local && !paired) {
+      if (!local) setWhere("tab");
+      setExecution(undefined);
+      if (!macFolder) void pickMacFolder("~", deck.local.home);
+      return;
+    }
+    setWhere("shared");
+    setExecution(host);
   };
 
   const submit = async (e: React.FormEvent) => {
@@ -169,7 +182,8 @@ export function NewSessionDialog({
             <Toggle checked={team} change={value=>{ if (value && where==="window") setWhere("tab"); setTeam(value); }}><span className="sr-only">Add </span>Reviewer</Toggle>
           </DialogHeader>
           <div className="min-h-0 space-y-4 overflow-y-auto px-5 py-4">
-          {shared?.routing && <HostChoice value={execution} change={setExecution} available={paired} busy={busy}/>}
+          {deck?.routing && <HostChoice value={local ? "local" : execution} change={chooseHost}
+            available={paired || !!deck.local} busy={busy || picking}/>}
           <PromptInput agent={agent} shared={!!shared}
             id="prompt"
             aria-label={team ? "Team task" : "First message (optional)"}
@@ -203,9 +217,11 @@ export function NewSessionDialog({
               <Folder className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground"/>
               <Input id="cwd" list={shared ? "shared-folders" : undefined} autoComplete="off" value={cwd} onChange={e=>setFolder(e.target.value)} placeholder={shared ? "Search connected projects" : "~/Documents/project"} className="h-10 pr-20 pl-9 font-mono md:text-xs"/>
               {shared && <datalist id="shared-folders">{roots.map(name => <option value={name} key={name} />)}</datalist>}
-              <button type="button" className="absolute inset-y-1 right-1 rounded-md px-3 text-xs font-medium text-primary hover:bg-accent" onClick={browse} disabled={picking}>Browse</button>
+              <button type="button" className="absolute inset-y-1 right-1 rounded-md px-3 text-xs font-medium text-primary hover:bg-accent"
+                onClick={() => shared ? add(true) : void pickMacFolder(cwd.trim() || "~", home)} disabled={picking || busy}>Browse</button>
             </div>
             {shared && !project && cwd && <p className="text-xs text-muted-foreground">Choose a connected folder or use Browse to add one.</p>}
+            {local && <p className="text-xs text-muted-foreground">This session stays on your Mac and won’t appear on your phone.</p>}
           </div>
 
           {!team && <div className="grid gap-1.5">
@@ -305,8 +321,8 @@ export function NewSessionDialog({
           </>}
           </div>
           <DialogFooter className="m-0 flex-row flex-wrap items-center justify-end rounded-none px-5 py-3 sm:justify-between">
-            {deck && !deck.local ? <span className="text-xs text-muted-foreground">Shared chat</span> : team && !deck ? <span className="hidden text-xs text-muted-foreground sm:block">Runs in the background</span> : <Select value={where} onValueChange={(v) => {
-              if ((v === "shared") !== !!shared) { setFolder(undefined); setChoice("auto"); }
+            {deck && !deck.local ? <span className="text-xs text-muted-foreground">Shared chat</span> : team && !deck ? <span className="hidden text-xs text-muted-foreground sm:block">Runs in the background</span> : <Select value={where} disabled={busy || picking} onValueChange={(v) => {
+              if ((v === "shared") !== !!shared) { setExecution(undefined); setChoice("auto"); }
               setWhere(v as typeof where);
             }}>
               <SelectTrigger aria-label="Launch destination" size="sm" className="h-8 w-40 text-xs">

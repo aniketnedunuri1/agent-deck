@@ -74,7 +74,9 @@ node scripts/resident-mac.mjs run "$CONFIG"
 
 Use `write` only to make reviewed Codex edits available in that exact folder. Specify `codex,claude` only if both providers should be available. Claude remains read-only. Local edits require a per-message decision. The runner verifies the folder identity, grant file, device and installed provider before work. Changing the file or losing the lease stops the process. Supervise the run command independently of the renderer and restart it after a lease loss. Allow the old lease to expire before restarting. A Mac without a running worker cannot take Local work.
 
-When routing is enabled, choose **Local** or **Cloud** in New task or New agent. The header shows the task location. A managed Local task opens its interactive shared Ghostty client. Standalone CLI tabs and their input remain separate. The Mac sends provider messages, activity and answers to the shared queue. It does not upload a folder. Do not ask a provider to include sensitive files in a reply.
+In the Mac app, choose **New task → Local** for a project without a Mac grant. Choose a folder in the Mac picker, then start the session in Ghostty. Cancelling the picker lets you type a path or use **Browse**. This standalone session stays on the Mac. It does not create a shared chat, grant access, connect a repository or import files. Switching back to **Cloud** restores the shared project selection. The draft stays in the dialog, so review it before sending.
+
+For a paired project, **Local** in a shared chat still uses the paired worker. You can always use the destination menu to open a separate Ghostty tab or window. Phones, web browsers and shared agent creation require a project grant for Local execution. The task header shows the location. A managed Local task opens its interactive shared Ghostty client. The Mac sends provider messages, activity and answers to the shared queue. It does not upload a folder. Do not ask a provider to include sensitive files in a reply.
 
 ### Explicit repository access
 

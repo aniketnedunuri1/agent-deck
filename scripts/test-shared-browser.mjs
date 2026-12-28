@@ -86,6 +86,7 @@ try {
   await laptop.locator("input[type=file]").setInputFiles(project);
   await button(laptop,"Import project").click();
   await laptop.waitForFunction(()=>document.querySelector("#cwd")?.value==="Sample app");
+  assert.ok(await button(laptop,"Local").isDisabled(),"A browser cannot launch a Mac folder without a grant");
   const folder=join(process.env.DECK_PROJECTS_DIR,"Sample app");
   assert.equal(readFileSync(join(folder,"README.md"),"utf8"),"blue");
   for (const name of [".env","private.txt"]) assert.throws(()=>readFileSync(join(folder,name)));
@@ -156,6 +157,9 @@ try {
   await phone.keyboard.press("Escape");
   await button(phone,"New task").click();
   await phone.getByLabel("Add Reviewer").waitFor();
+  await phone.locator("#cwd").fill("Sample app");
+  assert.ok(await button(phone,"Local").isDisabled());
+  assert.equal(await phone.getByLabel("Launch destination").count(),0);
   if (process.env.DECK_SCREENSHOTS) await phone.screenshot({animations:"disabled",path:"dist/qa/task-phone.png"});
   await button(phone,"Cancel").click();
   await button(phone,"Navigation").click();

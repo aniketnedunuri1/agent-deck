@@ -140,3 +140,29 @@ test("an offline Mac import preserves task context without exporting permissions
     assert.equal(view.tasks[1].latestTurnId,job.turn.id);
   } finally {process.env=original;}
 });
+
+test("classic cards sync across clients without altering the underlying agent or transcript",async t=>{
+  const {agent,second,poll,mutate,load,snapshot,dashboard}=await fixture(t);
+  const thread=mutate({action:"chat",project:second,provider:"codex",prompt:"Check colors"});
+  const row=dashboard().rows.find(r=>r.thread===thread);
+  const change=(change,extra={})=>mutate({action:"chatCard",id:row.taskId,change,...extra});
+  assert.throws(()=>change("close"));
+  const [job]=poll();
+  assert.equal(job.turn.prompt,"Check colors");
+  assert.equal(job.turn.permissions.files,"read");
+  poll([{id:job.turn.id,result}]);
+  const other=await load();
+  const card=()=>other.dashboard().rows.find(r=>r.taskId===row.taskId);
+  assert.equal(card().unseen,job.turn.createdAt);
+  assert.throws(()=>change("read",{seen:Date.now()+10000}));
+  change("read",{seen:job.turn.createdAt});
+  assert.equal(card().unseen,undefined);
+  change("rename",{name:"Palette"});
+  assert.equal(card().label,"Palette");
+  change("close");
+  assert.equal(card().closed,true);
+  change("restore");
+  assert.equal(card().closed,false);
+  assert.equal(other.snapshot(thread,second).turns[0].answer,result.answer);
+  assert.throws(()=>change("rename",{id:snapshot(agent,second).tasks[0].id,name:"Wrong target"}));
+});

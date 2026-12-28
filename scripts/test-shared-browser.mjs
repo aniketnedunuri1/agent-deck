@@ -32,9 +32,9 @@ let browser,worker;
 process.exitCode=1;
 const button=(page,name)=>page.getByRole("button",{name,exact:true}).first();
 async function send(page,text,edit=false) {
-  await page.getByLabel("Message",{exact:true}).fill(text);
+  await page.getByRole("textbox",{name:/^Message( Codex)?$/}).fill(text);
   if (edit) await page.getByLabel("Allow edits").check();
-  await button(page,"Send message").click();
+  await page.getByRole("button",{name:/^Send( message)?$/}).click();
   if (edit) await button(page,"Approve and run").click();
 }
 try {
@@ -79,9 +79,13 @@ try {
   const folder=join(process.env.DECK_PROJECTS_DIR,"Sample app");
   assert.equal(readFileSync(join(folder,"README.md"),"utf8"),"blue");
   for (const name of [".env","private.txt"]) assert.throws(()=>readFileSync(join(folder,name)));
-  await button(laptop,"New chat").click();
-  await send(laptop,"Check the README");
+  await laptop.getByLabel("First message (optional)").fill("Check the README");
+  await laptop.getByRole("button",{name:/Run task/}).click();
+  await button(laptop,"Open terminal").waitFor();
+  assert.equal(await laptop.getByLabel("Conversation views").count(),0);
+  await button(laptop,"Agent graph").waitFor();
   await laptop.getByText("Check the README",{exact:true}).first().waitFor();
+  if (process.env.DECK_SCREENSHOTS) await laptop.screenshot({path:"dist/qa/classic-mac.png"});
   await laptop.close();
   await phone.locator(".session-folder .party-row").filter({hasText:"Chat 1"}).waitFor();
   assert.equal(await phone.locator(".party-row").count(),1);
@@ -95,7 +99,10 @@ try {
   assert.equal(calls[1].turn.permissions.files,"write");
   assert.equal(calls[1].history[0].answer,"Reply number 1");
   assert.equal(await phone.evaluate(()=>document.body.scrollWidth<=innerWidth),true);
-  await button(phone,"Back to sessions").click();
+  if (process.env.DECK_SCREENSHOTS) await phone.screenshot({path:"dist/qa/classic-phone.png"});
+  await button(phone,"Open terminal").click();
+  await button(phone,"Back to chat").click();
+  await button(phone,"Close").click();
   await button(phone,"Navigation").click();
   await button(phone,"Persistent agents").click();
   await phone.locator("select[aria-label=Project] option:checked").filter({hasText:"Sample app"}).waitFor({state:"attached"});
@@ -108,7 +115,21 @@ try {
   await send(phone,"What color?");
   await phone.getByText("Reply number 3",{exact:false}).first().waitFor();
   const second=await client(1280);
-  await second.locator(".party-row").filter({hasText:"Check colors"}).click();
+  await second.locator(".party-row").filter({hasText:"Chat 1"}).waitFor();
+  assert.equal(await second.locator(".party-row").count(),1);
+  await second.getByRole("button",{name:/Rename session:/}).first().click();
+  await second.getByLabel("Session name").fill("Colors");
+  await button(second,"Save").click();
+  await second.locator(".party-row").filter({hasText:"Colors"}).waitFor();
+  second.once("dialog",dialog => dialog.accept());
+  await button(second,"Close chat: Colors").click();
+  await second.locator(".party-row").waitFor({state:"detached"});
+  await second.getByRole("button",{name:/All sessions/}).click();
+  await second.locator(".party-row").filter({hasText:"Colors"}).click();
+  await second.getByText("Reply number 2",{exact:true}).waitFor();
+  await button(second,"Close").click();
+  await button(second,"Persistent agents").click();
+  await second.getByRole("button",{name:/Check colors/}).first().click();
   await second.getByText("Reply number 3",{exact:false}).first().waitFor();
   await send(second,"Check again");
   await second.getByText("Reply number 4",{exact:false}).first().waitFor();

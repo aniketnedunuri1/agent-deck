@@ -45,23 +45,23 @@ function layout(root: GraphAgent, agents: GraphAgent[]) {
   return { nodes, edges, w: Math.max(...nodes.map(n => n.x)) + width + 24, h: 28 + nextRow * row };
 }
 
-type GraphProps = { session: ClientSession; items: ChatItem[] | null; prompt?: ChatItem };
+type GraphProps = { shared?: boolean; session: ClientSession; items: ChatItem[] | null; prompt?: ChatItem };
 
-export function SessionGraph({ session, items, prompt }: GraphProps) {
+export function SessionGraph({ session, items, prompt, shared }: GraphProps) {
   const [open, setOpen] = useState(false);
   return <Dialog open={open} onOpenChange={setOpen}>
     <DialogTrigger asChild><Button size={prompt ? "xs" : "sm"} variant={prompt ? "ghost" : "outline"}><Network />{prompt ? "View summary" : "Agent graph"}</Button></DialogTrigger>
-    {open && <GraphContent session={session} items={items} prompt={prompt} />}
+    {open && <GraphContent shared={shared} session={session} items={items} prompt={prompt} />}
   </Dialog>;
 }
 
-function GraphContent({ session, items, prompt }: GraphProps) {
+function GraphContent({ session, items, prompt, shared }: GraphProps) {
   const [claude, setClaude] = useState<GraphAgent[] | null>(null);
   const [failed, setFailed] = useState(false);
   const [selected, setSelected] = useState<string>();
   const [view, setView] = useState("trace");
   const reduced = useReducedMotion();
-  const loadClaude = session.agent === "claude" && session.hasTranscript;
+  const loadClaude = !shared && session.agent === "claude" && session.hasTranscript;
   useEffect(() => {
     if (!loadClaude) return;
     const controller = new AbortController();

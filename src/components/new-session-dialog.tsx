@@ -2,6 +2,8 @@
 
 import * as React from "react";
 import { toast } from "sonner";
+import { NewProject, ProjectSelect } from "./shared-sidebar";
+import type { SharedProject } from "@/lib/residents";
 import { Companion } from "./party";
 import { Folder, History, Sparkles, CodeXml, FlaskConical, Monitor, ListChecks, ShieldCheck } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -40,9 +42,11 @@ export function NewSessionDialog({
   home,
   defaultAgent,
   onLaunched,
+  shared,
   startTeam,
   onTeam,
 }: {
+  shared?: { projects: SharedProject[]; refresh: () => void; start: (project: string, provider: AgentId, prompt: string) => Promise<void> };
   open: boolean;
   onOpenChange: (o: boolean) => void;
   installed: AgentId[];
@@ -82,8 +86,10 @@ export function NewSessionDialog({
   const [where, setWhere] = React.useState<"window" | "tab">("tab");
   const [busy, setBusy] = React.useState(false);
 
+  const [adding, add] = React.useState(false);
+  const project = shared?.projects.find(p => p.name === cwd);
   const [picking, setPicking] = React.useState(false);
-  const canLaunch = !!agent && !busy && !picking && !!cwd.trim() &&
+  const canLaunch = (!shared || !!project) && !!agent && !busy && !picking && !!cwd.trim() &&
     (team ? hasPrompt && !!reviewer && !invalidUrl : !hasPrompt || takesPrompt);
   const browse = async () => {
     setPicking(true);
@@ -107,6 +113,7 @@ export function NewSessionDialog({
     if (!canLaunch || !agent) return;
     setBusy(true);
     try {
+      if (shared && project) return await shared.start(project.folder,agent,prompt.trim());
       if (team) {
         const {task} = await teamRequest({action:"start",builder:agent,reviewer,mode,autoFix,preview:browser ? preview.trim() : undefined,cwd:cwd.trim(),prompt:prompt.trim()});
         onOpenChange(false);
@@ -126,7 +133,7 @@ export function NewSessionDialog({
   };
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <><Dialog open={open && !adding} onOpenChange={value => { if (!busy) onOpenChange(value); }}>
       <DialogContent className="task-launcher max-h-[94dvh] overflow-hidden p-0 sm:max-w-[540px]"
         onOpenAutoFocus={e => {
           e.preventDefault();
@@ -139,14 +146,14 @@ export function NewSessionDialog({
               {team ? "New team task" : "New task"}
             </DialogTitle>
             <DialogDescription className="sr-only">{team ? "The builder works in this folder, then the reviewer checks its work." : "Enter a task or leave the message blank to start a chat."}</DialogDescription>
-            <Toggle checked={team} change={setTeam}><span className="sr-only">Add </span>Reviewer</Toggle>
+            {!shared && <Toggle checked={team} change={setTeam}><span className="sr-only">Add </span>Reviewer</Toggle>}
           </DialogHeader>
           <div className="min-h-0 space-y-4 overflow-y-auto px-5 py-4">
-          <PromptInput agent={agent}
+          <PromptInput agent={shared ? undefined : agent}
             id="prompt"
             aria-label={team ? "Team task" : "First message (optional)"}
             required={team}
-            maxLength={team ? 32000 : undefined}
+            maxLength={shared ? 16000 : team ? 32000 : undefined}
             value={prompt}
             onChange={e => setPrompt(e.target.value)}
             placeholder={team ? "What should the team work on?" : "Describe a task or leave blank to start a chat"}
@@ -158,7 +165,14 @@ export function NewSessionDialog({
               }
             }}
           />
-          <div className="grid gap-1.5">
+          {shared ? <div className="grid gap-1.5">
+            <Label>Folder</Label>
+            <div className="flex gap-2">
+              <ProjectSelect projects={shared.projects} value={project?.folder ?? ""} busy={busy}
+                choose={value => setFolder(shared.projects.find(p => p.folder === value)?.name)} />
+              <Button type="button" variant="outline" disabled={busy} onClick={() => add(true)}>New project</Button>
+            </div>
+          </div> : <div className="grid gap-1.5">
             <div className="flex items-center justify-between">
               <Label htmlFor="cwd">Folder</Label>
               {recentDirs.length > 0 && <Select value="" onValueChange={d=>setFolder(shortPath(d,home))}>
@@ -175,7 +189,7 @@ export function NewSessionDialog({
               <Input id="cwd" value={cwd} onChange={e=>setFolder(e.target.value)} placeholder="~/Documents/project" className="h-10 pr-20 pl-9 font-mono md:text-xs"/>
               <button type="button" className="absolute inset-y-1 right-1 rounded-md px-3 text-xs font-medium text-primary hover:bg-accent" onClick={browse} disabled={picking}>Browse</button>
             </div>
-          </div>
+          </div>}
 
           {!team && <div className="grid gap-1.5">
             <Label>Agent</Label>
@@ -269,7 +283,7 @@ export function NewSessionDialog({
           </>}
           </div>
           <DialogFooter className="m-0 flex-row flex-wrap items-center justify-end rounded-none px-5 py-3 sm:justify-between">
-            {team ? <span className="hidden text-xs text-muted-foreground sm:block">Runs in the background</span> : <Select value={where} onValueChange={(v) => setWhere(v as "window" | "tab")}>
+            {shared ? <span /> : team ? <span className="hidden text-xs text-muted-foreground sm:block">Runs in the background</span> : <Select value={where} onValueChange={(v) => setWhere(v as "window" | "tab")}>
               <SelectTrigger size="sm" className="h-8 w-40 text-xs">
                 <SelectValue />
               </SelectTrigger>
@@ -288,5 +302,8 @@ export function NewSessionDialog({
         </form>
       </DialogContent>
     </Dialog>
+    {shared && adding && <NewProject close={() => add(false)} created={path => {
+      setFolder(path.split("/").pop()); shared.refresh(); add(false);
+    }} />}</>
   );
 }

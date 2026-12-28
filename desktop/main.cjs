@@ -55,7 +55,8 @@ async function createWindow(remote) {
     minWidth: 900,
     minHeight: 560,
     title: "Agent Deck",
-    ...(!remote && {titleBarStyle:"hiddenInset", trafficLightPosition:{x:14, y:14}}),
+    titleBarStyle: "hiddenInset",
+    trafficLightPosition: { x: 14, y: 14 },
     backgroundColor: nativeTheme.shouldUseDarkColors ? "#191919" : "#ffffff",
     webPreferences: { contextIsolation: true, sandbox: true, ...(remote ? {partition:"persist:shared-deck"} : {preload:path.join(__dirname,"preload.cjs")}) },
   });

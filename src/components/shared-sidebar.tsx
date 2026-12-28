@@ -2,10 +2,8 @@
 
 import { useState } from "react";
 import ignore from "ignore";
-import { ArrowLeft, Folder, FolderPlus, MessageSquare, Plus, Settings2 } from "lucide-react";
-import { toast } from "sonner";
-import type { Resident, Save, SessionSummary, SharedProject, Snapshot } from "@/lib/residents";
-import { Companion } from "./party";
+import { Folder } from "lucide-react";
+import type { Resident, Save, SharedProject } from "@/lib/residents";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "./ui/dialog";
@@ -106,76 +104,4 @@ export async function openProject(agent: Resident, folder: string, save: Save) {
   if (agent.projects.includes(folder)) return true;
   const {provider, model, runner, permissions} = agent;
   return save({action:"addProject",thread:agent.id,folder,expectedRoute:{provider,model,runner,permissions,folder:agent.folder}});
-}
-
-export function SharedSidebar({ close, data, roster, thread, selected, folder, choose, save, busy, open, create, group, configure, refresh }: {
-  close: () => void; data: Snapshot; roster: SessionSummary[]; thread: string; selected?: string; folder: string;
-  choose: (folder: string) => void; save: Save; busy: boolean; open: (thread: string, task?: string, project?: string) => void;
-  create: () => void; group: () => void; configure: () => void; refresh: () => void;
-}) {
-  const [adding, add] = useState(false);
-  const [provider, setProvider] = useState<"codex" | "claude">("codex");
-  const projects = data.projects!;
-  const agents = data.agents.filter(a => !a.chat);
-  const chats = new Set(data.agents.filter(a => a.chat).map(a => a.id));
-  const recent = roster.filter(r => !r.archived && (r.updatedAt || chats.has(r.thread)));
-  const rows = recent.filter(r => r.project === folder);
-  const title = (r: SessionSummary) => r.general ? r.owner : r.title;
-  return <>
-    <header className="flex h-16 shrink-0 items-center justify-between px-4">
-      <Button variant="ghost" size="sm" onClick={close}><ArrowLeft />Agent Deck</Button>
-      <Button variant="ghost" size="icon" aria-label="Settings" onClick={configure}><Settings2 /></Button>
-    </header>
-    <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-3 pb-4">
-      <div className="grid gap-2">
-        <div className="flex gap-1"><ProjectSelect projects={projects} value={folder} busy={busy} choose={choose} />
-          <Button variant="ghost" size="icon" className="size-10" title="New project" aria-label="New project" onClick={() => add(true)}><FolderPlus /></Button>
-        </div>
-        <div className="flex gap-1">
-        <Button className="h-10 flex-1" disabled={busy || !projects.some(p => p.folder===folder)}
-          onClick={() => save({action:"chat",provider,project:folder})}><Plus />New chat</Button>
-        <select aria-label="Chat provider" className="rounded-lg border bg-background px-2 text-xs" value={provider}
-          onChange={event => setProvider(event.target.value === "claude" ? "claude" : "codex")}>
-          <option value="codex">Codex</option><option value="claude">Claude</option>
-        </select></div>
-      </div>
-      <section>
-        <div className="flex items-center justify-between pl-2"><h2 className="font-medium">Persistent agents</h2>
-          <Button variant="ghost" size="icon" aria-label="New agent" title="New agent" onClick={create}><Plus /></Button>
-        </div>
-        {!agents.length && <Button variant="ghost" onClick={create}>Create an agent</Button>}
-        {agents.map(agent => {
-          const last = rows.find(r => r.thread === agent.id);
-          return <button key={agent.id} className="flex min-h-12 w-full items-center gap-3 rounded-lg px-2 text-left hover:bg-sidebar-accent aria-pressed:bg-sidebar-accent [&_.buddy]:size-9"
-            disabled={busy} aria-pressed={thread === agent.id} onClick={async () => {
-              if (await openProject(agent,folder,save)) open(agent.id,last?.taskId,folder);
-            }}>
-            <Companion id={agent.id} active={last?.status==="running"} /><span className="truncate">{agent.name}</span>
-            {agent.paused && <small className="ml-auto text-muted-foreground">Paused</small>}
-          </button>;
-        })}
-      </section>
-      <section className="grid gap-1">
-        <h2 className="mb-1 px-2 text-sm font-medium">Recent chats</h2>
-        {!recent.length && <p className="px-2 text-sm text-muted-foreground">Your conversations will appear here.</p>}
-        {recent.map(r => <button key={r.taskId} aria-current={r.taskId===selected ? "page" : undefined}
-          className="flex min-h-12 w-full items-center gap-2 rounded-lg px-2 py-1 text-left hover:bg-sidebar-accent aria-[current=page]:bg-sidebar-accent"
-          onClick={() => open(r.thread,r.taskId,r.project)}>
-          <MessageSquare className="size-4 shrink-0 text-muted-foreground" />
-          <span className="grid min-w-0 gap-0.5"><span className="truncate">{title(r)}</span>
-            <span className="truncate text-xs text-muted-foreground">{projects.find(p => p.folder===r.project)?.name} · {r.status === "completed" ? "Done" : r.status}</span></span>
-        </button>)}
-      </section>
-      {agents.length >= 2 && <section><Button variant="ghost" onClick={group}><Plus />New group</Button>
-        {data.rooms.map(room => <Button key={room.id} variant="ghost" className="w-full justify-start" onClick={() => open(room.id)}>{room.name}</Button>)}
-      </section>}
-    </div>
-    <footer className="flex items-center gap-2 border-t px-5 py-4 text-xs text-muted-foreground">
-      <span className={data.online ? "size-2 rounded-full bg-emerald-500" : "size-2 rounded-full bg-amber-500"} />
-      {data.online ? "Cloud online" : "Worker offline"} {data.capacity.running > 0 && " · "+data.capacity.running+" working"}
-    </footer>
-    {adding && <NewProject close={() => add(false)} created={next => {
-      add(false); choose(next); refresh(); toast.success("Project ready");
-    }} />}
-  </>;
 }

@@ -1,16 +1,12 @@
 "use client";
 
-import { useState } from "react";
-import { FolderPlus } from "lucide-react";
+import { NewSessionDialog } from "./new-session-dialog";
 import type { ClientSession } from "@/lib/client";
 import type { Partner } from "@/lib/progression";
 import type { SessionSummary, SharedProject } from "@/lib/residents";
-import { NewProject, ProjectSelect } from "./shared-sidebar";
-import { Button } from "./ui/button";
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "./ui/dialog";
 
 export type Dashboard = {
-  rows: (SessionSummary & { partnerId?: string })[];
+  rows: (SessionSummary & { partnerId?: string; label?: string; startedAt?: number; closed?: boolean; unseen?: number })[];
   projects: SharedProject[];
   partners: Partner[];
   online: boolean;
@@ -25,10 +21,10 @@ export function dashboardChats(data: Dashboard): ClientSession[] {
     const { status, updatedAt } = row;
     return [{
       key: row.taskId, partnerId: row.partnerId, agent: row.provider,
-      cwd: names.get(row.project) ?? row.project, title: row.general ? row.owner : row.title,
-      startedAt: updatedAt, updatedAt, live: true, hasTranscript: false,
-      status: status === "running" || status === "queued" ? "running" :
-        status === "stopped" ? "stopped" : status === "completed" ? "completed" : "waiting",
+      cwd: names.get(row.project) ?? row.project, title: row.label || (row.general ? row.owner : row.title),
+      startedAt: row.startedAt ?? updatedAt, updatedAt, finishedAt: row.unseen, live: !row.closed, hasTranscript: true,
+      status: row.closed ? "completed" : status === "running" || status === "queued" ? "running" :
+        status === "stopped" ? "stopped" : "waiting",
       attention: row.control !== "agent" || status === "approval" || status === "blocked" ? "input" :
         status === "failed" ? "error" : undefined,
       lastMessage: status === "queued" ? "Queued" : status === "paused" ? "Paused" : undefined,
@@ -36,59 +32,36 @@ export function dashboardChats(data: Dashboard): ClientSession[] {
   });
 }
 
-export function SharedTask({ dashboard, close, refresh, open }: {
+async function post(body: object) {
+  const response = await fetch("/api/residents", {
+    method:"POST", redirect:"error", headers:{"x-agent-deck":"1","content-type":"application/json"},
+    body: JSON.stringify(body),
+  });
+  const result = await response.json();
+  if (!response.ok) throw Error(result.error || "Unable to update the chat.");
+  return result.id as string;
+}
+
+export function changeCard(id: string, change: "rename" | "close" | "restore" | "read", name?: string, seen?: number) {
+  return post({action:"chatCard", id, change, name, seen});
+}
+
+export function SharedTask({ dashboard, close, refresh, open, current }: {
   dashboard?: Dashboard; close: () => void; refresh: () => void; open: (row: SessionSummary) => void;
+  current?: SessionSummary;
 }) {
-  const [folder, select] = useState("");
-  const [adding, add] = useState(false);
-  const [provider, change] = useState("codex");
-  const [error, report] = useState("");
-  const [busy, setBusy] = useState(false);
   const projects = dashboard?.projects ?? [];
-  const project = folder || projects[0]?.folder;
-  const ready = projects.some(p => p.folder === project);
-  async function start() {
-    setBusy(true);
-    report("");
-    try {
-      const response = await fetch("/api/residents", {
-        method:"POST", redirect:"error", headers:{"x-agent-deck":"1","content-type":"application/json"},
-        body:JSON.stringify({action:"chat", project, provider}),
-      });
-      const result = await response.json();
-      if (!response.ok) throw Error(result.error || "Couldn't start the chat.");
+  return <NewSessionDialog open onOpenChange={value => { if (!value) close(); }}
+    installed={["codex","claude"]} sessions={dashboard ? dashboardChats(dashboard) : []}
+    initialFolder={projects.find(p => p.folder === current?.project)?.name}
+    recentDirs={projects.map(p => p.name)} home="" startTeam={false} onTeam={() => {}} onLaunched={() => {}}
+    shared={{ projects, refresh, start: async (project,provider,prompt) => {
+      const id = await post({action:"chat", project, provider, prompt});
       refresh();
-      const roster = await fetch("/api/residents?view=sessions", {headers:{"x-agent-deck":"1"},cache:"no-store"});
+      const roster = await fetch("/api/residents?view=sessions", {headers:{"x-agent-deck":"1"}, cache:"no-store"});
       const rows: SessionSummary[] = roster.ok ? await roster.json() : [];
-      const chat = rows.find(r => r.thread === result.id && r.project === project && r.general);
-      if (!chat) throw Error("Check Active sessions for your new chat.");
+      const chat = rows.find(r => r.thread === id && r.project === project && r.general);
+      if (!chat) { close(); throw Error("Check Active sessions for your new chat."); }
       open(chat);
-    } catch (e) {
-      report(e instanceof Error ? e.message : "Check your connection and Active sessions.");
-    } finally { setBusy(false); }
-  }
-  if (adding) return <NewProject close={() => add(false)} created={next => {
-    select(next); add(false); refresh();
-  }} />;
-  return <Dialog open onOpenChange={value => { if (!value && !busy) close(); }}>
-    <DialogContent className="sm:max-w-md">
-      <DialogHeader><DialogTitle>New task</DialogTitle>
-        <DialogDescription>Choose a project to continue on any device.</DialogDescription>
-      </DialogHeader>
-      <div className="flex gap-2">
-        <ProjectSelect projects={projects} value={ready ? project : ""} choose={select} busy={busy} />
-        <Button variant="outline" disabled={busy} onClick={() => add(true)}><FolderPlus />New project</Button>
-      </div>
-      <label className="grid gap-2 text-sm">Agent
-        <select className="h-10 rounded-lg border bg-background px-3" value={provider} disabled={busy}
-          onChange={event => change(event.target.value)}>
-          <option value="codex">Codex</option><option value="claude">Claude Code</option>
-        </select>
-      </label>
-      {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-      <DialogFooter>
-        <Button disabled={busy || !ready} onClick={start}>{busy ? "Starting…" : "New chat"}</Button>
-      </DialogFooter>
-    </DialogContent>
-  </Dialog>;
+    }}} />;
 }

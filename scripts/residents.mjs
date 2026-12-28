@@ -156,6 +156,16 @@ function open() {
     project TEXT, repo TEXT, branch TEXT, number INTEGER, head TEXT, checkedAt INTEGER NOT NULL,
     PRIMARY KEY(project,repo,branch)
   )`);
+  // Display preferences never delete a task or change its agent's identity.
+  if (shared && !db.prepare("SELECT 1 FROM sqlite_schema WHERE name='chat_cards'").get()) transaction(db,()=>{
+    db.exec(`CREATE TABLE IF NOT EXISTS chat_cards(
+      taskId TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+      label TEXT, closed INTEGER NOT NULL DEFAULT 0, seen INTEGER NOT NULL DEFAULT 0
+    );
+    INSERT OR IGNORE INTO chat_cards(taskId,seen)
+      SELECT t.taskId,max(t.createdAt) FROM turns t JOIN agents a ON a.id=t.thread
+      WHERE json_extract(a.profile,'$.chat')=1 AND t.status='completed' GROUP BY t.taskId`);
+  });
   return db;
 }
 
@@ -212,15 +222,24 @@ export function dashboard() {
       const now=Date.now();
       const rows=sessionRows(db,now);
       const regular=new Set(db.prepare("SELECT id FROM agents WHERE json_extract(profile,'$.chat')=1").all().map(a=>a.id));
-      const counts=new Map(db.prepare("SELECT taskId,count(*) AS n FROM turns WHERE status='completed' AND local=0 GROUP BY taskId")
-        .all().map(row=>[row.taskId,row.n]));
+      const counts=new Map(db.prepare(`SELECT taskId,min(createdAt) AS startedAt,
+        count(*) FILTER(WHERE status='completed' AND local=0) AS n,
+        max(createdAt) FILTER(WHERE status='completed' AND local=0) AS reply
+        FROM turns GROUP BY taskId`).all().map(row=>[row.taskId,row]));
+      const cards=new Map(db.prepare("SELECT * FROM chat_cards").all().map(card=>[card.taskId,card]));
       const partners=new Map();
       for (const row of rows) {
         if (!regular.has(row.thread)) continue;
         const id=createHash("sha256").update(JSON.stringify([row.project,row.provider])).digest("hex");
+        const stats=counts.get(row.taskId);
+        const card=cards.get(row.taskId);
         row.partnerId=id;
+        row.startedAt=stats?.startedAt;
+        row.label=card?.label;
+        row.closed=!!card?.closed;
+        row.unseen=stats?.reply > (card?.seen ?? 0) ? stats.reply : undefined;
         const partner=partners.get(id) ?? {id,project:row.project,agent:row.provider,turns:0,fast:0,night:0,bonuses:{}};
-        partner.turns+=counts.get(row.taskId) ?? 0;
+        partner.turns+=stats?.n ?? 0;
         partners.set(id,partner);
       }
       const online=db.prepare("SELECT seen FROM worker").get()?.seen > now-leaseMs;
@@ -541,6 +560,7 @@ function enqueue(db, thread, members, prompt, source, now, request=randomUUID(),
   }
   // A new turn reopens the task. Duplicate requests above leave it archived.
   db.prepare("UPDATE tasks SET archived=0 WHERE id=? AND archived=1").run(taskId);
+  if (shared) db.prepare("UPDATE chat_cards SET closed=0 WHERE taskId=? AND closed=1").run(taskId);
   const {reasoning} = db.prepare("SELECT reasoning FROM tasks WHERE id=?").get(taskId);
   const context = source==="user" && isContinuation(prompt) ? continuationContext(db,taskId) : undefined;
   const expectedContext = retry ? retry.routeContext : options.expectedContext;
@@ -795,6 +815,25 @@ function apply(db, body, now) {
       ON CONFLICT(singleton) DO UPDATE SET maxConcurrent=excluded.maxConcurrent`).run(maxConcurrent);
     return "settings";
   }
+  if (shared && action==="chatCard") {
+    const id=field(body.id,"task",64,true);
+    const row=db.prepare(`SELECT k.id FROM tasks k JOIN agents a ON a.id=k.thread
+      WHERE k.id=? AND json_extract(a.profile,'$.chat')=1 AND k.archived=0`).get(id);
+    check(row,"Chat unavailable.");
+    db.prepare("INSERT OR IGNORE INTO chat_cards(taskId) VALUES(?)").run(id);
+    if (body.change==="rename") {
+      const label=field(body.name,"session name",120,true);
+      db.prepare("UPDATE chat_cards SET label=? WHERE taskId=?").run(label,id);
+    } else if (body.change==="read") {
+      check(Number.isSafeInteger(body.seen) && db.prepare("SELECT 1 FROM turns WHERE taskId=? AND createdAt=? AND status='completed'").get(id,body.seen),"Reply unavailable.");
+      db.prepare("UPDATE chat_cards SET seen=max(seen,?) WHERE taskId=?").run(body.seen,id);
+    } else {
+      check(["close","restore"].includes(body.change),"Unknown chat action.");
+      check(body.change!=="close" || !db.prepare("SELECT 1 FROM turns WHERE taskId=? AND status IN ('queued','running')").get(id),"Finish or interrupt this run before closing.");
+      db.prepare("UPDATE chat_cards SET closed=? WHERE taskId=?").run(Number(body.change==="close"),id);
+    }
+    return id;
+  }
   if (shared && action==="chat") {
     const provider=body.provider;
     check(["codex","claude"].includes(provider),"Choose a chat provider.");
@@ -802,6 +841,11 @@ function apply(db, body, now) {
     const id=apply(db,{action:"create",profile:{name:(provider==="codex" ? "Codex" : "Claude Code")+" · Chat "+number,
       folder:body.project,provider,model:"",memory:"",instructions:"",routine:"",intervalMinutes:0}},now);
     db.prepare("UPDATE agents SET profile=json_set(profile,'$.chat',json('true')) WHERE id=?").run(id);
+    if (body.prompt) {
+      const task=db.prepare("SELECT id,reasoning FROM tasks WHERE thread=? AND general=1").get(id);
+      apply(db,{action:"send",thread:id,taskId:task.id,project:body.project,prompt:body.prompt,requestId:randomUUID(),
+        permissions:restricted,runner:"exec",reasoning:task.reasoning,expectedRoutes:[{id,provider,model:""}]},now);
+    }
     return id;
   }
   if (action === "create" || action === "edit") {

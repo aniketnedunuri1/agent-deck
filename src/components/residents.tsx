@@ -10,14 +10,17 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { toast } from "sonner";
 import type { Action, Profile, Provider, Resident, Room, RuntimeSettings, Save, SessionSummary, Snapshot, Task, Turn } from "@/lib/residents";
-import { desktop } from "@/lib/client";
+import { desktop, type ClientSession } from "@/lib/client";
+import type { ChatItem } from "@/lib/types";
+import { SessionDetail } from "./session-detail";
+import { changeCard } from "./shared-deck";
 import { cn } from "@/lib/utils";
 import { ConsoleLog, LiveStep } from "./resident-console";
 import { TaskHistory, TaskLinks, working } from "./resident-history";
 import { Companion } from "./party";
 import { DelegationBar, HostPicker } from "./resident-delegation";
 import { canSend, SessionBar, tabController } from "./resident-sessions";
-import { SharedSidebar, ProjectSelect, openProject } from "./shared-sidebar";
+import { NewProject, ProjectSelect, openProject } from "./shared-sidebar";
 import { ProjectBar } from "./resident-projects";
 import { TaskLocation } from "./resident-location";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "./ui/dropdown-menu";
@@ -40,6 +43,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "./ui/tabs";
 import { Textarea } from "./ui/textarea";
 
 type Props = {
+  cards?: ClientSession[]; updated?: number;
   shared?: boolean;
   embedded?: boolean;
   initial?: SessionSummary;
@@ -492,6 +496,7 @@ function ResponseRow({ draftFix, planned, terminal, inspect, turn, agent, helper
 }
 
 type ConversationProps = {
+  card?: ClientSession; updated?: number; refreshCard?: () => void;
   data: Snapshot; current: Resident | Room; edit: (tab: Panel, jump: Jump) => void;
   task: Task; choose: (id: string) => void; chooseProject: (folder: string) => void;
   save: Save; busy: boolean; onMission: Props["onMission"]; embedded?: boolean; back: () => void;
@@ -500,7 +505,8 @@ type ConversationProps = {
   draft: string; changeDraft: (value: string) => void;
 };
 
-function Conversation({ embedded, history, terminal, setTerminal, data, current, task, choose, chooseProject, edit, save, busy, onMission, back, visit, linkedTurn, draft, changeDraft }: ConversationProps) {
+function Conversation({ card, updated, refreshCard, embedded, history, terminal, setTerminal, data, current, task, choose, chooseProject, edit, save, busy, onMission, back, visit, linkedTurn, draft, changeDraft }: ConversationProps) {
+  const [tools, setTools] = useState(false);
   const [review, setReview] = useState<Review>();
   const [pr, reviewPR] = useState<PRRequest>();
   const [commandId, selectCommand] = useState<string>();
@@ -654,9 +660,49 @@ function Conversation({ embedded, history, terminal, setTerminal, data, current,
     }
     await submit(operation, lookup);
   }
+  const writeReview = review && <WriteReview sharedName={sharedName} review={review} busy={busy} cancel={() => setReview(undefined)}
+      trustAgent={!review.operation.permissions.mac && agent?.runner === "native" && permissions.files === "write" && data.personal &&
+        !helpers.has(review.task.id) && review.operation.runner === "native" ? agent.name : undefined}
+      approve={(remember, extras) => void submit(extras
+        ? { ...review.operation, permissions: { ...review.operation.permissions, ...extras },
+          writeApproval: { ...review.operation.writeApproval, ...extras } }
+        : remember
+        ? { ...review.operation, writeApproval: { ...review.operation.writeApproval, remember } }
+        : review.operation)} />;
+  if (agent?.chat && data.projects && agent.provider !== "compatible" && !tools && !activity && !terminal) {
+    const own = turns.filter(t => t.taskId === task.id);
+    const running = own.find(t => t.status === "running") ?? own.find(pending);
+    const messages: ChatItem[] = [];
+    for (const turn of own) {
+      messages.push({kind:"user", text:turn.prompt, ts:turn.createdAt});
+      if (turn.answer) messages.push({kind:"assistant", text:turn.answer});
+      if (turn.status !== "completed") messages.push({kind:"assistant", text:turn.error ||
+        ({ running:"Working…", queued:"Queued…", failed:"Run failed.", stopped:"Stopped." })[turn.status]});
+    }
+    const session: ClientSession = {
+      key: task.id, title: card?.key === task.id ? card.title : data.tasks[0]?.id === task.id ? agent.name : task.title,
+      agent:agent.provider, cwd:sharedName, model:agent.model, live:true, hasTranscript:true,
+      startedAt:own[0]?.createdAt ?? 0, updatedAt:own.at(-1)?.createdAt ?? 0,
+      status:running ? "running" : "waiting", attention:own.at(-1)?.status === "failed" ? "error" : undefined,
+    };
+    return <>
+      <SessionDetail session={session} home="" now={updated ?? session.updatedAt}
+        onClose={back} onRead={() => {}} onChanged={() => refreshCard?.()}
+        shared={{
+          messages, draft, changeDraft, send: () => void send(), busy: busy || !canSend(task) || !!planChild,
+          warning: preview.warning || (!canSend(task) ? "Open terminal to manage control of this chat." : undefined),
+          interrupt: running ? () => void save({action:"stop",id:running.id}) : undefined,
+          openTools: () => { setTools(true); setTerminal(true); },
+          rename: async name => { await changeCard(task.id,"rename",name); refreshCard?.(); },
+          edits: canEdit ? {enabled:editTask === task.id, toggle:value => allowEdit(value ? task.id : "")} : undefined,
+        }} />
+      {writeReview}
+    </>;
+  }
   return <section className="@container/chat flex min-h-0 min-w-0 flex-1 flex-col">
     <header className="app-drag flex min-w-0 shrink-0 items-center gap-1 border-b px-2 py-2 @md/chat:gap-2 @md/chat:px-4">
-      <Button className={embedded ? undefined : "md:hidden"} size="icon" aria-label={embedded ? "Back to sessions" : "All agents"} variant="ghost" onClick={back}><ChevronLeft /></Button>
+      <Button className={embedded || tools ? undefined : "md:hidden"} size="icon" aria-label={tools ? "Back to chat" : embedded ? "Back to sessions" : "All agents"} variant="ghost"
+        onClick={tools ? () => { setTools(false); setActivity(false); setTerminal(false); } : back}><ChevronLeft /></Button>
       <div className="hidden @md/chat:block [&_.buddy]:size-9">
         {agent ? <Companion id={agent.id} active={active.some(t => t.status === "running")} /> : <Users className="size-5" />}
       </div>
@@ -862,19 +908,12 @@ function Conversation({ embedded, history, terminal, setTerminal, data, current,
       }
       void submit(operation);
     }} />}
-    {review && <WriteReview sharedName={sharedName} review={review} busy={busy} cancel={() => setReview(undefined)}
-      trustAgent={!review.operation.permissions.mac && agent?.runner === "native" && permissions.files === "write" && data.personal &&
-        !helpers.has(review.task.id) && review.operation.runner === "native" ? agent.name : undefined}
-      approve={(remember, extras) => void submit(extras
-        ? { ...review.operation, permissions: { ...review.operation.permissions, ...extras },
-          writeApproval: { ...review.operation.writeApproval, ...extras } }
-        : remember
-        ? { ...review.operation, writeApproval: { ...review.operation.writeApproval, remember } }
-        : review.operation)} />}
+    {writeReview}
   </section>;
 }
 
-export function Residents({ embedded, shared, roster = [], refreshRoster, cloud, onClose, onMission, initial }: Props) {
+export function Residents({ cards, updated, embedded, shared, roster = [], refreshRoster, cloud, onClose, onMission, initial }: Props) {
+  const [adding, add] = useState(false);
   const [selectedFolder, selectFolder] = useState(initial?.project ?? "");
   const [thread, setThread] = useState(initial?.thread ?? "");
   const [project, setProject] = useState<string | undefined>(initial?.project);
@@ -913,6 +952,7 @@ export function Residents({ embedded, shared, roster = [], refreshRoster, cloud,
   // Each project has its own General task, even when the agent stays the same.
   const [selections, setSelections] = useState<Record<string, string>>({});
   const data = snapshot?.data;
+  const agents = data?.agents.filter(a => !a.chat) ?? [];
   const recentProject = roster.find(r => r.updatedAt && !r.archived)?.project;
   const sharedFolder = selectedFolder || (data?.projects?.some(p => p.folder === recentProject) && recentProject) || data?.projects?.[0]?.folder || "";
   const current = data && [...data.agents, ...data.rooms].find(item => item.id === thread);
@@ -1010,28 +1050,33 @@ export function Residents({ embedded, shared, roster = [], refreshRoster, cloud,
     {embedded && !thread && <Button onClick={onClose}>Back to sessions</Button>}
     <div className="flex min-h-0 flex-1">
       {!embedded && <aside className={cn("flex w-full shrink-0 flex-col border-r bg-sidebar md:w-64", thread && "hidden md:flex")}>
-        {shared ? data?.projects ? <SharedSidebar close={onClose} data={data} roster={roster} thread={thread} selected={task?.id}
-          folder={sharedFolder} choose={folder => { select(""); selectFolder(folder); }} save={save} busy={busy}
-          open={select} create={create} group={() => edit({ group: true })} configure={() => configure(true)} refresh={() => reload(n => n+1)} />
-          : <Button variant="ghost" onClick={onClose}><ArrowLeft />Agent Deck</Button>
-          : <><div className={cn("app-drag flex h-16 shrink-0 items-center justify-between px-3", !cloud && "pt-6")}>
+        <div className={cn("app-drag flex h-16 shrink-0 items-center justify-between px-3", (!cloud || shared) && "pt-6")}>
           <Button variant="ghost" size="sm" onClick={onClose}><ArrowLeft />Agent Deck</Button>
-          {!!data?.agents.length && <Button size="icon" variant="ghost" title="New agent" aria-label="New agent" onClick={create}><Plus /></Button>}
+          {!!agents.length && <Button size="icon" variant="ghost" title="New agent" aria-label="New agent" onClick={create}><Plus /></Button>}
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto px-3 py-3">
+          {shared && data?.projects && <div className="mb-3 flex gap-1">
+            <ProjectSelect projects={data.projects} value={sharedFolder} busy={busy}
+              choose={folder => { select(""); selectFolder(folder); }} />
+            <Button size="icon" variant="ghost" aria-label="New project" onClick={() => add(true)}><Plus /></Button>
+          </div>}
           <h2 className="mb-3 flex items-center gap-2 px-2 text-sm font-medium"><Bot className="size-4" />Agents</h2>
           {!data && !error && <Skeleton className="h-11 w-full" />}
-          {data && !data.agents.length && <div className="space-y-3 px-2">
+          {data && !agents.length && <div className="space-y-3 px-2">
             <p className="text-xs leading-relaxed text-muted-foreground">Give an agent a role and a workspace. Its history stays here between runs.</p>
             <div className="md:hidden">{newAgent}</div>
           </div>}
-          {data?.agents.map(agent => {
-            const rows = roster.filter(row => row.thread === agent.id && agent.projects.includes(row.project));
+          {agents.map(agent => {
+            const rows = roster.filter(row => row.thread === agent.id && agent.projects.includes(row.project) && (!shared || row.project === sharedFolder));
             const live = rows.filter(working);
             const latest = live[0] ?? rows.find(row => row.updatedAt && !row.archived);
             return <div key={agent.id}><Button variant="ghost" aria-pressed={agent.id === thread}
             className="h-auto w-full justify-start gap-2 px-2 py-1.5 text-left aria-pressed:bg-sidebar-accent [&_.buddy]:size-9"
-            onClick={() => latest ? select(agent.id, latest.taskId, latest.project) : select(agent.id)}>
+            disabled={busy} onClick={async () => {
+              if (shared && !await openProject(agent,sharedFolder,save)) return;
+              if (latest) select(agent.id, latest.taskId, latest.project);
+              else select(agent.id, undefined, shared ? sharedFolder : undefined);
+            }}>
             <Companion id={agent.id} active={live.some(row => row.status === "running")} />
             <span className="grid min-w-0 flex-1">
               <span className="truncate">{agent.name}</span>
@@ -1045,13 +1090,13 @@ export function Residents({ embedded, shared, roster = [], refreshRoster, cloud,
             selected={thread === agent.id ? task?.id : undefined}
             open={row => select(row.thread, row.taskId, row.project)} />
           </div>; })}
-          {!!data?.agents.length && <section className="mt-6 border-t pt-4">
+          {data && !!agents.length && <section className="mt-6 border-t pt-4">
             <div className="mb-2 flex items-center justify-between pl-2">
               <h2 className="flex items-center gap-2 font-medium"><Users className="size-4" />Groups</h2>
-              {data.agents.length >= 2 && <Button size="icon-sm" variant="ghost" title="New group" aria-label="New group" onClick={() => edit({ group: true })}><Plus /></Button>}
+              {agents.length >= 2 && <Button size="icon-sm" variant="ghost" title="New group" aria-label="New group" onClick={() => edit({ group: true })}><Plus /></Button>}
             </div>
             {!data.rooms.length && <p className="px-2 text-xs leading-relaxed text-muted-foreground">
-              {data.agents.length < 2 ? "Add another agent to start a group chat." : "Start a conversation with multiple agents."}
+              {agents.length < 2 ? "Add another agent to start a group chat." : "Start a conversation with multiple agents."}
             </p>}
             {data.rooms.map(room => <Button className="w-full justify-start aria-pressed:bg-sidebar-accent" key={room.id} variant="ghost"
               aria-pressed={thread === room.id} onClick={() => select(room.id)}>
@@ -1080,9 +1125,9 @@ export function Residents({ embedded, shared, roster = [], refreshRoster, cloud,
           {data?.online && !error && (data.capacity.pressure || data.capacity.memoryLimited) && <p role="status">
             {data.capacity.pressure === "elevated" ? "Elevated memory pressure · Gradual starts" : "Low memory · New runs paused"}
           </p>}
-        </footer></>}
+        </footer>
       </aside>}
-      {thread ? current && snapshot?.thread === thread && snapshot.project === project && general && task ? <Conversation embedded={embedded} key={general.id + navigation} terminal={terminal} setTerminal={setTerminal}
+      {thread ? current && snapshot?.thread === thread && snapshot.project === project && general && task ? <Conversation embedded={embedded} card={cards?.find(c => c.key === task.id)} updated={updated} refreshCard={refreshRoster} key={general.id + navigation} terminal={terminal} setTerminal={setTerminal}
         history={roster.some(r => r.thread === thread && r.project === data?.project)
           ? () => browse({ thread, project: snapshot.data.project ?? undefined }) : undefined}
         current={current} chooseProject={folder => { if (shared) selectFolder(folder); setLinkedTurn(undefined); setProject(folder); }} data={snapshot.data} task={task} choose={id => choose(general.id, id)}
@@ -1092,27 +1137,20 @@ export function Residents({ embedded, shared, roster = [], refreshRoster, cloud,
         : <section className="p-4"><Button variant="ghost" onClick={embedded ? onClose : () => select("")}><ArrowLeft />{embedded ? "Back to sessions" : "All agents"}</Button>
           {!error && <Skeleton className="mt-4 h-12 w-52" />}</section>
         : <section className="hidden flex-1 flex-col items-center justify-center gap-4 px-6 text-center md:flex">
-          {shared && data ? <>
+          {data && <>
             <Companion id="resident" />
-            <h1 className="text-2xl font-semibold tracking-tight">{data.projects?.find(p => p.folder===sharedFolder)?.name}</h1>
-            {roster.filter(row => row.updatedAt && !row.archived && row.project===sharedFolder).slice(0,3).map(row =>
-              <Button key={row.taskId} variant="outline" className="h-12 w-full max-w-sm justify-start"
-                onClick={() => select(row.thread,row.taskId,row.project)}>
-                <MessageSquare /><span className="truncate">{row.general ? row.owner : row.title}</span>
-                <span className="ml-auto text-xs text-muted-foreground">Continue</span>
-              </Button>)}
-            <Button variant="ghost" onClick={create}><Plus />New agent</Button>
-          </> : data && <>
-            <Companion id="resident" />
-            <h1 className="text-2xl font-semibold tracking-tight">{data.agents.length ? "Choose an agent" : "Create your first agent"}</h1>
+            <h1 className="text-2xl font-semibold tracking-tight">{agents.length ? "Choose an agent" : "Create your first agent"}</h1>
             <p className="max-w-sm leading-relaxed text-muted-foreground">
-              {data.agents.length ? "Pick a chat from the sidebar or give another agent its own role." :
+              {agents.length ? "Pick a chat from the sidebar or give another agent its own role." :
                 "Keep a conversation, save project notes and schedule recurring work while your host is online."}
             </p>
             {newAgent}
           </>}
         </section>}
     </div>
+    {shared && adding && <NewProject close={() => add(false)} created={folder => {
+      add(false); select(""); selectFolder(folder); reload(n => n+1); refreshRoster?.();
+    }} />}
     {historyAgent && <TaskHistory owner={historyAgent.name} project={history?.project}
       rows={roster.filter(r => r.thread === historyAgent.id && historyAgent.projects.includes(r.project))}
       busy={busy} save={save} selected={task?.id} close={() => browse(undefined)}

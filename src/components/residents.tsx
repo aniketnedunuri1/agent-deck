@@ -553,12 +553,18 @@ function Conversation({ card, updated, refreshCard, embedded, history, terminal,
   const projectInfo=data.projects?.find(p=>p.folder===data.project);
   const sharedName=projectInfo?.name;
   const repository=projectInfo?.repository;
-  const canEdit = sharedName && agent?.provider === "codex" && !helpers.has(task.id);
+  const active = data.turns.filter(pending);
+  const macReadOnly=task.execution==="local" && data.mac?.online &&
+    !data.mac.capabilities.some(c=>c.projectId===task.projectId && c.provider==="codex" && c.files==="write");
+  const canEdit = sharedName && agent?.provider === "codex" && !helpers.has(task.id) && !macReadOnly;
   const localHost=task.execution==="local";
   const defaultEdits=!localHost && data.defaultEdits;
-  const waiting=hostStatus(data,task,agent?.provider);
+  const waiting=hostStatus(data,task,agent?.provider) || (macReadOnly &&
+    active.some(t=>t.taskId===task.id && t.permissions?.files==="write") ? "Waiting for Mac edit access" : undefined);
+  const hold=task.reconcile ? "Check the interrupted write on its host before resuming this project." :
+    task.transfer && task.transfer.stage!=="done" ? "Project paused for review." : undefined;
   const hostChoice=data.routing && agent && data.project && task.routeRevision ?
-    <TaskHost key={task.id} task={task} project={data.project} save={save} busy={busy}
+    <TaskHost key={task.id} task={task} projectName={sharedName} linked={!!repository} repositories={data.repositories} project={data.project} save={save} busy={busy}
       empty={!data.turns.some(t=>t.taskId===task.id)} available={!!task.projectId && !!data.mac?.grants.includes(task.projectId)}/> : undefined;
   const delivery=repository && data.routing && data.project && agent ?
     <SharedDelivery key={task.id} task={task} project={data.project} repository={repository} save={save} busy={busy}/> : undefined;
@@ -593,7 +599,6 @@ function Conversation({ card, updated, refreshCard, embedded, history, terminal,
   // the intervention even though it was submitted first.
   const turns = activity ? data.turns : data.turns.filter(t => t.taskId === task.id)
     .sort((a, b) => Number(a.status === "queued") - Number(b.status === "queued") || a.sequence - b.sequence);
-  const active = data.turns.filter(pending);
   const latestPlanRequest = canPlan && turns.find(t => t.id === task.latestTurnId)?.prompt.startsWith(teamRequest);
   const last = turns.findLast(t => t.status === "running") ?? turns.at(-1);
   const jump = (turn: Turn) => {
@@ -722,7 +727,7 @@ function Conversation({ card, updated, refreshCard, embedded, history, terminal,
           delivery, hostChoice, localHost, messages, draft, changeDraft, send: (images,onSent) => void send(false,images,onSent),
           closeSession: async () => { await changeCard(task.id,"close"); refreshCard?.(); back(); },
           resume: async () => { await changeCard(task.id,"restore"); refreshCard?.(); }, busy: busy || !canSend(task) || !!planChild,
-          warning: preview.warning || (!canSend(task) ? "Open the run log to manage control of this chat." : undefined),
+          warning: hold || preview.warning || (!canSend(task) ? "Open the run log to manage control of this chat." : undefined),
           interrupt: running ? () => void save({action:"stop",id:running.id}) : undefined,
           openTools: () => { setTools(true); setTerminal(true); },
           rename: async name => { await changeCard(task.id,"rename",name); refreshCard?.(); },
@@ -817,6 +822,7 @@ function Conversation({ card, updated, refreshCard, embedded, history, terminal,
         changeDraft(next);
         message.current?.focus();
       }} />}
+    {hold && <p role="status" className="px-4 pt-2 text-center text-xs text-muted-foreground">{hold}</p>}
     {waiting && active.some(t=>t.taskId===task.id) && <p role="status" className="px-4 pt-2 text-center text-xs text-muted-foreground">{waiting}</p>}
     {!localHost && !data.online && data.expected && active.length > 0 && <p role="status" className="px-4 pt-3 text-center text-xs text-muted-foreground">
       Waiting for the worker. If this continues, check the worker on your host.
@@ -1029,7 +1035,7 @@ export function Residents({ cards, updated, embedded, shared, roster = [], refre
         edit(old => old && !old.group && old.agent && old.project !== result.project ? undefined : old);
         update({ thread, project: resolved, data: result });
         report("");
-        if (result.turns.some(pending) || result.delegations.some(pending)) delay = 1250;
+        if (result.turns.some(pending) || result.delegations.some(pending) || result.tasks.some(t=>t.transfer && t.transfer.stage!=="done")) delay = 1250;
       } catch (e) {
         if (!disposed) report(describe(e));
       } finally {
@@ -1063,7 +1069,7 @@ export function Residents({ cards, updated, embedded, shared, roster = [], refre
       const result = await request<{ id: string }>(thread, scoped);
       if (operation.action === "chat") { select(result.id, undefined, operation.project); refreshRoster?.(); }
       if (operation.action === "create" || operation.action === "group") select(result.id, undefined, operation.action==="create" && shared ? operation.profile.folder : undefined);
-      if (["organizeTask", "newTask", "checkpoint", "send", "retry", "coordinate"].includes(operation.action)) refreshRoster?.();
+      if (["organizeTask", "newTask", "checkpoint", "send", "retry", "coordinate", "chooseHost", "handoff", "disconnectRepository"].includes(operation.action)) refreshRoster?.();
       if (operation.action === "newTask") choose(operation.generalId, result.id);
       if (operation.action === "settings") {
         configure(false);

@@ -297,7 +297,7 @@ export function SessionDetail({
         {shared?.hostChoice}
         <div className="app-no-drag ml-auto flex items-center gap-1">
           {shared?.delivery ?? (s.cwd && <ShipProject sessionKey={s.key} shared={remote} />)}
-          <SessionGraph session={s} items={items} shared={remote} />
+          <SessionGraph session={s} items={items} shared={remote} compact={!!shared?.hostChoice} />
           {shared?.interrupt && <Button variant="ghost" size="sm" disabled={shared.busy} onClick={shared.interrupt}>
             <OctagonX className="size-4" /><span className="@max-[590px]/detail:sr-only">Interrupt</span>
           </Button>}

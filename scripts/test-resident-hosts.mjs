@@ -334,3 +334,71 @@ test("decisions are consumed once and publication recovery only permits remote v
   action("cancel");
   assert.equal(state().transfer,undefined);
 });
+
+test("one persistent agent can use Cloud on a second project while its Mac queue waits",async t=>{
+  const {api,paired,local,read,send,worker,project}=await setup(t,true);
+  const {createProject}=await import("./resident-cloud.mjs");
+  assert.throws(()=>api.mutate({action:"chat",provider:"codex",project}),/Choose Local/);
+  const folder=createProject("Second",[]);
+  const {projectId}=api.dashboard().projects.find(p=>p.folder===folder);
+  api.grantMacProject(paired.device,projectId);
+  api.mutate({action:"addProject",thread:local,folder});
+  const task=api.snapshot(local,folder).tasks[0];
+  assert.equal(task.projectId,projectId);
+  assert.equal(task.execution,"local");
+  const target={thread:local,project:folder,taskId:task.id};
+  api.mutate({action:"chooseHost",...target,execution:"cloud",routeRevision:1});
+  const message={action:"send",...target,prompt:"Second project",requestId:randomUUID()};
+  assert.throws(()=>api.mutate(message),/location changed/);
+  send(local);
+  api.mutate({...message,execution:"cloud",routeRevision:2});
+  const remote=worker();
+  const [job]=remote().work;
+  assert.equal(job.turn.taskId,task.id);
+  remote([report(job,{result})]);
+  assert.equal(read(local).turns[0].status,"queued");
+  assert.equal(worker(paired)().work[0].turn.taskId,read(local).tasks[0].id);
+});
+
+test("read-only Macs reject edits and stopped writers require a project review",async t=>{
+  const {api,paired,local,read,send,worker,project,projectId}=await setup(t);
+  const mac=worker(paired);
+  mac([],{capabilities:[{projectId,provider:"codex",files:"read"}]});
+  const taskId=read(local).tasks[0].id;
+  const edit=()=>send(local,randomUUID(),{permissions:{config:"isolated",mcp:"restricted",servers:[],files:"write"},
+    writeApproval:{taskId,cwd:project,prompt:"Inspect"}});
+  assert.throws(edit,/Mac edit/);
+  mac();
+  edit();
+  const [job]=mac().work;
+  api.mutate({action:"stop",id:job.turn.id});
+  mac([report(job,{result})]);
+  assert.ok(read(local).tasks[0].reconcile);
+  assert.throws(()=>send(local),/Reconcile/);
+  api.reconcileWrite(job.turn.id,job.turn.attempt);
+  assert.ok(!read(local).tasks[0].reconcile);
+});
+
+test("linking a Local task needs explicit storage consent and preserves existing server files",async t=>{
+  const {api,project,local,read,send}=await setup(t);
+  const {writeFileSync,unlinkSync}=await import("node:fs");
+  const repository={name:"fixture/explicit",id:909,branch:"main"};
+  process.env.DECK_REPOSITORIES=JSON.stringify([repository]);
+  const task=()=>read(local).tasks[0];
+  const begin={action:"handoff",project,thread:local,taskId:task().id,execution:"cloud",routeRevision:1,decision:"begin",repository};
+  assert.throws(()=>api.mutate(begin),/Confirm/);
+  const link=()=>api.mutate({...begin,consent:true});
+  const marker=join(project,"old-import");
+  writeFileSync(marker,"Retain");
+  assert.throws(link,/existing server files/);
+  unlinkSync(marker);
+  send(local);
+  assert.throws(link,/pending/);
+  assert.equal(api.dashboard().projects[0].repository,undefined);
+  api.mutate({action:"stop",id:read(local).turns[0].id});
+  link();
+  assert.equal(task().transfer.stage,"inspect");
+  assert.equal(task().id,begin.taskId);
+  assert.equal(task().execution,"local");
+  assert.equal(api.dashboard().projects[0].repository.id,repository.id);
+});

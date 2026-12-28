@@ -8,7 +8,7 @@ import { cardActivity, decodeChatImages, historyBudget } from "./resident-cloud.
 import { award, companions, installCompanions } from "./resident-companions.mjs";
 import { catalog, cloudFolder, sharedRoot } from "./resident-cloud.mjs";
 import { randomUUID, createHash } from "node:crypto";
-import { mkdirSync, realpathSync, statSync } from "node:fs";
+import { mkdirSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -309,7 +309,8 @@ export function snapshot(thread,requestedProject,controller) {
         : rooms.some(r=>r.id===thread) ? projectFor(db,thread) : null;
       const tasks = project ? tasksFor(db,thread,project) : [];
       for (const task of tasks) {
-        if (shared) Object.assign(task,binding(db,task.id),{transfer:transferView(db,task.id,now)});
+        if (shared) Object.assign(task,binding(db,task.id),{transfer:transferView(db,task.id,now),
+          reconcile:!!db.prepare("SELECT 1 FROM turn_routes r JOIN task_routes k USING(projectId) WHERE k.taskId=? AND r.reconcile=1").get(task.id)});
         if (direct) task.control = sessionControl(db,task.id,now,controller);
         task.worktree = getWorktree(db,task.id);
         task.native = nativeState(db,task.id);
@@ -893,6 +894,17 @@ function apply(db, body, now) {
   if (shared && action==="handoff") {
     taskForSend(db,body.thread,body.taskId,body.project);
     authorizeSend(db,body.taskId,now,body);
+    // Link only an empty server catalog entry. Never reinterpret an existing
+    // import or change an earlier grant. A failed checkpoint rolls this back.
+    if (body.repository!==undefined) {
+      const folder=cloudFolder(body.project,cloud,shared);
+      const route=binding(db,body.taskId);
+      check(enabled() && body.decision==="begin" && body.consent===true && route?.execution==="local" &&
+        body.execution==="cloud" && !connection(db,folder),"Confirm this project connection before moving.");
+      const repo=approvedRepository(body.repository);
+      check(!readdirSync(/* turbopackIgnore: true */ folder).length,"Keep the existing server files in this project. Connect a separate empty project instead.");
+      db.prepare("INSERT INTO repository_grants(folder,repository) VALUES(?,?)").run(folder,JSON.stringify(repo));
+    }
     return changeTransfer(db,body,now);
   }
   if (shared && action==="disconnectRepository") {
@@ -912,6 +924,7 @@ function apply(db, body, now) {
     check(!locked(db,binding(db,taskId).projectId),"Finish or cancel the project handoff first.");
     check(!db.prepare("SELECT 1 FROM turns WHERE taskId=?").get(taskId),
       "Save a checkpoint and review the workspace before moving this conversation.");
+    check(["local","cloud"].includes(execution),"Choose Local or Cloud.");
     const target=preference(db,execution);
     check(db.prepare("UPDATE task_routes SET execution=?,device=?,revision=revision+1 WHERE taskId=? AND revision=?")
       .run(target.execution,target.device,taskId,routeRevision).changes,"Location changed. Refresh the task.");
@@ -948,6 +961,7 @@ function apply(db, body, now) {
     if (prev && body.expectedRoute !== undefined) checkRoute(prev,body.expectedRoute);
     const next = profile(body.profile,id,prev?.dailyLimit);
     if (shared && prev) check(next.folder===prev.folder,"Switch projects in the chat instead.");
+    if (shared && enabled() && !prev) check(["local","cloud"].includes(body.execution),"Choose Local or Cloud before creating this agent.");
     if (shared) Object.assign(next,prev ? {execution:prev.execution ?? "cloud",device:prev.device ?? "cloud"} : preference(db,body.execution));
     if (prev?.chat) next.chat=true;
     if (!cloud && next.provider==="codex") validatePrimary(db,id,next.folder,dataDir);
@@ -1187,6 +1201,10 @@ function candidate(db, now, host={device:"cloud"}) {
     AND NOT EXISTS (SELECT 1 FROM turns r WHERE r.thread=t.thread AND r.status='running'
                     AND (r.runner!='native' OR t.runner!='native' OR r.taskId=t.taskId))
     AND NOT EXISTS (SELECT 1 FROM eligible p WHERE p.thread=t.thread AND p.position<t.position
+                    ${shared && enabled() ? `AND NOT (p.thread=p.agent AND t.thread=t.agent
+                      AND p.source='user' AND t.source='user' AND EXISTS (
+                        SELECT 1 FROM turn_routes prev JOIN turn_routes curr ON curr.turnId=t.id
+                        WHERE prev.turnId=p.id AND prev.device<>curr.device AND prev.projectId<>curr.projectId))` : ""}
                     AND (p.runner!='native' OR t.runner!='native' OR p.taskId=t.taskId))
     ORDER BY t.position LIMIT 1`).get(now,...(shared ? [host.device,JSON.stringify(host.capabilities ?? [])] : []),Number(!!shared),day(now),now);
 }
@@ -1612,7 +1630,7 @@ function finish(db,turn,{answer,error,durationMs,inputTokens,outputTokens,retryA
         const task=db.prepare("SELECT reasoning FROM tasks WHERE id=?").get(turn.taskId);
         check(!db.prepare("SELECT 1 FROM turns WHERE taskId=? AND id<>?").get(turn.taskId,turn.id),
           "The conversation has moved on.");
-        apply(db,{action:"send",thread:turn.thread,taskId:turn.taskId,project:review.project,
+        apply(db,{action:"send",thread:turn.thread,taskId:turn.taskId,project:review.project,routeRevision:binding(db,turn.taskId).routeRevision,
           prompt:"Independently review the previous answer against the initial request and the project. Report concrete issues, missing checks, and a verdict. Do not make changes.",
           requestId:"review-"+turn.id,permissions:restricted,runner:"exec",reasoning:task.reasoning,
           expectedRoutes:[{id:turn.agent,provider:turn.provider,model:""}]},now);
@@ -1646,6 +1664,14 @@ export function connectRepository(name,selection) {
 }
 
 export const enrollMac=grants=>withQueue(db=>enroll(db,grants));
+export const grantMacProject=(device,projectId)=>withQueue(db=>{
+  check(enabled() && db.prepare("SELECT 1 FROM logical_projects WHERE projectId=?").get(projectId),"Unknown project.");
+  const mac=db.prepare("SELECT grants FROM mac_devices WHERE device=? AND revoked=0").get(device);
+  check(mac,"Unknown Mac.");
+  const grants=new Set(JSON.parse(mac.grants));
+  grants.add(projectId);
+  db.prepare("UPDATE mac_devices SET grants=? WHERE device=?").run(JSON.stringify([...grants]),device);
+});
 export const revokeMac=device=>withQueue(db=>{
   check(db.prepare("UPDATE mac_devices SET digest=NULL,revoked=1 WHERE device=? AND revoked=0").run(device).changes,"Unknown device.");
   expireMac(db,Date.now());
@@ -1687,7 +1713,11 @@ function exchange(db,poll,host,now) {
     reported.delete(turn.id);
     if (job.activity && !turn.cancelled)
       db.prepare("UPDATE turns SET activity=? WHERE id=? AND activity<>?").run(job.activity,turn.id,job.activity);
-    if (job.result) finish(db,turn,job.result,now);
+    if (job.result) {
+      if (shared && enabled() && (turn.cancelled || job.result.error) && savedScope(turn).files==="write")
+        db.prepare("UPDATE turn_routes SET reconcile=1 WHERE turnId=?").run(turn.id);
+      finish(db,turn,job.result,now);
+    }
     else {
       running++;
       if (turn.cancelled) cancel.push(turn.id);

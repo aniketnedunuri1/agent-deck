@@ -1,5 +1,5 @@
 // Server operator only. Never expose enrollment or reconciliation via HTTP.
-import { dashboard, enrollMac, revokeMac, holds, reconcileWrite } from "./residents.mjs";
+import { dashboard, enrollMac, grantMacProject, revokeMac, holds, reconcileWrite } from "./residents.mjs";
 import { closeSync, openSync, writeFileSync } from "node:fs";
 import { isAbsolute } from "node:path";
 
@@ -16,7 +16,8 @@ if (action==="projects") {
     writeFileSync(file,token);
     console.log(device);
   } finally { closeSync(file); }
-} else if (action==="revoke" && key) revokeMac(key);
+} else if (action==="grant" && key && ids.length===1) grantMacProject(key,ids[0]);
+else if (action==="revoke" && key) revokeMac(key);
 else if (action==="holds") console.table(holds());
 else if (action==="confirm-stopped-and-reviewed" && key && ids.length===1) reconcileWrite(key,ids[0]);
-else throw Error("Use projects, enroll ABSOLUTE_TOKEN_FILE PROJECT_ID..., revoke DEVICE, holds, or confirm-stopped-and-reviewed TURN ATTEMPT.");
+else throw Error("Use projects, enroll ABSOLUTE_TOKEN_FILE PROJECT_ID..., grant DEVICE PROJECT_ID, revoke DEVICE, holds, or confirm-stopped-and-reviewed TURN ATTEMPT.");

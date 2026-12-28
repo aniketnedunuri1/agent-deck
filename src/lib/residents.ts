@@ -95,6 +95,7 @@ export type LeadPlan = Omit<Proposal, "steps"> & {
   })[];
 };
 export type Task = Binding & {
+  reconcile?: boolean;
   transfer?: { delivery?:boolean; number?:number; checks?:string[]; tests?:string[]; allowMain?:boolean; ready?:boolean;
     merged?:string; main?:boolean; id:string; stage:string; busy:boolean; interrupted:boolean; target:Execution; repo:Repository;
     branch:string; error?:string; commit?:string;
@@ -198,7 +199,7 @@ export type Snapshot = Routing & {
 type ExpectedRoute = Pick<Profile, "folder" | "provider" | "model" | "runner" | "permissions">;
 export type Action =
   | { action:"handoff"; thread:string; project:string; taskId:string; routeRevision:number;
-      execution?:Execution; decision:string; operationId?:string; tree?:string; commit?:string; confirmation?:string; destination?:string }
+      execution?:Execution; decision:string; repository?:Repository; consent?:boolean; operationId?:string; tree?:string; commit?:string; confirmation?:string; destination?:string }
   | { action: "disconnectRepository"; project: string; repositoryId: number }
   | { action: "chooseHost"; thread: string; project: string; taskId: string; execution: Execution; routeRevision: number }
   | { action: "chat"; provider: "codex" | "claude"; project: string }

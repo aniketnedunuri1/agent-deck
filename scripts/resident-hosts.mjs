@@ -60,7 +60,8 @@ export function binding(db,id) {
 
 export function checkBinding(db,id,options,retry) {
   const route=binding(db,id);
-  if (!route || (options.routeRevision!==undefined && options.routeRevision!==route.routeRevision) ||
+  if (!route || (route.routeRevision>1 && options.action==="send" && options.routeRevision===undefined) ||
+      (options.routeRevision!==undefined && options.routeRevision!==route.routeRevision) ||
       (options.execution!==undefined && options.execution!==route.execution) ||
       (retry && !db.prepare("SELECT 1 FROM turn_routes WHERE turnId=? AND revision=?").get(retry.id,route.routeRevision)))
     throw Error("Task location changed. Refresh before sending.");
@@ -68,6 +69,11 @@ export function checkBinding(db,id,options,retry) {
     if (!enabled() || !db.prepare(`SELECT 1 FROM mac_devices m,json_each(m.grants) g
       WHERE m.revoked=0 AND m.device=? AND g.value=?`).get(route.device,route.projectId))
       throw Error("This project needs access on the paired Mac.");
+    if (options.permissions?.files==="write") {
+      const {mac}=routingInfo(db,Date.now());
+      if (mac?.online && !mac.capabilities.some(c=>c.projectId===route.projectId && c.provider==="codex" && c.files==="write"))
+        throw Error("Mac edits require a write grant for this project. Send read-only or update the grant.");
+    }
     if (options.useDefaultEdits) throw Error("Review edits on the Mac separately.");
   }
   if (db.prepare("SELECT 1 FROM turn_routes WHERE projectId=? AND reconcile=1").get(route.projectId))

@@ -1,14 +1,17 @@
 "use client";
 
+import { useState } from "react";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "./ui/dialog";
+import { Button } from "./ui/button";
 import { Cloud, Laptop } from "lucide-react";
-import type { Execution, Routing, Task } from "@/lib/residents";
+import type { Execution, Repository, Routing, Task, Save } from "@/lib/residents";
 import { cn } from "@/lib/utils";
 
 export function HostChoice({value, change, available, compact, busy}: {
   value?: Execution; change: (where: Execution) => void; available: boolean; compact?: boolean; busy?: boolean;
 }) {
   return <div className="app-no-drag flex shrink-0 items-center gap-2 text-xs">
-    {!compact && <span className="text-muted-foreground">Run on</span>}
+    {!compact && <span className="shrink-0 text-muted-foreground">Run on</span>}
     <div role="group" aria-label="Execution location" className="flex gap-0.5 rounded-lg bg-muted/60 p-0.5">
       {(["local","cloud"] as const).map(host => {
         const Icon = host === "local" ? Laptop : Cloud;
@@ -19,11 +22,11 @@ export function HostChoice({value, change, available, compact, busy}: {
           aria-label={title} aria-pressed={host === value} onClick={() => change(host)}
           className={cn("flex h-7 items-center gap-1 rounded-md px-2 text-muted-foreground disabled:opacity-50",
             value === host && "bg-background text-foreground shadow-sm")}>
-          <Icon className="size-3.5"/><span className={compact ? "hidden sm:inline" : undefined}>{title}</span>
+          <Icon className="size-3.5"/><span className={compact ? "hidden sm:inline @max-[520px]/detail:hidden @max-[550px]/chat:hidden" : undefined}>{title}</span>
         </button>;
       })}
     </div>
-    {!compact && !available && <span className="text-muted-foreground">Pair this project on Mac</span>}
+    {!compact && !available && <span className="text-muted-foreground">Pair on Mac first</span>}
   </div>;
 }
 
@@ -35,22 +38,23 @@ export function hostStatus(data: Routing, task: Task, provider?: string) {
     return "Provider unavailable on Mac";
 }
 
-import { useState } from "react";
-import type { Save } from "@/lib/residents";
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "./ui/dialog";
-import { Button } from "./ui/button";
 
-export function TaskHost({task,project,save,busy,available,empty}: {
+export function TaskHost({task,project,save,busy,available,empty,projectName,linked,repositories=[]}: {
+  projectName?: string; linked:boolean; repositories?:Repository[];
   task: Task; project:string; save:Save; busy:boolean; available:boolean; empty:boolean;
 }) {
   const [open,show]=useState(false);
   const [destination,choose]=useState<Execution>();
+  const [selected,select]=useState<Repository>();
+  const [consent,approve]=useState(false);
   const op=task.transfer?.delivery ? undefined : task.transfer;
   const active=op && op.stage!=="done";
   const target=active ? op.target : destination;
+  const connect=!linked && task.execution==="local" && target==="cloud";
   const route={thread:task.thread,project,taskId:task.id,routeRevision:task.routeRevision!};
   async function decide(decision:string) {
-    if (await save({action:"handoff",...route,execution:target,decision,operationId:op?.id,tree:op?.review?.tree})) {
+    if (await save({action:"handoff",...route,execution:target,decision,
+      ...(connect && decision==="begin" && {repository:selected,consent}),operationId:op?.id,tree:op?.review?.tree})) {
       if (decision==="cancel") show(false);
     }
   }
@@ -58,7 +62,7 @@ export function TaskHost({task,project,save,busy,available,empty}: {
     <HostChoice compact value={task.execution} busy={busy} available={available} change={execution=>{
       if (task.execution===execution && !active) return;
       if (empty && !active) {void save({action:"chooseHost",...route,execution});return;}
-      choose(execution);show(true);
+      select(undefined);approve(false);choose(execution);show(true);
     }}/>
     {active && <button className="app-no-drag text-xs text-primary" onClick={()=>show(true)}>Review</button>}
     <Dialog open={open} onOpenChange={show}>
@@ -67,6 +71,22 @@ export function TaskHost({task,project,save,busy,available,empty}: {
           <DialogTitle>{op?.stage==="done" && op.target===destination ? "Location updated" : "Move task to "+(target==="local"?"Local":"Cloud")}</DialogTitle>
           <DialogDescription>Keep this conversation and pause project work during review. Finish or cancel queued turns first. Unpublished changes stay on the source unless you approve a transfer.</DialogDescription>
         </DialogHeader>
+        {connect && <div className="grid gap-3 text-sm">
+          <p>Stay Local or connect a GitHub repository to {projectName}. The server project must be empty. No Mac files are uploaded by connecting.</p>
+          {repositories.length ? <>
+            <label className="grid gap-1">GitHub repository
+              <select className="h-10 w-full rounded-lg border bg-background px-2" disabled={busy} value={selected?.id ?? ""}
+                onChange={event=>{select(repositories.find(r=>r.id===Number(event.target.value)));approve(false);}}>
+                <option value="">Choose repository</option>
+                {repositories.map(r=><option key={r.id} value={r.id}>{r.name} · {r.branch}</option>)}
+              </select>
+            </label>
+            {selected && <label className="flex items-start gap-2">
+              <input type="checkbox" className="mt-1" checked={consent} onChange={e=>approve(e.target.checked)}/>
+              Allow the private server to fetch and keep {selected.name} for all Cloud tasks in {projectName}. Cancelling the move keeps this connection.
+            </label>}
+          </> : <p>Ask the operator to approve a repository before connecting.</p>}
+        </div>}
         {target==="local" && <p className="text-sm">Continuing authorizes a fast-forward only on a clean matching Mac checkout. Conflicts stop the move.</p>}
         {active && <div className="grid gap-2 text-sm">
           <strong>{op.repo.name} · {op.repo.branch}</strong>
@@ -84,7 +104,10 @@ export function TaskHost({task,project,save,busy,available,empty}: {
         {!active && op?.stage==="done" && op.target===destination && <code className="break-all text-sm">{op.commit}</code>}
         <DialogFooter className="flex-wrap">
           {!active ? op?.stage==="done" && op.target===destination ? <Button onClick={()=>show(false)}>Done</Button> :
-            <Button disabled={busy} onClick={()=>decide("begin")}>Pause and review</Button> : <>
+            connect ? <>
+              <Button variant="outline" disabled={busy} onClick={()=>show(false)}>Stay Local</Button>
+              <Button disabled={busy || !selected || !consent} onClick={()=>decide("begin")}>Connect and review</Button>
+            </> : <Button disabled={busy} onClick={()=>decide("begin")}>Pause and review</Button> : <>
             {op.interrupted ? <Button disabled={busy} onClick={()=>decide("recover")}>Confirmed stopped · Recover</Button> : <>
               {op.stage==="uncertain" && <Button disabled={busy} onClick={()=>decide("recover")}>Check remote branch</Button>}
               <Button variant="outline" disabled={busy || op.busy} onClick={()=>decide("cancel")}>Cancel move</Button>

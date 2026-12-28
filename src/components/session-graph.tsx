@@ -45,12 +45,12 @@ function layout(root: GraphAgent, agents: GraphAgent[]) {
   return { nodes, edges, w: Math.max(...nodes.map(n => n.x)) + width + 24, h: 28 + nextRow * row };
 }
 
-type GraphProps = { shared?: boolean; session: ClientSession; items: ChatItem[] | null; prompt?: ChatItem };
+type GraphProps = { compact?: boolean; shared?: boolean; session: ClientSession; items: ChatItem[] | null; prompt?: ChatItem };
 
-export function SessionGraph({ session, items, prompt, shared }: GraphProps) {
+export function SessionGraph({ session, items, prompt, shared, compact }: GraphProps) {
   const [open, setOpen] = useState(false);
   return <Dialog open={open} onOpenChange={setOpen}>
-    <DialogTrigger asChild><Button size={prompt ? "xs" : "sm"} variant={prompt ? "ghost" : "outline"}><Network />{prompt ? "View summary" : "Agent graph"}</Button></DialogTrigger>
+    <DialogTrigger asChild><Button size={prompt ? "xs" : "sm"} variant={prompt ? "ghost" : "outline"} title={compact ? "Agent graph" : undefined}><Network />{prompt ? "View summary" : <span className={compact ? "@max-[610px]/detail:sr-only" : undefined}>Agent graph</span>}</Button></DialogTrigger>
     {open && <GraphContent shared={shared} session={session} items={items} prompt={prompt} />}
   </Dialog>;
 }

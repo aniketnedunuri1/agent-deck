@@ -97,6 +97,8 @@ try {
   await laptop.getByRole("button",{name:/Run task/}).click();
   await button(laptop,"Open terminal").click();
   await button(laptop,"Run log").waitFor();
+  const providerVisible=page=>page.locator("header").getByText("Codex",{exact:true}).first().evaluate(el=>el.clientWidth>0 && el.scrollWidth<=el.clientWidth);
+  assert.ok(await providerVisible(laptop));
   assert.equal(await laptop.getByLabel("Conversation views").count(),0);
   await button(laptop,"Agent graph").waitFor();
   await button(laptop,"Ship to main").waitFor();
@@ -137,6 +139,7 @@ try {
   assert.equal(await phone.evaluate(()=>document.body.scrollWidth<=innerWidth),true);
   if (process.env.DECK_SCREENSHOTS) await phone.screenshot({path:"dist/qa/classic-phone.png"});
   assert.equal(await button(phone,"Open terminal").count(),0);
+  assert.ok(await providerVisible(phone));
   await button(phone,"Run log").click();
   await button(phone,"Back to chat").click();
   await button(phone,"Close").click();
@@ -224,6 +227,18 @@ try {
   await mobile.getByText("Mac reply",{exact:true}).last().waitFor();
   for (const client of [mac,mobile]) assert.ok(await client.evaluate(()=>document.body.scrollWidth<=innerWidth));
   assert.equal(calls.length,4);
+  await button(mobile,"Cloud").click();
+  await button(mobile,"Stay Local").click();
+  assert.equal(api.dashboard().projects.find(p=>p.projectId===projectId).repository,undefined);
+  await button(mobile,"Cloud").click();
+  await mobile.getByLabel("GitHub repository").selectOption("1234");
+  assert.ok(await button(mobile,"Connect and review").isDisabled());
+  await mobile.getByLabel(/Allow the private server/).check();
+  await button(mobile,"Connect and review").click();
+  await button(mobile,"Cancel move").click();
+  await button(mobile,"Deliver changes").waitFor();
+  assert.equal(api.dashboard().projects.find(p=>p.projectId===projectId).repository.id,1234);
+  assert.equal(await button(mobile,"Local").getAttribute("aria-pressed"),"true");
   await button(mac,"Close").click();
   await button(mac,"New task").click();
   await button(mac,"New project").click();

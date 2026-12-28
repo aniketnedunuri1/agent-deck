@@ -60,7 +60,7 @@ export function SharedTask({ defaultAgent, dashboard, close, refresh, open, curr
     defaultAgent={defaultAgent} installed={["codex","claude"]} sessions={dashboard ? dashboardChats(dashboard) : []}
     initialFolder={projects.find(p => p.folder === current?.project)?.name}
     recentDirs={projects.map(p => p.name)} home="" startTeam={startTeam} onTeam={onTeam} onLaunched={() => {}}
-    shared={{ projects, local, refresh, routing:dashboard?.routing, mac:dashboard?.mac, defaultEdits:dashboard?.defaultEdits, start: async (project,provider,prompt,review,useDefaultEdits,execution,requestId) => {
+    shared={{ projects, local, refresh, repositories:dashboard?.repositories, routing:dashboard?.routing, mac:dashboard?.mac, defaultEdits:dashboard?.defaultEdits, start: async (project,provider,prompt,review,useDefaultEdits,execution,requestId) => {
       const id = await post({action:"chat", project, provider, prompt, review, useDefaultEdits, execution, requestId});
       refresh();
       const roster = await deckFetch("/api/residents?view=sessions", {headers:{"x-agent-deck":"1"}, cache:"no-store"});

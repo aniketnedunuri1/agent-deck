@@ -1,3 +1,5 @@
+import { approvedRepository, repositories, connection, repositoryFor } from "./resident-repositories.mjs";
+import { createProject } from "./resident-cloud.mjs";
 import { binding, checkBinding, eligibleHost, enabled, enroll, expireMac, installHosts, interrupt, leaseMs, macSession, preference, routingInfo } from "./resident-hosts.mjs";
 // One authoritative queue. Provider execution stays in the worker process.
 // Start "node scripts/residents.mjs worker" to run jobs independently.
@@ -164,6 +166,7 @@ function open() {
   )`);
   if (shared) {
     installCompanions(db);
+    db.exec("CREATE TABLE IF NOT EXISTS repository_grants(folder TEXT PRIMARY KEY,repository TEXT NOT NULL,revoked INTEGER DEFAULT 0)");
     if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='task_routes'").get()) transaction(db,()=>installHosts(db));
     db.exec(`CREATE TABLE IF NOT EXISTS chat_images(
       turnId TEXT PRIMARY KEY REFERENCES turns(id) ON DELETE CASCADE, payload TEXT NOT NULL);
@@ -234,6 +237,7 @@ function sharedCatalog(db) {
   if (enabled()) {
     for (const project of projects) {
       db.prepare("INSERT OR IGNORE INTO logical_projects VALUES(?,lower(hex(randomblob(16))))").run(project.folder);
+      project.repository=connection(db,project.folder);
       project.projectId=db.prepare("SELECT projectId FROM logical_projects WHERE folder=?").get(project.folder).projectId;
     }
   }
@@ -266,7 +270,7 @@ export function dashboard() {
       }
       cardActivity(db,rows);
       const online=db.prepare("SELECT seen FROM worker").get()?.seen > now-leaseMs;
-      return {rows,projects,partners,online,defaultEdits,...routingInfo(db,now)};
+      return {rows,projects,partners,online,defaultEdits,repositories:repositories(),...routingInfo(db,now)};
     },!enabled());
   } finally { db.close(); }
 }
@@ -345,7 +349,7 @@ export function snapshot(thread,requestedProject,controller) {
         }
         if (tasks.some(task=>task.forgeBrief)) forge=forgeRoute(db,thread,project);
       }
-      return {...(shared && {projects:sharedCatalog(db),defaultEdits,...routingInfo(db,now)}),forge,folderOnly,writeGrant,approvals,project:direct ? project : null,personal:cloud ? null : personalDefaults(), host:hostInfo(), delegations, settings:settings(db), agents, rooms, turns, tasks, facts, online, capacity:{...counts,memoryLimited},
+      return {...(shared && {projects:sharedCatalog(db),defaultEdits,repositories:repositories(),...routingInfo(db,now)}),forge,folderOnly,writeGrant,approvals,project:direct ? project : null,personal:cloud ? null : personalDefaults(), host:hostInfo(), delegations, settings:settings(db), agents, rooms, turns, tasks, facts, online, capacity:{...counts,memoryLimited},
         expected: pending(db) || process.env.DECK_MANAGED_WORKER === "1"};
     }, !(shared && enabled()));
   } finally {
@@ -664,6 +668,7 @@ function enqueue(db, thread, members, prompt, source, now, request=randomUUID(),
     const project=access?.folder ?? options.project ?? profile.folder;
     if (shared && source!=="routine") {
       cloudFolder(thread===agent ? project : profile.folder,cloud,shared);
+      if (repositoryFor(db,project)) check(thread===agent && profile.provider!=="compatible","Use a direct CLI task for repository work.");
       if (scope.files==="write") check(options.project===project && ["send","retry"].includes(options.action),
         "Review this project before approving edits.");
     }
@@ -879,6 +884,15 @@ function apply(db, body, now) {
       db.prepare("UPDATE chat_cards SET closed=? WHERE taskId=?").run(Number(body.change==="close"),id);
     }
     return id;
+  }
+  if (shared && action==="disconnectRepository") {
+    const folder=cloudFolder(body.project,cloud,shared);
+    const repo=connection(db,folder);
+    check(repo && repo.id===body.repositoryId,"Check the selected repository.");
+    db.prepare("UPDATE repository_grants SET revoked=1 WHERE folder=?").run(folder);
+    db.prepare(`UPDATE turns SET cancelled=1,status=CASE WHEN status='queued' THEN 'stopped' ELSE status END
+      WHERE status IN ('queued','running') AND taskId IN (SELECT id FROM tasks WHERE project=?)`).run(folder);
+    return folder;
   }
   if (shared && enabled() && action==="chooseHost") {
     const {thread,taskId,project,execution,routeRevision}=body;
@@ -1139,11 +1153,15 @@ function schedule(db, now) {
 function candidate(db, now, host={device:"cloud"}) {
   return db.prepare(`${dispatchable} SELECT t.id AS job,t.taskId,t.thread,t.agent,t.provider,t.model,t.prompt,t.effort,t.source,t.permissions,t.profileModel,t.runner,t.accountKey,t.writeGrant,t.routeContext,t.accessRevision,a.* FROM eligible t JOIN agents a ON t.agent=a.id
     WHERE a.paused=0 ${shared ? eligibleHost : ""}
+    ${shared && !host.repositories && host.device==="cloud" ? "AND NOT EXISTS (SELECT 1 FROM tasks k JOIN repository_grants g ON g.folder=k.project WHERE k.id=t.taskId)" : ""}
     AND NOT EXISTS (
       SELECT 1 FROM turns r JOIN tasks live ON live.id=r.taskId JOIN tasks next ON next.id=t.taskId
       WHERE r.status='running' AND ? AND (json_extract(r.permissions,'$.files')='write'
         OR json_extract(t.permissions,'$.files')='write')
-        AND (live.project=next.project OR r.thread<>r.agent OR t.thread<>t.agent))
+        AND (live.project=next.project OR r.thread<>r.agent OR t.thread<>t.agent)
+        ${shared ? `AND NOT (r.taskId<>t.taskId AND r.agent=r.thread AND t.agent=t.thread
+          AND EXISTS (SELECT 1 FROM repository_grants g JOIN turn_routes x ON x.turnId=t.id
+            JOIN turn_routes y ON y.turnId=r.id WHERE g.folder=next.project AND x.execution='cloud' AND y.execution='cloud'))` : ""})
     AND (a.runDay IS NOT ? OR json_extract(a.profile,'$.dailyLimit') IS NULL
       OR a.attempts < json_extract(a.profile,'$.dailyLimit'))
     AND NOT EXISTS (SELECT 1 FROM providerLimits l WHERE l.provider=t.provider AND l.untilMs>?)
@@ -1220,6 +1238,13 @@ function claim(db, now, host) {
   }
   try {
     agent.permissions = verifyLaunch(db,agent,row);
+    if (shared) {
+      const repo=repositoryFor(db,agent.folder);
+      if (repo) {
+        check(row.thread===row.agent && row.provider!=="compatible","Use a direct CLI task for repository work.");
+        row.repository=repo;
+      }
+    }
     agent.model = row.model;
     agent.runner = row.runner;
     const context = row.source==="user" && isContinuation(row.prompt) ? continuationContext(db,row.taskId) : undefined;
@@ -1253,6 +1278,7 @@ function claim(db, now, host) {
   if (shared) {
     Object.assign(turn,binding(db,turn.taskId),{attempt});
     if (turn.execution==="local") delete agent.folder;
+    else if (row.repository) turn.repository=row.repository;
     const images=db.prepare("SELECT payload FROM chat_images WHERE turnId=?").get(turn.id);
     if (images) turn.images=JSON.parse(images.payload);
   }
@@ -1593,6 +1619,15 @@ function withQueue(work) {
   finally { db.close(); }
 }
 
+export function connectRepository(name,selection) {
+  return withQueue(db=>{
+    const repo=approvedRepository(selection);
+    const folder=createProject(name,[]);
+    db.prepare("INSERT INTO repository_grants(folder,repository) VALUES(?,?)").run(folder,JSON.stringify(repo));
+    return folder;
+  });
+}
+
 export const enrollMac=grants=>withQueue(db=>enroll(db,grants));
 export const revokeMac=device=>withQueue(db=>{
   check(db.prepare("UPDATE mac_devices SET digest=NULL,revoked=1 WHERE device=? AND revoked=0").run(device).changes,"Unknown device.");
@@ -1687,7 +1722,7 @@ export function exchangeWorker(poll, now=Date.now()) {
       } else {
         if (jobs.length || !acquire(db,owner,now)) return;
       }
-      return exchange(db,poll,{device:"cloud",lastBatch:previous?.lastBatch ?? 0},now);
+      return exchange(db,poll,{device:"cloud",repositories:poll.repositories===true,lastBatch:previous?.lastBatch ?? 0},now);
     });
   } finally { db.close(); }
 }

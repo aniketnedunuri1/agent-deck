@@ -48,7 +48,9 @@ export type Resident = Profile & {
 
 export type Room = { id: string; name: string; members: string[] };
 export type Execution = "local" | "cloud";
+export type Repository = { id: number; name: string; branch: string; revoked?: boolean };
 export type Routing = {
+  repositories?: Repository[];
   routing?: boolean;
   mac?: { device: string; grants: string[]; online: boolean;
     capabilities: { projectId: string; provider: string; files: string }[] };
@@ -167,7 +169,7 @@ export type Delegation = {
   status: Turn["status"];
   activity: string;
 };
-export type SharedProject = { projectId?: string; name: string; folder: string };
+export type SharedProject = { repository?: Repository; projectId?: string; name: string; folder: string };
 export type Snapshot = Routing & {
   defaultEdits?: boolean;
   projects?: SharedProject[];
@@ -191,6 +193,7 @@ export type Snapshot = Routing & {
 };
 type ExpectedRoute = Pick<Profile, "folder" | "provider" | "model" | "runner" | "permissions">;
 export type Action =
+  | { action: "disconnectRepository"; project: string; repositoryId: number }
   | { action: "chooseHost"; thread: string; project: string; taskId: string; execution: Execution; routeRevision: number }
   | { action: "chat"; provider: "codex" | "claude"; project: string }
   | { action: "folderAccess"; thread: string; access: FolderAccess }

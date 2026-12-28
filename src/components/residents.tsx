@@ -549,7 +549,9 @@ function Conversation({ card, updated, refreshCard, embedded, history, terminal,
   const runner = directCodex?.runner ?? "exec";
   const access = directCodex?.access?.find(a => a.folder === data.project);
   const [editTask, allowEdit] = useState("");
-  const sharedName = data.projects?.find(p => p.folder === data.project)?.name;
+  const projectInfo=data.projects?.find(p=>p.folder===data.project);
+  const sharedName=projectInfo?.name;
+  const repository=projectInfo?.repository;
   const canEdit = sharedName && agent?.provider === "codex" && !helpers.has(task.id);
   const localHost=task.execution==="local";
   const defaultEdits=!localHost && data.defaultEdits;
@@ -767,6 +769,10 @@ function Conversation({ card, updated, refreshCard, embedded, history, terminal,
           <Button variant="ghost" size="icon" aria-label="Agent settings" title="Agent settings"><Settings2 /></Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="w-52">
+          {repository && data.project && <DropdownMenuItem disabled={busy || repository.revoked} onSelect={()=>{
+            if (confirm("Disconnect "+repository.name+"? This stops its queued and running work. Retain all task branches and workspaces, including possible unsaved changes."))
+              void save({action:"disconnectRepository",project:data.project!,repositoryId:repository.id});
+          }}>{repository.revoked ? "Disconnected" : "Disconnect"} {repository.name}</DropdownMenuItem>}
           <DropdownMenuItem onSelect={() => edit("profile", jump)}><Settings2 />Profile</DropdownMenuItem>
           <DropdownMenuItem onSelect={() => edit("memory", jump)}><BookOpen />Memory</DropdownMenuItem>
           {!secondary && <DropdownMenuItem onSelect={() => edit("routine", jump)}>
@@ -1185,7 +1191,7 @@ export function Residents({ cards, updated, embedded, shared, roster = [], refre
           </>}
         </section>}
     </div>
-    {shared && adding && <NewProject close={() => add(false)} created={folder => {
+    {shared && adding && <NewProject repositories={data?.repositories} close={() => add(false)} created={folder => {
       add(false); select(""); selectFolder(folder); reload(n => n+1); refreshRoster?.();
     }} />}
     {historyAgent && <TaskHistory owner={historyAgent.name} project={history?.project}

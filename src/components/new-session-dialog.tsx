@@ -328,7 +328,7 @@ export function NewSessionDialog({
         </form>
       </DialogContent>
     </Dialog>
-    {shared && adding && <NewProject close={() => add(false)} created={path => {
+    {shared && adding && <NewProject repositories={shared.repositories} close={() => add(false)} created={path => {
       setFolder(path.split("/").pop()); shared.refresh(); add(false);
     }} />}</>
   );

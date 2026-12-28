@@ -1,4 +1,5 @@
 import { cloudFolder, cloudWrite, sharedRoot } from "./resident-cloud.mjs";
+import { checkout } from "./resident-git.mjs";
 import { verifyPermissions } from "./resident-permissions.mjs";
 // Supervised private-host runner. Only the web service opens the queue.
 import { randomUUID } from "node:crypto";
@@ -53,8 +54,18 @@ export async function runOutbound({
   signal=new AbortController().signal, now=Date.now, tickMs=1000,
 }={}) {
   const config = configuration(env);
-  return pollQueue({config,runTurn,fetch,availableMemory,signal,now,tickMs,
-    check:work=>checkWork(work,config),details:()=>({workspace:config.workspace,projectsRoot:config.root})});
+  async function dispatch(input) {
+    const {turn,agent,signal}=input;
+    if (!turn.repository) return runTurn(input);
+    input.onActivity("Checking repository authorization");
+    const task=await checkout(turn.repository,turn.taskId,{env,signal});
+    signal.throwIfAborted();
+    input.verifyLaunch();
+    input.onActivity(task.branch+" · "+task.base);
+    return runTurn({...input,agent:{...agent,folder:task.folder},isolatedRepository:true});
+  }
+  return pollQueue({config,runTurn:dispatch,fetch,availableMemory,signal,now,tickMs,
+    check:work=>checkWork(work,config),details:()=>({repositories:!!env.DECK_GIT_ROOT,workspace:config.workspace,projectsRoot:config.root})});
 }
 
 export async function pollQueue({config,runTurn,fetch,availableMemory,signal,now,tickMs,check,details}) {

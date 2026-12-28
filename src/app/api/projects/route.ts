@@ -1,3 +1,4 @@
+import { connectRepository } from "../../../../scripts/residents.mjs";
 import { cloudAllowed } from "@/lib/server/cloud-access";
 import { createProject } from "../../../../scripts/resident-cloud.mjs";
 
@@ -8,8 +9,9 @@ export async function POST(request: Request) {
     return Response.json({error:"Choose a smaller folder."}, {status:413});
   }
   try {
-    const { name, files } = await request.json();
-    const folder = createProject(name, files);
+    const { name, files, repository, consent } = await request.json();
+    if (repository && (files !== undefined || consent !== true)) throw Error("Confirm repository storage separately.");
+    const folder = repository ? connectRepository(name, repository) : createProject(name, files);
     return Response.json({folder}, {status:201});
   } catch (error) {
     return Response.json({error:error instanceof Error && !("code" in error) ? error.message : "Could not save this project."}, {status:400});

@@ -21,7 +21,7 @@ writeFileSync(join(project,".gitignore"),"private.txt");
 writeFileSync(join(project,"private.txt"),"ignored");
 delete process.env.DECK_LOGIN;
 delete process.env.DECK_HOST;
-Object.assign(process.env,{DECK_WORKSPACE:dir("Main"),DECK_PROJECTS_DIR:dir("projects"),DECK_PREVIEW:"1",DECK_HOST_ROUTING:"1",DECK_SHARED_EDITS:"1",
+Object.assign(process.env,{DECK_WORKSPACE:dir("Main"),DECK_PROJECTS_DIR:dir("projects"),DECK_PREVIEW:"1",DECK_HOST_ROUTING:"1",DECK_REPOSITORIES:JSON.stringify([{id:1234,name:"fixture/sample",branch:"main"}]),DECK_SHARED_EDITS:"1",
   DECK_RESIDENTS_DIR:dir("state"),DECK_MANAGED_WORKER:"1",DECK_OUTBOUND_WORKER:"1",
   DECK_WORKER_TOKEN_FILE:join(root,"token")});
 writeFileSync(process.env.DECK_WORKER_TOKEN_FILE,randomBytes(32).toString("base64url"),{mode:0o600});
@@ -224,6 +224,17 @@ try {
   await mobile.getByText("Mac reply",{exact:true}).last().waitFor();
   for (const client of [mac,mobile]) assert.ok(await client.evaluate(()=>document.body.scrollWidth<=innerWidth));
   assert.equal(calls.length,4);
+  await button(mac,"Close").click();
+  await button(mac,"New task").click();
+  await button(mac,"New project").click();
+  await mac.getByLabel("GitHub repository").selectOption("1234");
+  assert.equal(await mac.locator("input[type=file]").count(),0);
+  const connect=button(mac,"Connect repository");
+  assert.ok(await connect.isDisabled());
+  await mac.getByLabel(/Allow the private server/).check();
+  await connect.click();
+  await mac.waitForFunction(()=>document.querySelector("#cwd")?.value==="sample");
+  assert.equal(api.dashboard().projects.find(p=>p.name==="sample").repository.id,1234);
   assert.deepEqual(errors,[]);
   console.log("Shared regular chat, folder import, Ghostty routing, default edits, read-only override and persistent task passed on laptop and phone.");
   process.exitCode=0;

@@ -13,3 +13,4 @@ export function mutate(body: Action): string;
 export function needsWorker(options?: { reserve?: boolean }): boolean;
 export function exchangeWorker(body: unknown): unknown;
 export function exchangeMac(body: unknown, token: string): unknown;
+export function connectRepository(name: string, selection: unknown): string;

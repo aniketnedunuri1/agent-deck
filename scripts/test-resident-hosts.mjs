@@ -211,3 +211,25 @@ test("Mac and terminal share one managed conversation without sending a folder o
   assert.equal(calls[1].history[0].answer,"Reply from [project]");
   assert.equal((await load()).snapshot(local).turns[1].answer,"Reply from [project]");
 });
+
+test("explicit repository selection, independent claims, disconnect and no implicit clone",async t=>{
+  const {api,worker,send,cloud}=await setup(t);
+  const repo={name:"fixture/project",id:2026,branch:"main"};
+  process.env.DECK_REPOSITORIES=JSON.stringify([repo]);
+  assert.throws(()=>api.connectRepository("Unknown",{...repo,id:456}));
+  const remote=worker();
+  send(cloud);
+  const [original]=remote().work;
+  assert.equal(original.turn.repository,undefined);
+  remote([report(original,{result})]);
+  const project=api.connectRepository("Reviewed",repo);
+  const chat=()=>api.mutate({action:"chat",execution:"cloud",project,provider:"codex",prompt:"Review"});
+  chat();chat();
+  assert.deepEqual(remote().work,[]);
+  const {work}=remote([],{repositories:true});
+  assert.equal(work.length,2);
+  assert.ok(work.every(w=>w.turn.repository.id===repo.id));
+  api.mutate({action:"disconnectRepository",project,repositoryId:repo.id});
+  assert.equal(remote(work.map(w=>report(w))).cancel.length,2);
+  assert.throws(chat,/disconnected/);
+});

@@ -222,7 +222,7 @@ async function runInFolder(input,scope,native) {
   const temp = await mkdtemp(path.join(os.tmpdir(), "deck-turn-"));
   try {
     const answer = await runAgent({
-      agent: turn.provider, model: turn.model, effort: turn.effort, cwd: agent.folder, resident: true, review: scope.files === "read",
+      isolatedRepository:input.isolatedRepository, agent: turn.provider, model: turn.model, effort: turn.effort, cwd: agent.folder, resident: true, review: scope.files === "read",
       async prepare(env, flags) {
         if (turn.images) {
           if (!input.sharedProject || turn.thread!==agent.id || turn.source!=="user") throw Error("Invalid image request.");

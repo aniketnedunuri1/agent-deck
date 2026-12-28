@@ -4,7 +4,7 @@ import { deckFetch } from "@/lib/client";
 import { useState } from "react";
 import ignore from "ignore";
 import { Folder } from "lucide-react";
-import type { Resident, Save, SharedProject } from "@/lib/residents";
+import type { Resident, Save, SharedProject, Repository } from "@/lib/residents";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "./ui/dialog";
@@ -44,7 +44,9 @@ async function encode(file: File) {
   return {path: relative(file), content: btoa(binary)};
 }
 
-export function NewProject({ close, created }: { close: () => void; created: (folder: string) => void }) {
+export function NewProject({ close, created, repositories=[] }: { repositories?: Repository[]; close: () => void; created: (folder: string) => void }) {
+  const [repository, select]=useState<Repository>();
+  const [consent, confirmStorage]=useState(false);
   const [name, setName] = useState("");
   const [files, setFiles] = useState<File[]>();
   const [busy, setBusy] = useState(false);
@@ -70,7 +72,7 @@ export function NewProject({ close, created }: { close: () => void; created: (fo
       for (const file of files ?? []) payload.push(await encode(file));
       const response = await deckFetch("/api/projects", {method:"POST", redirect:"error",
         headers: {"x-agent-deck":"1","content-type":"application/json"},
-        body: JSON.stringify({name:name.trim(), files:payload})});
+        body: JSON.stringify(repository ? {name:name.trim(),repository,consent} : {name:name.trim(),files:payload})});
       const result = await response.json();
       if (!response.ok) throw Error(result.error);
       created(result.folder);
@@ -82,10 +84,23 @@ export function NewProject({ close, created }: { close: () => void; created: (fo
       <DialogHeader><DialogTitle>New project</DialogTitle>
         <DialogDescription>Start empty or import a trusted folder once. Both devices will use the files on your private server. The original folder stays unchanged.</DialogDescription>
       </DialogHeader>
-      <label className="grid gap-2 text-sm">Import folder (optional)
+      {!!repositories.length && <label className="grid gap-2 text-sm">GitHub repository
+        <select className="h-10 rounded-lg border bg-background px-2" disabled={busy} value={repository?.id ?? ""}
+          onChange={event=>{
+            const selected=repositories.find(item=>item.id===Number(event.target.value));
+            select(selected); confirmStorage(false); setFiles(undefined); setName(selected?.name.split("/")[1] ?? "");
+          }}>
+          <option value="">No repository</option>
+          {repositories.map(r=><option key={r.id} value={r.id}>{r.name} · {r.branch}</option>)}
+        </select>
+      </label>}
+      {repository ? <label className="flex items-start gap-2 text-sm">
+        <input className="mt-1" type="checkbox" checked={consent} onChange={e=>confirmStorage(e.target.checked)}/>
+        Allow the private server to fetch and keep {repository.name} for Cloud tasks. Publishing requires separate approval.
+      </label> : <label className="grid gap-2 text-sm">Import folder (optional)
         <Input type="file" {...{ webkitdirectory: "" }} multiple disabled={busy}
           onChange={event => void pick(Array.from(event.target.files ?? []))} />
-      </label>
+      </label>}
       <label className="grid gap-2 text-sm">Project name
         <Input disabled={busy} value={name} maxLength={80} onChange={event => setName(event.target.value)} />
       </label>
@@ -94,8 +109,8 @@ export function NewProject({ close, created }: { close: () => void; created: (fo
         <ul className="max-h-36 overflow-auto text-xs">{files.map(file => <li key={relative(file)}>{relative(file)}</li>)}</ul>
       </details>}
       {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-      <DialogFooter><Button disabled={busy || !name.trim() || files?.length === 0} onClick={create}>
-        {busy ? "Working…" : files ? "Import project" : "Create project"}
+      <DialogFooter><Button disabled={busy || (!!repository && !consent) || !name.trim() || files?.length === 0} onClick={create}>
+        {busy ? "Working…" : repository ? "Connect repository" : files ? "Import project" : "Create project"}
       </Button></DialogFooter>
     </DialogContent>
   </Dialog>;

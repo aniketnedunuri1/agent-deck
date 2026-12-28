@@ -1,5 +1,6 @@
+import path from "node:path";
 import { spawn } from "node:child_process";
-import { existsSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, rmSync } from "node:fs";
 
 // Only unwrap a single quoted shell program. Inside it, quoted arguments
 // are opaque: separators and redirects in data aren't shell operators.
@@ -208,7 +209,34 @@ const residentCodex = [
   "--disable", "browser_use", "--disable", "computer_use", "--disable", "image_generation",
 ];
 
-export async function runAgent({agent, model="", effort="", resident=false, review, prepare, input, cwd, last, stopped, onUsage, onLimit, onActivity, onCheck}) {
+// Linux repository tasks get a new mount and PID namespace for each run.
+// Only the selected checkout, CLI runtime, private reply scratch space and
+// the provider login are mounted. GitHub credentials and Git admin files
+// belong to the outer service. Missing isolation is a launch failure.
+export function sandboxArgs(agent,args,cwd,last,env,review,image,network) {
+  const scratch=path.dirname(last);
+  const id=path.basename(path.dirname(cwd));
+  if (!/^sha256:[a-f0-9]{64}$/.test(image) || !/^(none|deck-[a-z0-9-]+)$/.test(network) ||
+      !/^[a-f0-9-]{36}$/.test(id) || [scratch,cwd,env.HOME,env.CODEX_HOME].some(dir=>dir?.includes(",")))
+    throw Error("Verify the pinned sandbox image, private network and workspace.");
+  const uid=process.getuid(),gid=process.getgid();
+  if (!uid) throw Error("Run the repository worker as a dedicated non-root user.");
+  const mounts=["run","--name","deck-"+id,"--rm","--pull=never","--init","-i","--network="+network,
+    "--read-only","--cap-drop=ALL","--security-opt=no-new-privileges","--pids-limit=256","--memory=2g","--cpus=2",
+    "--user",uid+":"+gid,"--tmpfs","/tmp:rw,nosuid,nodev","--tmpfs","/home/deck:rw,uid="+uid+",gid="+gid,
+    "--env","HOME=/home/deck","--mount","type=bind,src="+scratch+",dst="+scratch,
+    "--mount","type=bind,src="+cwd+",dst="+cwd+(review?",readonly":""),"--workdir",cwd];
+  if (agent==="codex") {
+    const auth=path.join(env.CODEX_HOME || path.join(env.HOME,".codex"),"auth.json");
+    mounts.push("--mount","type=bind,src="+auth+",dst=/home/deck/.codex/auth.json,readonly");
+  } else {
+    if (!env.CLAUDE_CODE_OAUTH_TOKEN) throw Error("Configure Claude login on this worker.");
+    mounts.push("--env","CLAUDE_CODE_OAUTH_TOKEN");
+  }
+  return [...mounts,"--entrypoint",agent,image,...args];
+}
+
+export async function runAgent({agent,isolatedRepository=false, model="", effort="", resident=false, review, prepare, input, cwd, last, stopped, onUsage, onLimit, onActivity, onCheck}) {
   if (resident && !review && (agent !== "codex" || !prepare)) throw new Error("Workspace writes require an approved Codex task.");
   if (stopped()) throw new Error("Stopped");
   const env = resident ? residentEnvironment(agent) : {...process.env};
@@ -228,7 +256,11 @@ export async function runAgent({agent, model="", effort="", resident=false, revi
     : ["--print", ...(resident ? ["--restricted", "--safe-mode", "--no-session-persistence", "--setting-sources", "", "--max-turns", "12"] : []), ...select, "--output-format", ...(onLimit || onActivity?["stream-json","--verbose"]:["json"]), "--strict-mcp-config",
        "--permission-mode", review ? "dontAsk" : "acceptEdits",
        "--tools", review ? "Read,Glob,Grep" : "Read,Glob,Grep,Edit,Write,Bash"];
-  const child = spawn(agent, args, {cwd, env, detached: true, stdio: "pipe"});
+  if (isolatedRepository && (process.platform!=="linux" || !resident || !existsSync("/usr/bin/docker")))
+    throw Error("Repository sandbox unavailable on this worker.");
+  const child = isolatedRepository
+    ? spawn("/usr/bin/docker",sandboxArgs(agent,args,cwd,last,env,review,process.env.DECK_RUNNER_IMAGE,process.env.DECK_RUNNER_NETWORK),{cwd:"/",env:{PATH:"/usr/bin:/bin",...(agent==="claude" && {CLAUDE_CODE_OAUTH_TOKEN:env.CLAUDE_CODE_OAUTH_TOKEN})},detached:true,stdio:"pipe"})
+    : spawn(agent, args, {cwd, env, detached: true, stdio: "pipe"});
   let output = "", errors = "", timedOut = false;
   child.stdout.setEncoding("utf8");
   child.stderr.setEncoding("utf8");
@@ -260,6 +292,10 @@ export async function runAgent({agent, model="", effort="", resident=false, revi
   }
   function stop() {
     if (escalation) return;
+    if (isolatedRepository) {
+      const name="deck-"+path.basename(path.dirname(cwd));
+      spawn("/usr/bin/docker",["stop","--time=2",name],{env:{PATH:"/usr/bin:/bin"},stdio:"ignore"}).on("error",()=>{});
+    }
     signal("SIGTERM");
     escalation = setTimeout(() => signal("SIGKILL"), 4000);
   }
@@ -290,7 +326,10 @@ export async function runAgent({agent, model="", effort="", resident=false, revi
       if (response?.usage && (!resident || !streamed)) onUsage?.(response.usage,response.total_cost_usd);
     }
     if (code !== 0) throw new Error(errors.trim().slice(-700) || agent + " exited without completing the task.");
-    if (agent === "codex" && existsSync(last)) reply = readFileSync(last, "utf8");
+    if (agent === "codex" && existsSync(last)) {
+      if (isolatedRepository && !lstatSync(last).isFile()) throw Error("Invalid sandbox reply.");
+      reply = readFileSync(last, "utf8");
+    }
     if (!reply?.trim()) throw new Error(agent + " returned no report.");
     return reply.trim().slice(0, 100000);
   } finally {

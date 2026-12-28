@@ -1,10 +1,18 @@
+import { routingContext } from "./resident-routing.mjs";
 import { randomUUID } from "node:crypto";
 
 // Direct tasks belong to one agent and canonical folder. The room's scope
 // changes if any member changes folders. Keep these keys out of model context.
-export function projectFor(db, thread) {
+export function projectFor(db, thread, requested) {
   const agent = db.prepare("SELECT json_extract(profile,'$.folder') AS folder FROM agents WHERE id=?").get(thread);
-  if (agent) return agent.folder;
+  if (agent) {
+    if (requested==null || requested===agent.folder) return agent.folder;
+    if (typeof requested==="string" && db.prepare("SELECT 1 FROM resident_projects WHERE agent=? AND folder=?").get(thread,requested)) {
+      return requested;
+    }
+    throw Error("Project unavailable or revoked. Review approved projects.");
+  }
+  if (requested!=null) throw Error("Groups use their members’ primary projects.");
   const members = db.prepare(`SELECT j.value AS id,json_extract(a.profile,'$.folder') AS folder
     FROM rooms r,json_each(r.members) j JOIN agents a ON a.id=j.value
     WHERE r.id=? ORDER BY j.key`).all(thread);
@@ -12,8 +20,8 @@ export function projectFor(db, thread) {
   return JSON.stringify(members);
 }
 
-export function ensureGeneral(db, thread) {
-  const project = projectFor(db,thread);
+export function ensureGeneral(db, thread, requested) {
+  const project = projectFor(db,thread,requested);
   db.prepare(`INSERT INTO tasks(id,thread,project,title,general) VALUES(?,?,?,'General',1)
     ON CONFLICT(thread,project) WHERE general=1 DO NOTHING`).run(randomUUID(),thread,project);
 }
@@ -49,10 +57,10 @@ export function installTasks(db) {
 
 const taskFields = `id,thread,title,objective,progress,evidence,decisions,nextActions,revision,reasoning,
   (SELECT t.id FROM turns t WHERE t.taskId=tasks.id AND t.status='completed' AND t.local=0
-   ORDER BY t.rowid DESC LIMIT 1) AS latestTurnId`;
+   ORDER BY coalesce(t.dispatchOrder,t.rowid) DESC LIMIT 1) AS latestTurnId`;
 
 export function tasksFor(db, thread, project) {
-  return db.prepare(`SELECT ${taskFields} FROM tasks WHERE thread=? AND project=?
+  return db.prepare(`SELECT ${taskFields},pinned,archived FROM tasks WHERE thread=? AND project=?
     ORDER BY general DESC,rowid`).all(thread,project);
 }
 
@@ -63,8 +71,8 @@ export function factsFor(db, thread, project) {
     WHERE t.thread=? AND t.agent=t.thread AND k.project=? ORDER BY f.rowid`).all(thread,project);
 }
 
-export function taskForSend(db, thread, taskId) {
-  const project = projectFor(db,thread);
+export function taskForSend(db, thread, taskId, requested) {
+  const project = projectFor(db,thread,requested);
   const task = taskId === undefined
     ? db.prepare("SELECT id FROM tasks WHERE thread=? AND project=? AND general=1").get(thread,project)
     : db.prepare("SELECT id FROM tasks WHERE thread=? AND project=? AND id=?").get(thread,project,taskId);
@@ -72,8 +80,18 @@ export function taskForSend(db, thread, taskId) {
   return task.id;
 }
 
+// Call only after taskForSend or bindProject has verified the project.
+export function continuationContext(db, taskId) {
+  const task = db.prepare(`SELECT ${taskFields} FROM tasks WHERE id=?`).get(taskId);
+  const latest = task.latestTurnId && db.prepare(`SELECT id,thread,taskId,status,local,
+    substr(prompt,1,4000) AS prompt,
+    CASE WHEN length(answer)>3000 THEN substr(answer,1,1500) || substr(answer,-1500) ELSE answer END AS answer
+    FROM turns WHERE id=?`).get(task.latestTurnId);
+  return routingContext(task, latest);
+}
+
 export function taskContext(db, turn) {
-  const project = projectFor(db,turn.thread);
+  const project = projectFor(db,turn.thread,turn.project);
   const task = db.prepare(`SELECT ${taskFields} FROM tasks WHERE id=? AND thread=? AND project=?`)
     .get(turn.taskId,turn.thread,project);
   if (!task) return;
@@ -82,9 +100,54 @@ export function taskContext(db, turn) {
   return {task, facts:turn.thread===turn.agent ? factsFor(db,turn.thread,project) : []};
 }
 
+// A generated helper name can contain a private brief. Only a deliberately
+// renamed title may replace its public alias in cross-project history.
+export const sessionTitle = `CASE WHEN k.renamed=0 AND EXISTS (SELECT 1 FROM delegations d WHERE d.childTaskId=k.id)
+  THEN 'Delegated · ' || substr(k.id,1,8) ELSE k.title END`;
+
+function uniqueTitle(db,thread,project,title,id) {
+  if (db.prepare(`SELECT 1 FROM tasks WHERE thread=? AND project=? AND title=? COLLATE NOCASE AND id<>?`)
+      .get(thread,project,title,id)) throw new Error("Choose a distinct task name.");
+}
+
+// Runs under the same write lock as enqueue. Pinning and archiving do not
+// change the checkpoint revision, controller, worktree or provider thread.
+function organizeTask(db,body,field,thread,project) {
+  const id=field(body.id,"task",64,true);
+  const task=db.prepare(`SELECT k.general,k.archived,${sessionTitle} AS title
+    FROM tasks k WHERE k.id=? AND k.thread=? AND k.project=?`).get(id,thread,project);
+  if (!task || body.project!==project) throw Error("Task not found in this project.");
+  const {change}=body;
+  if (change==="pin" || change==="unpin") {
+    if (task.archived) throw Error("Restore this task before pinning it.");
+    db.prepare("UPDATE tasks SET pinned=? WHERE id=?").run(Number(change==="pin"),id);
+  } else if (change==="restore") {
+    db.prepare("UPDATE tasks SET archived=0 WHERE id=?").run(id);
+  } else if (change==="archive" || change==="rename") {
+    if (task.general) throw Error("General cannot be renamed or archived.");
+    if (db.prepare("SELECT 1 FROM turns WHERE taskId=? AND status IN ('queued','running') LIMIT 1").get(id)) {
+      throw Error("Finish or stop pending turns first.");
+    }
+    if (change==="archive") {
+      if (db.prepare(`SELECT 1 FROM delegations d JOIN turns t ON t.id=d.turnId
+          WHERE d.parentTaskId=? AND t.status IN ('queued','running') LIMIT 1`).get(id)) {
+        throw Error("Finish or stop pending delegations first.");
+      }
+      db.prepare("UPDATE tasks SET archived=1,pinned=0 WHERE id=?").run(id);
+    } else {
+      const title=field(body.title,"title",80,true);
+      if (body.expectedTitle!==task.title) throw Error("Task name changed. Review the current name.");
+      uniqueTitle(db,thread,project,title,id);
+      db.prepare("UPDATE tasks SET title=?,renamed=1,revision=revision+1 WHERE id=?").run(title,id);
+    }
+  } else throw Error("Unknown task change.");
+  return id;
+}
+
 export function changeTask(db, body, field) {
   const thread = field(body.thread,"thread",64,true);
-  const project = projectFor(db,thread);
+  const project = projectFor(db,thread,body.project);
+  if (body.action === "organizeTask") return organizeTask(db,body,field,thread,project);
   if (body.action === "reasoning") {
     const id = field(body.id,"task",64,true);
     if (!["auto","default","low","medium","high"].includes(body.reasoning)) throw new Error("Invalid reasoning setting.");
@@ -99,10 +162,9 @@ export function changeTask(db, body, field) {
     const objective = field(body.objective ?? "","objective",2000);
     const creating = body.action === "newTask";
     const id = creating ? randomUUID() : field(body.id,"task",64,true);
-    if (db.prepare(`SELECT 1 FROM tasks WHERE thread=? AND project=? AND title=? COLLATE NOCASE AND id<>?`)
-        .get(thread,project,title,id)) throw new Error("Choose a distinct task name.");
+    uniqueTitle(db,thread,project,title,id);
     if (creating) {
-      if (body.generalId !== undefined && body.generalId !== taskForSend(db,thread)) {
+      if (body.generalId !== undefined && body.generalId !== taskForSend(db,thread,undefined,body.project)) {
         throw new Error("The project changed. Reopen the conversation before creating a task.");
       }
       db.prepare("INSERT INTO tasks(id,thread,project,title,objective) VALUES(?,?,?,?,?)")
@@ -110,9 +172,9 @@ export function changeTask(db, body, field) {
       return id;
     }
     const fields = ["progress","evidence","decisions","nextActions"].map(key=>field(body[key],key,2000));
-    if (!Number.isInteger(body.revision) || !db.prepare(`UPDATE tasks SET title=?,objective=?,progress=?,evidence=?,
+    if (!Number.isInteger(body.revision) || !db.prepare(`UPDATE tasks SET renamed=renamed OR title<>?,title=?,objective=?,progress=?,evidence=?,
         decisions=?,nextActions=?,checkpointEdited=1,revision=revision+1 WHERE id=? AND thread=? AND project=? AND revision=?
-        AND (general=0 OR title=?)`).run(title,objective,...fields,id,thread,project,body.revision,title).changes) {
+        AND (general=0 OR title=?)`).run(title,title,objective,...fields,id,thread,project,body.revision,title).changes) {
       throw new Error("Task changed or unavailable. Reopen the checkpoint and try again.");
     }
     return id;

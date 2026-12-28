@@ -30,7 +30,7 @@ async function startInGhostty(cwd: string, command: string, where: unknown) {
   const launchId = randomUUID();
   const r = await launch(cwd, command, where === "window" ? "window" : "tab", launchId);
   if (!r.ok) return fail(r.err || "Ghostty didn't respond", 500);
-  if (r.out) await rememberLaunch(launchId, r.out);
+  await rememberLaunch(launchId, r.out, cwd);
   invalidateTerminals();
   return Response.json({ ok: true, launchId });
 }

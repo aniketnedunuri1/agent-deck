@@ -5,8 +5,9 @@ import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
 import { transcriptPaths } from "@/lib/transcript-paths";
 import remarkGfm from "remark-gfm";
 import { toast } from "sonner";
-import { ArrowUp, Sparkles, ChevronRight, Copy, Hash, History, Image as ImageIcon, ImagePlus, Link2, Loader2, OctagonX, SquareArrowOutUpRight, Wrench, X } from "lucide-react";
-import { RenameChat } from "./rename-session";
+import { Archive, ArrowUp, Sparkles, ChevronRight, Copy, Hash, History, Image as ImageIcon, ImagePlus, Link2, Loader2, OctagonX, ScrollText, SquareArrowOutUpRight, Wrench, X } from "lucide-react";
+import { RenameChat, RenameSession } from "./rename-session";
+import { ContextMeter } from "./resident-sessions";
 import { SessionGraph } from "./session-graph";
 import { ShipProject } from "./ship-project";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -16,23 +17,70 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { PromptInput, PromptText } from "./prompt-input";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { AgentMark, StatusPill } from "@/components/deck";
-import { act, ago, refocusApp, shortPath, DISPLAY, displayState, type ClientSession } from "@/lib/client";
+import { act, ago, desktop, refocusApp, shortPath, DISPLAY, displayState, type ClientSession } from "@/lib/client";
 import { agentInfo, type ChatItem } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
-type Attachment = { id: string; url: string; name: string; path?: string };
+type Attachment = { bytes?: number; id: string; url: string; name: string; path?: string };
 type Pending = { id: string; text: string; images: string[]; at: number; sending: boolean };
 
 const drafts = new Map<string, string>();
 
+export function GhosttyButton({taskId, compact=false}: {taskId:string; compact?:boolean}) {
+  const [busy,setBusy]=React.useState(false);
+  const [tabs,setTabs]=React.useState<{id:string;name:string}[]>([]);
+  const open=desktop()?.openTerminal;
+  if (!open) return null;
+  async function focus(choice?:string) {
+    if (!open || busy) return;
+    setBusy(true);
+    try {
+      const result=await open(taskId,choice);
+      setTabs(result.choices ?? []);
+      if (result.error) toast.error(result.error);
+      if (result.local) toast("Original Mac tab. Shift-click Open terminal for the managed task.");
+    } catch { toast.error("Couldn’t open Ghostty. Check Mac Automation permissions."); }
+    finally { setBusy(false); }
+  }
+  return <>
+    <Button variant="ghost" size="sm" className="text-muted-foreground" disabled={busy}
+      aria-label="Open terminal" title="Open in Ghostty · Shift-click for the shared chat"
+      onClick={e=>void focus(e.shiftKey ? "shared" : undefined)}>
+      {busy ? <Loader2 className="size-4 animate-spin"/> : <SquareArrowOutUpRight className="size-4"/>}
+      {!compact && <span className="@max-[640px]/detail:sr-only">Open terminal</span>}
+    </Button>
+    <Dialog open={tabs.length>0} onOpenChange={v=>{if (!v) setTabs([]);}}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>Choose a Ghostty tab</DialogTitle>
+          <DialogDescription>Original tabs stay local. Open the shared chat to continue on your phone.</DialogDescription>
+        </DialogHeader>
+        <div className="max-h-64 overflow-auto">
+          {tabs.map((t,i)=><Button key={t.id} variant="ghost" disabled={busy} className="w-full justify-start"
+            onClick={()=>void focus(t.id)}>{i+1}. <span className="truncate">{t.name}</span> · {t.id.slice(-6)}</Button>)}
+        </div>
+        <DialogFooter><Button disabled={busy} onClick={()=>void focus("shared")}>Open shared chat</Button></DialogFooter>
+      </DialogContent>
+    </Dialog>
+  </>;
+}
+
 export function SessionDetail({
   session: s,
+  shared,
   home,
   now,
   onClose,
   onChanged,
   onRead,
 }: {
+  shared?: {
+    delivery?: React.ReactNode; hostChoice?: React.ReactNode; localHost?: boolean; messages: ChatItem[]; draft: string; changeDraft: (value: string) => void;
+    busy: boolean; send: (images?: string[], onSent?: () => void) => void;
+    closeSession: () => Promise<void>; resume: () => Promise<void>; interrupt?: () => void; openTools: () => void;
+    rename: (name: string) => Promise<void>; warning?: string;
+    edits?: { enabled: boolean; toggle: (value: boolean) => void };
+  };
   session: ClientSession;
   home: string;
   now: number;
@@ -40,8 +88,11 @@ export function SessionDetail({
   onChanged: () => void;
   onRead: () => void;
 }) {
-  const [items, setItems] = React.useState<ChatItem[] | null>(null);
-  const [draft, setDraft] = React.useState(() => drafts.get(s.key) ?? "");
+  const [localItems, setItems] = React.useState<ChatItem[] | null>(null);
+  const [localDraft, setDraft] = React.useState(() => drafts.get(s.key) ?? "");
+  const items = shared?.messages ?? localItems;
+  const draft = shared?.draft ?? localDraft;
+  const remote = !!shared;
   const [closeTarget, setCloseTarget] = React.useState<ClientSession | null>(null);
   const [closing, setClosing] = React.useState(false);
   const [sending, setSending] = React.useState(false);
@@ -54,12 +105,12 @@ export function SessionDetail({
   const pinned = React.useRef(true);
   const fileInput = React.useRef<HTMLInputElement>(null);
   const agent = agentInfo(s.agent);
-  const canResume = !s.live && !!agent.resume && !!s.sessionId;
-  const canMessage = s.live && !!s.terminalId;
+  const canResume = !shared && !s.live && !!agent.resume && !!s.sessionId;
+  const canMessage = s.live && (shared ? s.agent === "codex" && !shared.busy : !!s.terminalId);
   const resuming = canResume && pending.some(p => now - p.at < 15_000);
 
   const loadTranscript = React.useCallback(async () => {
-    if (!s.hasTranscript) return;
+    if (remote || !s.hasTranscript) return;
     const r = await fetch(`/api/transcript?key=${encodeURIComponent(s.key)}`);
     const j = await r.json().catch(() => ({ items: [] }));
     if (!r.ok || !Array.isArray(j.items)) return;
@@ -69,7 +120,7 @@ export function SessionDetail({
       it.kind === "user" && (it.ts ?? 0) >= p.at &&
       it.text.trim() === [...p.images.map(() => "[image]"), p.text.trim()].filter(Boolean).join("\n")
     )));
-  }, [s.key, s.hasTranscript]);
+  }, [remote, s.key, s.hasTranscript]);
 
   // Reload whenever the session's activity timestamp moves.
   React.useEffect(() => {
@@ -81,10 +132,10 @@ export function SessionDetail({
   // While a live chat is open, poll its transcript directly (~1s) instead of waiting
   // for the session list to notice activity. The server only re-parses on file change.
   React.useEffect(() => {
-    if (!s.live || !s.hasTranscript) return;
+    if (remote || !s.live || !s.hasTranscript) return;
     const t = setInterval(loadTranscript, pending.length ? 600 : 1200);
     return () => clearInterval(t);
-  }, [s.live, s.hasTranscript, loadTranscript, pending.length]);
+  }, [remote, s.live, s.hasTranscript, loadTranscript, pending.length]);
 
   React.useLayoutEffect(() => {
     const el = scroller.current;
@@ -106,8 +157,24 @@ export function SessionDetail({
   const addFiles = (files: File[]) => {
     const images = files.filter((f) => f.type.startsWith("image/"));
     if (files.length && !images.length) toast.error("Only images can be attached");
+    if (shared && (!canMessage || images.length + attachments.length > 4 ||
+        images.reduce((n,file)=>n+file.size,0) + attachments.reduce((n,a)=>n+(a.bytes ?? 0),0) > 8*1024*1024))
+      return toast.error("Choose up to four images totaling 8 MB or less for a Codex message.");
     for (const file of images) {
       const id = crypto.randomUUID();
+      if (shared) {
+        if (!/^image\/(png|jpeg|gif|webp)$/.test(file.type)) { toast.error("Choose PNG, JPEG, GIF or WebP."); continue; }
+        // Keep the selection in memory until the user sends the message.
+        const reader = new FileReader();
+        reader.onload = () => {
+          const url = String(reader.result);
+          setAttachments(list => list.map(a=>a.id===id ? {...a,url,path:url} : a));
+        };
+        reader.onerror = () => { setAttachments(list=>list.filter(a=>a.id!==id)); toast.error("Couldn’t read image"); };
+        setAttachments(list=>[...list,{id,url:"",bytes:file.size,name:file.name || "Pasted image"}]);
+        reader.readAsDataURL(file);
+        continue;
+      }
       setAttachments((a) => [...a, { id, url: URL.createObjectURL(file), name: file.name || "Pasted image" }]);
       fetch("/api/upload", {
         method: "POST",
@@ -127,10 +194,15 @@ export function SessionDetail({
   };
 
   const uploading = attachments.some((a) => !a.path);
-  const canSend = (canMessage || (canResume && !resuming && !attachments.length)) && !sending && !uploading && (!!draft.trim() || attachments.length > 0);
+  const canSend = shared ? s.live && !shared.busy && !shared.warning && !uploading && (!!draft.trim() || !!attachments.length) : (canMessage || (canResume && !resuming && !attachments.length)) && !sending && !uploading && (!!draft.trim() || attachments.length > 0);
 
   const send = async () => {
     if (!canSend || sendLock.current) return;
+    if (shared) {
+      pinned.current = true;
+      return shared.send(attachments.length ? attachments.map(a => a.path!) : undefined,
+        () => setAttachments(list=>list.filter(a=>!attachments.includes(a))));
+    }
     sendLock.current = true;
     const text = draft;
     const atts = attachments;
@@ -157,7 +229,7 @@ export function SessionDetail({
 
   return (
     <section
-      className="relative flex w-full min-w-0 flex-col border-l lg:w-[52%] lg:max-w-3xl lg:shrink-0"
+      className={cn("relative flex w-full min-h-0 min-w-0 flex-col", shared ? "flex-1" : "border-l lg:w-[52%] lg:max-w-3xl lg:shrink-0")}
       onPointerDown={onRead}
       onKeyDownCapture={onRead}
       onWheel={onRead}
@@ -187,7 +259,7 @@ export function SessionDetail({
           <DialogHeader>
             <DialogTitle>Close this session?</DialogTitle>
             <DialogDescription className="break-words">
-              {closeTarget?.terminalId
+              {shared ? "This removes the chat from Active sessions on both devices. Reopen it from All sessions." : closeTarget?.terminalId
                 ? `This ends the agent and closes its Ghostty terminal “${closeTarget.terminalName || closeTarget.title}”.`
                 : `This ends the agent in “${closeTarget?.title}”.`} Saved chat history stays available.
             </DialogDescription>
@@ -197,6 +269,12 @@ export function SessionDetail({
             <Button variant="destructive" disabled={closing} onClick={async () => {
               if (!closeTarget) return;
               setClosing(true);
+              if (shared) {
+                try { await shared.closeSession(); }
+                catch (error) { toast.error((error as Error).message); }
+                finally { setClosing(false); setCloseTarget(null); }
+                return;
+              }
               const ok = await run({ action: "close", key: closeTarget.key, terminalId: closeTarget.terminalId, pid: closeTarget.pid }, "Session closed");
               setClosing(false);
               setCloseTarget(null);
@@ -211,16 +289,22 @@ export function SessionDetail({
           <p className="text-sm">Drop images to attach</p>
         </div>
       )}
-      <header className="app-drag flex h-11 shrink-0 items-center gap-1 border-b px-3">
+      <header className="app-drag @container/detail flex h-11 shrink-0 items-center gap-1 border-b px-3">
         <Button variant="ghost" size="icon-sm" className="app-no-drag text-muted-foreground" onClick={onClose} aria-label="Close">
           <X className="size-4" />
         </Button>
         <span className="truncate text-sm text-muted-foreground">{agent.label}</span>
+        {shared?.hostChoice}
         <div className="app-no-drag ml-auto flex items-center gap-1">
-          {s.cwd && <ShipProject sessionKey={s.key} />}
-          <SessionGraph session={s} items={items} />
-          {s.live && s.status === "waiting" && s.pid && (
-            <Button variant="ghost" size="sm" onClick={() => setCloseTarget(s)}>Close session</Button>
+          {shared?.delivery ?? (s.cwd && <ShipProject sessionKey={s.key} shared={remote} />)}
+          <SessionGraph session={s} items={items} shared={remote} compact={!!shared?.hostChoice} />
+          {shared?.interrupt && <Button variant="ghost" size="sm" disabled={shared.busy} onClick={shared.interrupt}>
+            <OctagonX className="size-4" /><span className="@max-[590px]/detail:sr-only">Interrupt</span>
+          </Button>}
+          {shared && !s.live && <Button size="sm" variant="ghost" disabled={shared.busy}
+            onClick={() => shared.resume().catch(error=>toast.error(error.message))}><History/>Resume</Button>}
+          {s.live && s.status !== "running" && (shared || !!s.pid) && (
+            <Button variant="ghost" size="sm" onClick={() => setCloseTarget(s)} title="Close session" aria-label="Close session"><Archive className="@min-[590px]/detail:hidden"/><span className="@max-[590px]/detail:sr-only">Close session</span></Button>
           )}
           {s.live && s.status === "running" && s.terminalId && (
             <Tooltip>
@@ -241,7 +325,12 @@ export function SessionDetail({
               Resume
             </Button>
           )}
-          {s.live && (
+          {shared ? <>
+            <Button variant="ghost" size="sm" className="text-muted-foreground" title="Run log" aria-label="Run log" onClick={shared.openTools}>
+              <ScrollText className="size-4" />
+            </Button>
+            <GhosttyButton taskId={s.key}/>
+          </> : s.live && (
             <Tooltip>
               <TooltipTrigger asChild>
                 <span>
@@ -288,7 +377,7 @@ export function SessionDetail({
           </div>
           <div className="flex items-start gap-2">
             <h2 className="min-w-0 text-2xl font-semibold tracking-tight wrap-anywhere">{s.title}</h2>
-            <RenameChat session={s} refresh={onChanged} />
+            {shared ? <RenameSession title={s.title} save={shared.rename} /> : <RenameChat session={s} refresh={onChanged} />}
           </div>
           <dl className="mt-4 grid grid-cols-[120px_1fr] gap-y-0.5 text-sm">
             <Prop label="Agent">
@@ -303,13 +392,19 @@ export function SessionDetail({
                 <span className="truncate font-mono text-xs">{shortPath(s.cwd, home)}</span>
               </Prop>
             )}
-            <Prop label="Started">
+            {!!s.startedAt && <Prop label="Started">
               <span className="font-mono text-xs text-muted-foreground">
                 {new Date(s.startedAt).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })} ·{" "}
-                last active {ago(s.updatedAt, now)} ago
+                {now - s.updatedAt < 10000 ? "active now" : `last active ${ago(s.updatedAt, now)} ago`}
               </span>
-            </Prop>
-            {s.live && (
+            </Prop>}
+            {s.context != null && <Prop label="Context">
+              <span className="detail-context flex items-center gap-2 text-xs" title={shared ? "Space left for recent chat before older exchanges roll out of the next run" : undefined}>
+                <ContextMeter value={s.context} shared={remote}/>{s.context}% {shared ? "recent chat space left" : "left"}
+              </span>
+            </Prop>}
+            {shared && <Prop label="Process"><span className="text-xs text-muted-foreground">{shared.localHost ? "Mac" : "Cloud"} worker · Fresh CLI</span></Prop>}
+            {!shared && s.live && (
               <Prop label="Process">
                 <span className="font-mono text-xs text-muted-foreground">
                   pid {s.pid} · {s.tty}
@@ -320,10 +415,10 @@ export function SessionDetail({
             {s.sessionId && (
               <Prop label="Session ID">
                 <button
-                  className="flex items-center gap-1.5 font-mono text-xs text-muted-foreground hover:text-foreground"
+                  className="flex min-w-0 items-center gap-1.5 text-left font-mono text-xs break-all text-muted-foreground hover:text-foreground"
                   onClick={() => {
-                    navigator.clipboard.writeText(agent.resume ? agent.resume(s.sessionId!) : s.sessionId!);
-                    toast("Copied resume command");
+                    navigator.clipboard.writeText(!shared && agent.resume ? agent.resume(s.sessionId!) : s.sessionId!);
+                    toast(shared ? "Copied session ID" : "Copied resume command");
                   }}
                 >
                   {s.sessionId}
@@ -347,7 +442,7 @@ export function SessionDetail({
           ) : items.length === 0 && !pending.length ? (
             <p className="py-10 text-center text-sm text-muted-foreground">No transcript to show yet.</p>
           ) : (
-            <Transcript session={s} items={items} pending={pending} />
+            <Transcript session={s} items={items} pending={pending} shared={remote} />
           )}
           {(!s.hasTranscript || items === null) && pending.length > 0 && (
             <div className="mt-4 space-y-4">
@@ -361,14 +456,15 @@ export function SessionDetail({
 
       {(s.live || canResume) && (
         <div className="shrink-0 border-t p-3">
-          {s.live && !s.terminalId && <LinkTerminal session={s} onLinked={onChanged} />}
+          {shared?.warning && <p role="status" className="mb-2 text-xs text-muted-foreground">{shared.warning}</p>}
+          {!shared && s.live && !s.terminalId && <LinkTerminal session={s} onLinked={onChanged} />}
           <div className="rounded-lg border bg-background focus-within:ring-2 focus-within:ring-ring/30">
             {attachments.length > 0 && (
               <div className="flex flex-wrap gap-2 px-3 pt-3">
                 {attachments.map((a) => (
                   <div key={a.id} className="group relative size-14 overflow-hidden rounded-md border bg-muted">
                     {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img src={a.url} alt={a.name} className={cn("size-full object-cover", !a.path && "opacity-50")} />
+                    <img src={a.url || undefined} alt={a.name} className={cn("size-full object-cover", !a.path && "opacity-50")} />
                     {!a.path && <Loader2 className="absolute inset-0 m-auto size-4 animate-spin text-muted-foreground" />}
                     <button
                       type="button"
@@ -382,15 +478,18 @@ export function SessionDetail({
                 ))}
               </div>
             )}
-            <PromptInput agent={s.agent} sessionKey={s.key}
+            <PromptInput shared={remote} agent={s.agent} sessionKey={s.key}
               value={draft}
               onChange={(e) => {
                 const value = e.target.value;
+                if (shared) return shared.changeDraft(value);
                 if (value) drafts.set(s.key, value);
                 else drafts.delete(s.key);
                 setDraft(value);
               }}
+              maxLength={shared ? 16000 : undefined}
               onPaste={(e) => {
+                if (shared && !canMessage) return;
                 const files = [...e.clipboardData.files].filter((f) => f.type.startsWith("image/"));
                 if (files.length) {
                   if (!e.clipboardData.getData("text/plain")) e.preventDefault();
@@ -404,11 +503,15 @@ export function SessionDetail({
                 }
               }}
               aria-label={`Message ${agent.label}`}
-              readOnly={sending}
+              readOnly={shared?.busy ?? sending}
               placeholder={`Message ${agent.label}…`}
               className="max-h-40 min-h-[44px] resize-none border-0 bg-transparent shadow-none focus-visible:ring-0 dark:bg-transparent"
             />
             <div className="flex items-center gap-1 px-2 pb-2">
+              {shared?.edits && <label className="flex shrink-0 items-center gap-1 py-1 text-xs text-muted-foreground">
+                <input type="checkbox" disabled={shared.busy} checked={shared.edits.enabled}
+                  onChange={e => shared.edits?.toggle(e.target.checked)} />Allow edits
+              </label>}
               <input
                 ref={fileInput}
                 type="file"
@@ -433,11 +536,11 @@ export function SessionDetail({
                     <ImagePlus className="size-4" />
                   </Button>
                 </TooltipTrigger>
-                <TooltipContent>Attach images — or drag them in / paste</TooltipContent>
+                <TooltipContent>{shared && s.agent !== "codex" ? "Switch to Codex to attach images" : "Attach images, drag them in or paste"}</TooltipContent>
               </Tooltip>
-              <span className="text-xs text-muted-foreground">
+              <span className={cn("text-xs text-muted-foreground", shared && "ml-2 hidden sm:inline")}>
                 {resuming ? "Resuming conversation…" : canResume ? "Enter to resume and send" :
-                  !canMessage ? "Link the tab above to send" : <><kbd>⏎</kbd> send · <kbd>⇧⏎</kbd> newline</>}
+                  !shared && !canMessage ? "Link the tab above to send" : <><kbd>⏎</kbd> send · <kbd>⇧⏎</kbd> newline</>}
               </span>
               <Button size="icon-sm" className="ml-auto" disabled={!canSend} onClick={send} aria-label="Send">
                 <ArrowUp className="size-4" />
@@ -558,7 +661,7 @@ function Prop({ label, children }: { label: string; children: React.ReactNode })
 }
 
 /** Group each tool call with its result so the chat reads as conversation, not a log. */
-function Transcript({ items, session, pending }: { items: ChatItem[]; session: ClientSession; pending: Pending[] }) {
+function Transcript({ items, session, pending, shared }: { shared?: boolean; items: ChatItem[]; session: ClientSession; pending: Pending[] }) {
   const blocks: ({ type: "pending"; message: Pending } | { type: "msg"; item: ChatItem } | { type: "tools"; calls: { call: ChatItem; result?: ChatItem }[] })[] = [];
   const byId = new Map<string, { call: ChatItem; result?: ChatItem }>();
   let nextPending = 0;
@@ -585,10 +688,10 @@ function Transcript({ items, session, pending }: { items: ChatItem[]; session: C
           b.item.kind === "user" ? (
             <div key={i} className="flex flex-col items-end gap-1">
               <UserBubble text={b.item.text} />
-              <SessionGraph session={session} items={items} prompt={b.item} />
+              <SessionGraph session={session} items={items} prompt={b.item} shared={shared} />
             </div>
           ) : (
-            <Markdown key={i} text={b.item.text} sessionKey={session.key} />
+            <Markdown key={i} text={b.item.text} sessionKey={shared ? undefined : session.key} />
           )
         ) : (
           <ToolGroup key={i} calls={b.calls} />
@@ -649,7 +752,7 @@ function ToolGroup({ calls }: { calls: { call: ChatItem; result?: ChatItem }[] }
   );
 }
 
-function Markdown({ text, sessionKey }: { text: string; sessionKey: string }) {
+function Markdown({ text, sessionKey }: { text: string; sessionKey?: string }) {
   const preview = (target: string, children: React.ReactNode) => (
     <button type="button" title={target} className="cursor-pointer text-left text-primary underline underline-offset-2"
       onClick={() => act({ action: "preview-file", key: sessionKey, target }).catch((e) => toast.error(e.message))}>
@@ -668,7 +771,8 @@ function Markdown({ text, sessionKey }: { text: string; sessionKey: string }) {
                 {children}
               </a>
             ) : href && !href.startsWith("#") && (!/^[a-z][\w+.-]*:/i.test(href) || /^file:\/\/\//i.test(href))
-              ? preview(href, children) : <span>{children}</span>,
+              && sessionKey ? preview(href, children) : <span>{children}</span>,
+          ...(!sessionKey && {img: () => null}),
         }}
       >
         {text}

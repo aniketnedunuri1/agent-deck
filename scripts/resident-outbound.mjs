@@ -1,3 +1,10 @@
+import { cloudFolder, cloudWrite, sharedRoot } from "./resident-cloud.mjs";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { publish } from "./resident-publish.mjs";
+import { runHandoff } from "./resident-handoff.mjs";
+import { checkout } from "./resident-git.mjs";
+import { verifyPermissions } from "./resident-permissions.mjs";
 // Supervised private-host runner. Only the web service opens the queue.
 import { randomUUID } from "node:crypto";
 import { realpathSync, statSync } from "node:fs";
@@ -5,7 +12,7 @@ import { isAbsolute } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { runTurn as provider } from "./resident-provider.mjs";
 import { workerToken } from "./resident-broker.mjs";
-import { executeTurn, hostMemory } from "./resident-execution.mjs";
+import { executeTurn, hostMemory, memorySample } from "./resident-execution.mjs";
 
 const leaseGuardMs = 12_000; // Leave time to stop CLI processes before the server's 20s takeover.
 
@@ -20,11 +27,18 @@ function configuration(env) {
   const workspace = realpathSync(folder);
   const token = file === undefined ? env.DECK_WORKER_TOKEN : workerToken(file,workspace);
   if (!/^[a-zA-Z0-9_-]{43,128}$/.test(token || "")) throw Error("Missing or invalid worker credential.");
-  return { url: origin + "/api/residents/worker", token, workspace, folder };
+  return { url: origin + "/api/residents/worker", token, workspace, folder, root:sharedRoot(env) };
 }
 
 function checkWork({ agent, turn, task }, config) {
-  if (agent?.folder !== config.workspace || realpathSync(config.folder) !== config.workspace ||
+  if ([agent,turn].some(item=>(item?.runner ?? "exec")!=="exec")) throw Error("Invalid outbound runner.");
+  if (config.root && turn?.permissions?.files==="write") cloudWrite(agent,turn);
+  else {
+    verifyPermissions(agent?.permissions);
+    verifyPermissions(turn?.permissions);
+  }
+  if (config.root) cloudFolder(agent.folder,config.workspace,config.root);
+  if ((!config.root && agent?.folder !== config.workspace) || realpathSync(config.folder) !== config.workspace ||
       realpathSync(config.workspace) !== config.workspace || !statSync(config.workspace).isDirectory()) {
     throw Error("Worker workspace mismatch.");
   }
@@ -44,10 +58,41 @@ export async function runOutbound({
   signal=new AbortController().signal, now=Date.now, tickMs=1000,
 }={}) {
   const config = configuration(env);
+  async function dispatch(input) {
+    const {turn,agent,signal}=input;
+    if (!turn.repository) return runTurn(input);
+    input.onActivity("Checking repository authorization");
+    const task=await checkout(turn.repository,turn.workspaceId ?? turn.taskId,{env,signal});
+    signal.throwIfAborted();
+    input.verifyLaunch();
+    input.onActivity(task.branch+" · "+task.base);
+    return runTurn({...input,agent:{...agent,folder:task.folder},isolatedRepository:true});
+  }
+  async function operation(op,signal,check) {
+    if (op.claim.device!=="cloud" || !env.DECK_GIT_ROOT) throw Error("Cloud Git unavailable.");
+    if (op.stage==="prepare" && (!env.DECK_RUNNER_IMAGE || !env.DECK_RUNNER_NETWORK || !["codex","claude"].includes(op.provider)))
+      throw Error("Check the provider and sandbox on the destination.");
+    if (op.stage==="prepare") {
+      if (!/^sha256:[a-f0-9]{64}$/.test(env.DECK_RUNNER_IMAGE) || !/^(none|deck-[a-z0-9-]+)$/.test(env.DECK_RUNNER_NETWORK))
+        throw Error("Invalid sandbox configuration.");
+      const probe=promisify(execFile);
+      const options={signal,timeout:15000,env:{PATH:"/usr/bin:/bin"}};
+      await probe("/usr/bin/docker",["network","inspect",env.DECK_RUNNER_NETWORK],options);
+      await probe("/usr/bin/docker",["run","--rm","--pull=never","--network=none","--read-only",
+        "--cap-drop=ALL","--security-opt=no-new-privileges","--user",String(process.getuid()),
+        "--entrypoint",op.provider,env.DECK_RUNNER_IMAGE,"--version"],options);
+    }
+    return (op.stage==="deliver" ? publish : runHandoff)(op,{env,signal,check});
+  }
+  return pollQueue({config,runTurn:dispatch,operation,fetch,availableMemory,signal,now,tickMs,
+    check:work=>checkWork(work,config),details:()=>({repositories:!!env.DECK_GIT_ROOT,workspace:config.workspace,projectsRoot:config.root})});
+}
+
+export async function pollQueue({config,runTurn,fetch,availableMemory,signal,now,tickMs,check,details,operation}) {
   const owner = randomUUID();
   const active = new Map();
   const started = new Set();
-  let sequence = 0, lastAck = now();
+  let sequence = 0, lastAck = now(), control;
 
   function timeLeft() {
     const elapsed = now() - lastAck;
@@ -58,8 +103,9 @@ export async function runOutbound({
   async function poll() {
     // Activity or results can arrive while fetch is pending. Only retire results
     // included in this exact request, after a matching acknowledgement.
-    const jobs = Array.from(active, ([id,{activity,result}]) => ({id,activity,result}));
-    const body = JSON.stringify({owner,sequence:++sequence,workspace:config.workspace,availableMemory:availableMemory(),jobs});
+    const jobs = Array.from(active, ([id,{activity,result,attempt}]) => ({id,activity,result,attempt}));
+    const receipt=control && {attempt:control.attempt,result:control.result};
+    const body = JSON.stringify({operations:!!operation,operation:receipt,protocol:2,owner,sequence:++sequence,...details(),...memorySample(availableMemory()),jobs});
     const timeout = AbortSignal.timeout(Math.min(4000,timeLeft()));
     const sentAt = now();
     let response, data;
@@ -81,19 +127,32 @@ export async function runOutbound({
       throw Error("Unexpected worker acknowledgement.");
     }
     lastAck = sentAt;
+    if (receipt?.result) control=undefined;
+    if (data.operation && operation && !control) {
+      const op=data.operation;
+      const job={attempt:op.claim.attempt,controller:new AbortController()};
+      control=job;
+      const signal=AbortSignal.any([job.controller.signal,AbortSignal.timeout(180000)]);
+      job.done=Promise.resolve().then(()=>operation(op,signal,()=>{signal.throwIfAborted();timeLeft();}))
+        .then(result=>{job.result=result;},error=>{
+          job.result={error:error.code || error.name!=="Error" ? "Check the selected workspace and worker." : error.message.slice(0,350)};
+        });
+    }
     for (const job of jobs) if (job.result) active.delete(job.id);
     for (const id of data.cancel) active.get(id)?.controller.abort(Error("Stopped"));
     for (const work of data.work) {
-      checkWork(work,config);
+      check(work);
       const {id} = work.turn;
       if (active.has(id) || started.has(id)) continue;
       if (active.size >= 10 || data.cancel.includes(id)) throw Error("Invalid worker assignment.");
-      const job = {controller:new AbortController(), activity:"Starting…"};
+      const job = {attempt:work.turn.attempt,controller:new AbortController(), activity:"Starting…"};
       // The broker owns permanent deduplication. Keep only a recent process-local guard.
       started.add(id);
       if (started.size > 4096) started.delete(started.values().next().value);
       active.set(id,job);
-      job.done = executeTurn(work,job.controller,runTurn,now,activity=>{
+      const execute = config.root || config.mac ? input=>runTurn({...input, sharedProject:true,
+        verifyLaunch:()=>{timeLeft();check(work);}}) : runTurn;
+      job.done = executeTurn(work,job.controller,execute,now,activity=>{
         job.activity = (job.activity+"\n"+activity).slice(-1500);
       }).then(result=>{job.result=result;});
     }
@@ -107,7 +166,9 @@ export async function runOutbound({
   } catch (error) {
     if (!signal.aborted) throw error;
   } finally {
+    control?.controller.abort();
     for (const job of active.values()) job.controller.abort(Error("Worker stopped."));
+    await control?.done;
     await Promise.all(Array.from(active.values(), job => job.done));
   }
 }

@@ -9,6 +9,12 @@ focus, resume or start sessions in Ghostty.
 - **App:** `~/Applications/Agent Deck.app` (rebuild with `./scripts/build-app.sh`)
 - **Dev:** `npx next dev -H 127.0.0.1 -p 4317` and open http://localhost:4317
 
+## One Deck on Mac and phone
+
+Use [shared mode](docs/residents/SHARED.md) for regular chats and persistent agents on one always-on private worker. Pick a project and reopen the same task from Recent chats on either device.
+
+See [Private Agent Deck deployment](infra/README.md) for the DigitalOcean host, Tailscale routes, Linux services, backups and Mac worker.
+
 ## Persistent agents
 
 Open **Persistent agents** in the desktop sidebar or **Agents** in the private cloud view.

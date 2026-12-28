@@ -1,0 +1,127 @@
+import { mkdtemp, rm, lstat, readFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { checkout, github, oid, taskGit, trustedGit } from "./resident-git.mjs";
+
+const privatePath=/(^|\/)(\.git|\.codex|\.claude|\.ssh|\.aws|\.env[^/]*|\.npmrc|\.netrc|auth\.json|credentials[^/]*|secrets?[^/]*|id_(rsa|ed25519)[^/]*|[^/]+\.(?:key|pem|p12|pfx|sqlite|log))($|\/)/i;
+const secret=/-----BEGIN .*PRIVATE KEY-----|\b(?:gh[pousr]_|github_pat_|sk-|AKIA)[a-zA-Z0-9_-]{12,}|(?:secret|token|password|api[_-]?key)\s*[:=]\s*["']?[^\s"']{8,}/i;
+export function ensure(ok,message) { if (!ok) throw Error(message); }
+
+export async function sourceGit(op,options) {
+  const {local,env=process.env,authorize=github}=options;
+  if (!local) return checkout(op.repo,op.workspaceId,{...options,env,authorize});
+  const origin=await trustedGit(local.folder,["config","--get","remote.origin.url"]);
+  ensure(origin==="https://github.com/"+op.repo.name+".git" || origin==="git@github.com:"+op.repo.name+".git" ||
+    (options.fixture && origin===options.remote),"Mac repository identity changed.");
+  const admin=await trustedGit(local.folder,["rev-parse","--absolute-git-dir"]);
+  ensure(await trustedGit(local.folder,["rev-parse","--show-toplevel"])===local.folder &&
+    !/^(?:filter\.|include|url\.|credential\.|http\.|core\.(?:sshcommand|worktree|attributesfile))/im.test(
+      await trustedGit(local.folder,["config","--name-only","--local","--list"])),"Review the Mac checkout configuration.");
+  return {admin,folder:local.folder,root:local.folder};
+}
+
+export async function tip(task,repo,auth,ref,signal) {
+  ensure(/^[\w][\w./-]*$/.test(ref) && !ref.includes(".."),"Invalid branch.");
+  const out=await taskGit(task,["ls-remote","--heads",auth.remote,"refs/heads/"+ref],{...auth,signal});
+  if (!out) return null;
+  const [commit,branch]=out.split(/\s+/);
+  ensure(oid(commit) && branch==="refs/heads/"+ref,"Invalid remote tip.");
+  return commit;
+}
+async function fetchTip(task,repo,auth,ref,signal) {
+  const commit=await tip(task,repo,auth,ref,signal);
+  ensure(commit,"Branch unavailable.");
+  await taskGit(task,["fetch","--no-write-fetch-head","--no-tags",auth.remote,"refs/heads/"+ref],{...auth,signal});
+  ensure(await taskGit(task,["rev-parse",commit+"^{commit}"])===commit,"Fetch failed.");
+  return commit;
+}
+
+// Build a review tree without touching the source index. The temporary
+// branch has one published parent. Unpublished history never rides along.
+export async function inspectChanges(task,op,auth,signal) {
+  const git=(args,opts)=>taskGit(task,args,{...opts,signal});
+  const remote=await fetchTip(task,op.repo,auth,op.repo.branch,signal);
+  const head=await git(["rev-parse","HEAD"]);
+  const base=await git(["merge-base",remote,head]);
+  const branch=await git(["symbolic-ref","--short","HEAD"]);
+  const commits=(await git(["rev-list",base+".."+head])).split("\n").filter(Boolean);
+  ensure(commits.length<=100,"Review the large commit range manually.");
+  const scratch=await mkdtemp(path.join(tmpdir(),"deck-review-"));
+  const index=path.join(scratch,"index");
+  try {
+    await git(["read-tree",base],{index});
+    const files=[...new Set((await git(["ls-files","--modified","--deleted","--others","--exclude-standard","-z"],{index})).split("\0").filter(Boolean))].sort();
+    ensure(files.length<=300,"Narrow the change before transferring.");
+    for (const file of files) {
+      ensure(!privatePath.test(file) && !Array.from(file).some(c=>c.charCodeAt(0)<32) && file.length<512 && !file.split("/").includes(".."),
+        "Private or unsupported paths detected. Review locally or use the published revision.");
+      const full=path.join(task.folder,file);
+      const stat=await lstat(full).catch(e=>{if(e.code!=="ENOENT") throw e;});
+      if (stat) {
+        ensure(stat.isFile() && stat.nlink===1 && stat.size<=1024*1024,"Review binary, linked or large files locally.");
+        const text=await readFile(full,"utf8");
+        ensure(!text.includes("\0") && !secret.test(text),"Potential secret detected. Review locally.");
+      }
+    }
+    if (files.length) await git(["--literal-pathspecs","add","-A","--",...files],{index});
+    const tree=await git(["write-tree"],{index});
+    const changed=(await git(["diff","--no-renames","--name-only","-z",base,tree])).split("\0").filter(Boolean);
+    ensure(changed.every(f=>files.includes(f)),"Unexpected changes. Review again.");
+    const diff=await git(["diff","--no-ext-diff","--no-textconv",base,tree]);
+    ensure(!secret.test(diff) && !diff.includes("Binary files") && !/^new file mode 1[26]/m.test(diff),"Review sensitive or linked changes locally.");
+    return {base,head,remote,branch,tree,files:changed,commits,diff};
+  } finally { await rm(scratch,{force:true,recursive:true}); }
+}
+
+export async function runHandoff(op,options={}) {
+  const {authorize=github,env=process.env,local,signal,check=()=>{}}=options;
+  const {repo,stage}=op;
+  const auth=await authorize(repo,"read",env);
+  check();
+  if (stage==="prepare" && !local) {
+    const task=await checkout(repo,op.id,{...options,ref:op.ref,commit:op.commit});
+    ensure(!op.commit || task.base===op.commit,"Wrong destination.");
+    check();
+    return {commit:task.base};
+  }
+  const task=await sourceGit(op,options);
+  const git=(args,opts)=>taskGit(task,args,{...opts,signal});
+  if (stage==="inspect") {
+    const review=await inspectChanges(task,op,auth,signal);
+    if (!op.delivery) delete review.diff;
+    else ensure(review.diff.length<=120000,"Diff exceeds the review limit. Narrow the change.");
+    return review;
+  }
+  if (stage==="prepare") {
+    const commit=await fetchTip(task,repo,auth,op.ref,signal);
+    ensure(!op.commit || commit===op.commit,"Published revision moved. Refresh the review.");
+    const head=await git(["rev-parse","HEAD"]);
+    ensure(!(await git(["status","--porcelain","--untracked-files=all","--ignored"])),"Mac has local or ignored files. Review conflicts on the Mac.");
+    if (head!==commit) {
+      ensure(local.files==="write" && (await git(["symbolic-ref","--short","HEAD"]))===repo.branch &&
+        (await git(["merge-base",head,commit]))===head,"Mac cannot fast-forward. Keep its changes and review conflicts.");
+      check();
+      await git(["merge","--ff-only","--no-overwrite-ignore",commit]);
+    }
+    ensure((await git(["rev-parse","HEAD"]))===commit,"Mac revision mismatch.");
+    return {commit};
+  }
+  ensure(["publish","recover"].includes(stage) && op.branch==="deck/transfer-"+op.id,"Invalid handoff operation.");
+  const existing=await tip(task,repo,auth,op.branch,signal);
+  if (stage==="recover") {
+    ensure(existing,"No published branch found. Review the source before retrying.");
+    const commit=await fetchTip(task,repo,auth,op.branch,signal);
+    const tree=await git(["rev-parse",commit+"^{tree}"]);
+    ensure(tree===op.review.tree && await git(["show","-s","--format=%P",commit])===op.review.base,"Review unexpected branch.");
+    return {commit,tree};
+  }
+  ensure(!existing,"Transfer branch already exists. Check before retrying.");
+  const review=await inspectChanges(task,op,auth,signal);
+  ensure(["head","tree","base","remote","branch"].every(k=>review[k]===op.review[k]),"Source changed. Review again.");
+  const commit=await git(["commit-tree",review.tree,"-p",review.base,"-m","Reviewed Agent Deck handoff "+op.id]);
+  const write=await authorize(repo,"push",env);
+  check();
+  ensure(!await tip(task,repo,write,op.branch,signal),"Transfer branch changed.");
+  await git(["push",write.remote,commit+":refs/heads/"+op.branch],write);
+  return {commit,tree:review.tree};
+}

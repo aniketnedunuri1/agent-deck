@@ -1,5 +1,6 @@
 "use client";
 
+import { deckFetch } from "@/lib/client";
 import { useState } from "react";
 import { toast } from "sonner";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
@@ -7,7 +8,8 @@ import { agentInfo } from "@/lib/types";
 import { odds, rarities, rewards, rewardKeys, stats, stages, thresholds, type Partner, type Reward } from "@/lib/progression";
 import { Companion } from "./party";
 
-export function CompanionDex({ partners, selected, select, reload }: {
+export function CompanionDex({ partners, selected, select, reload, shared }: {
+  shared?: boolean;
   partners: Partner[];
   selected: string;
   select: (id: string) => void;
@@ -34,14 +36,14 @@ export function CompanionDex({ partners, selected, select, reload }: {
               </button>
             ))}
           </div>
-          <Profile key={current.id} partner={current} reload={reload}/>
+          <Profile shared={shared} key={current.id} partner={current} reload={reload}/>
         </div> : <p>Open a session in a project to meet your first companion.</p>}
       </DialogContent>
     </Dialog>
   );
 }
 
-function Profile({partner:p, reload}: {partner:Partner; reload?:()=>Promise<void>}) {
+function Profile({partner:p, reload, shared}: {shared?: boolean; partner:Partner; reload?:()=>Promise<void>}) {
   const [kind, change] = useState<Reward>("test");
   const [ref, edit] = useState("");
   const [busy, setBusy] = useState(false);
@@ -77,7 +79,7 @@ function Profile({partner:p, reload}: {partner:Partner; reload?:()=>Promise<void
           if (busy || !ref.trim()) return;
           setBusy(true);
           try {
-            const res = await fetch("/api/companions", { method:"POST", headers:{"x-agent-deck":"1","Content-Type":"application/json"},
+            const res = await deckFetch("/api/companions", { method:"POST", headers:{"x-agent-deck":"1","Content-Type":"application/json"},
               body:JSON.stringify({id:p.id,kind,ref}) });
             if (!res.ok) throw new Error((await res.json()).error);
             edit("");
@@ -96,7 +98,7 @@ function Profile({partner:p, reload}: {partner:Partner; reload?:()=>Promise<void
       </details>}
       <details>
         <summary>How XP, traits and rarity work</summary>
-        <p>Codex and Claude earn 10 XP per recorded completed turn. Open a longer history window to count older chats. Other agents earn milestone XP. Every 50 XP adds a level.</p>
+        <p>Codex and Claude earn 10 XP per recorded completed turn.{!shared && " Open a longer history window to count older chats."} Other agents earn milestone XP. Every 50 XP adds a level.</p>
         <p>Confirm the same type of milestone three times to unlock its trait. {rewardKeys.map(k=>rewards[k].label + " → " + rewards[k].trait).join(" · ")}. Night owl takes five turns completed between 10 pm and 5 am. Codex earns Speedster when at least five turns and half of all turns finish within a minute.</p>
         <p>Rarity stays fixed through evolution. {rarities.map((r,i)=>r+" "+odds[i]+"%").join(" · ")}</p>
       </details>

@@ -11,9 +11,9 @@ export function PromptText({ text }: { text: string }) {
   );
 }
 
-type Props = Omit<React.ComponentProps<"textarea">, "value"> & { value: string; agent?: AgentId; sessionKey?: string };
+type Props = Omit<React.ComponentProps<"textarea">, "value"> & { value: string; shared?: boolean; agent?: AgentId; sessionKey?: string };
 
-export function PromptInput({ agent, sessionKey, value, className, onKeyDown, ...props }: Props) {
+export function PromptInput({ shared, agent, sessionKey, value, className, onKeyDown, ...props }: Props) {
   const mirror = React.useRef<HTMLDivElement>(null);
   const input = React.useRef<HTMLTextAreaElement>(null);
   const [names, setNames] = React.useState<string[]>([]);
@@ -24,18 +24,18 @@ export function PromptInput({ agent, sessionKey, value, className, onKeyDown, ..
     ? value.slice(0, cursor).match(/(?:^|\s)([/$])([\w.:-]*)$/) : null;
   const enabled = !!token && (agent === "codex" || agent === "claude");
   React.useEffect(() => {
-    if (!enabled) return;
+    if (!enabled || shared) return;
     const controller = new AbortController();
     const params = new URLSearchParams({ agent, key: sessionKey ?? "" });
     fetch("/api/commands?" + params, { signal: controller.signal })
       .then(r => r.ok ? r.json() : []).then(setNames).catch(() => {});
     return () => controller.abort();
-  }, [enabled, agent, sessionKey]);
+  }, [enabled, agent, sessionKey, shared]);
 
-  const builtin = agent === "codex" ? ["compact", "diff", "model", "plan", "review", "status"] : ["clear", "compact", "help", "model", "plan", "status"];
+  const builtin = shared ? ["status"] : agent === "codex" ? ["compact", "diff", "model", "plan", "review", "status"] : ["clear", "compact", "help", "model", "plan", "status"];
   const options = enabled ? Array.from(new Set([
     ...(token[1] === "/" ? builtin.map(name => "/" + name) : []),
-    ...names.map(name => (agent === "codex" ? "$" : "/") + name),
+    ...(shared ? [] : names).map(name => (agent === "codex" ? "$" : "/") + name),
   ])).filter(name => name.slice(1).toLowerCase().startsWith(token[2].toLowerCase())).slice(0, 6) : [];
 
   function choose(option: string) {

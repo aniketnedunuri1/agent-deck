@@ -1,4 +1,4 @@
-import { cloudAllowed as allowed } from "@/lib/server/cloud-access";
+import { cloudAllowed } from "@/lib/server/cloud-access";
 import { cloudPartner } from "@/lib/server/partners";
 import { sessionNames, renameSession, validName } from "@/lib/server/session-names";
 import { execFile } from "node:child_process";
@@ -6,6 +6,8 @@ import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { promisify } from "node:util";
 
+// Shared installations use the authenticated queue and isolated worker for all chats.
+const allowed = (request: Request) => !process.env.DECK_PROJECTS_DIR && cloudAllowed(request);
 const run = promisify(execFile);
 const session = /^(claude|codex)-[a-f0-9]{12}$/;
 const keys = ["Up", "Down", "Left", "Right", "Enter", "Escape", "Tab", "C-c"];

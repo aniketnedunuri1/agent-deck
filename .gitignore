@@ -42,3 +42,17 @@ next-env.d.ts
 
 # desktop build output
 /dist
+
+# Agent Deck deployment secrets and host-local state
+/infra/private/
+**/web.env
+**/phone.env
+**/provider.env
+**/worker.token
+**/mac-token
+**/PairedMac/
+**/shared-url
+/infra/**/*.key
+/infra/**/*.sqlite*
+/infra/**/*.tfstate*
+/infra/**/.terraform/

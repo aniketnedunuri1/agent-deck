@@ -53,10 +53,36 @@ export async function workerRequest(request, exchange) {
   if (!count(size) || !size || size > 8 * 1024 ** 2 || request.headers.has("transfer-encoding")) return reply(413);
   const body = await request.json().catch(()=>null);
   if (!uuid(body?.owner) || !count(body.sequence) || !body.sequence || !count(body.availableMemory) ||
+      (body.pressure !== undefined && !["elevated","critical"].includes(body.pressure)) ||
       !Array.isArray(body.jobs) || body.jobs.length>10 || !body.jobs.every(validJob) ||
       new Set(body.jobs.map(j=>j.id)).size !== body.jobs.length) return reply(400);
   // Check again after a potentially slow upload.
   if (!authorized(request)) return reply(403);
   const result = exchange(body);
   return result ? reply(200,result) : reply(409);
+}
+
+// Separate private-proxy channel. A browser login, cloud worker credential,
+// or renderer relay alone never authorizes this device endpoint.
+export async function macRequest(request,exchange) {
+  const {DECK_HOST:host,DECK_LOGIN:login}=process.env;
+  const h=request.headers;
+  const reply=(status,value={})=>Response.json(value,{status,headers:{"Cache-Control":"no-store"}});
+  const token=/^Bearer ([\w-]{43})$/.exec(h.get("authorization"))?.[1];
+  if (!token || !login || !host?.endsWith(".ts.net") || h.get("tailscale-user-login")!==login ||
+      h.has("origin") || h.has("sec-fetch-site") || h.has("x-agent-deck") ||
+      process.env.DECK_HOST_ROUTING!=="1" || process.env.DECK_MANAGED_WORKER!=="1") return reply(403);
+  const size=Number(h.get("content-length"));
+  if (!count(size) || !size || size>8*1024**2 || h.has("transfer-encoding")) return reply(413);
+  const body=await request.json().catch(()=>null);
+  if (!uuid(body?.owner) || body.protocol!==2 || !count(body.sequence) || !body.sequence ||
+      !count(body.availableMemory) || !Array.isArray(body.jobs) || body.jobs.length>10 ||
+      !body.jobs.every(j=>validJob(j) && uuid(j.attempt)) ||
+      new Set(body.jobs.map(j=>j.id)).size!==body.jobs.length ||
+      Object.keys(body).some(k=>!["protocol","owner","sequence","availableMemory","pressure","jobs","capabilities","operations","operation"].includes(k)))
+    return reply(400);
+  try {
+    const result=exchange(body,token);
+    return result ? reply(200,result) : reply(409);
+  } catch { return reply(409); }
 }

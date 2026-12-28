@@ -131,11 +131,12 @@ function needsAttention(m:Summary) {
 }
 
 // Keep monitoring when the map is closed. Seed silently so relaunching never replays old alerts.
-export function useMissionHistory(open:string,select:(id:string)=>void) {
+export function useMissionHistory(open:string,select:(id:string)=>void, enabled=true) {
   const [history,setHistory]=useState<Summary[]>([]);
   const [unavailable,setUnavailable]=useState(false);
   const previous=useRef<Map<string,Summary>|null>(null);
   useEffect(()=>{
+    if (!enabled) return;
     let disposed=false;
     let timer:ReturnType<typeof setTimeout>;
     async function refresh() {
@@ -166,7 +167,7 @@ export function useMissionHistory(open:string,select:(id:string)=>void) {
     }
     void refresh();
     return ()=>{disposed=true;clearTimeout(timer);};
-  },[open,select]);
+  },[open,select,enabled]);
   const waiting=history.filter(needsAttention);
   const running=history.filter(m=>activeMission(m)&&!needsAttention(m));
   const past=history.filter(m=>!activeMission(m)&&!needsAttention(m));

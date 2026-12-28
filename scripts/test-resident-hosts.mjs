@@ -1,0 +1,404 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const result={answer:"Synthetic reply",error:"",durationMs:1,inputTokens:null,outputTokens:null};
+const report=({turn},extra={})=>({id:turn.id,attempt:turn.attempt,activity:"Testing",...extra});
+const load=()=>import("./residents.mjs?"+randomUUID());
+async function setup(t,reverse=false) {
+  const home=realpathSync(mkdtempSync(join(tmpdir(),"deck-hosts-")));
+  const before=process.env;
+  t.after(()=>{process.env=before;rmSync(home,{recursive:true,force:true});});
+  function dir(name) {const d=join(home,name); mkdirSync(d); return d;}
+  const project=dir("sample"),projectsRoot=dir("catalog");
+  process.env={HOME:home,DECK_WORKSPACE:project,DECK_PROJECTS_DIR:projectsRoot,
+    DECK_RESIDENTS_DIR:dir("state"),DECK_OUTBOUND_WORKER:"1",DECK_MANAGED_WORKER:"1",DECK_HOST_ROUTING:"1"};
+  const api=await load();
+  const projectId=api.dashboard().projects[0].projectId;
+  const paired=api.enrollMac([projectId]);
+  const chat=api.mutate({action:"chat",project,provider:"codex",execution:reverse?"cloud":"local"});
+  const agent=api.mutate({action:"create",execution:reverse?"local":"cloud",profile:{
+    name:"Agent",folder:project,provider:"codex",model:"",memory:"",instructions:"",routine:"",intervalMinutes:0}});
+  const read=thread=>api.snapshot(thread,project);
+  const send=(thread,requestId=randomUUID(),extra={})=>api.mutate({action:"send",thread,project,
+    taskId:read(thread).tasks[0].id,prompt:"Inspect",requestId,...extra});
+  let now=Date.now();
+  const worker=(mac=false)=>{
+    const owner=randomUUID();
+    let sequence=0;
+    return (jobs=[],extra={})=>{
+      const poll={owner,sequence:++sequence,availableMemory:2**33,jobs,protocol:2,capabilities:[{projectId,provider:"codex",files:"write"}],...extra};
+      now+=1100;
+      return mac ? api.exchangeMac(poll,mac.token,now) : api.exchangeWorker({...poll,workspace:project,projectsRoot},now);
+    };
+  };
+  return {api,paired,projectId,local:reverse?agent:chat,cloud:reverse?chat:agent,read,send,worker,project,advance:ms=>now+=ms};
+}
+
+for (const reverse of [false,true]) test("Mac offline with "+(reverse?"persistent agent":"regular chat")+" assigned locally",async t=>{
+  const {paired,local,cloud,read,send,worker}=await setup(t,reverse);
+  const key=randomUUID();
+  send(local,key);send(local,key);send(cloud);
+  const remote=worker();
+  const {work}=remote();
+  assert.deepEqual(work.map(w=>w.turn.agent),[cloud]);
+  remote([report(work[0],{result})]);
+  assert.equal(read(local).turns.length,1);
+  assert.equal(read(local).turns[0].status,"queued");
+  assert.equal(read(cloud).turns[0].answer,result.answer);
+  const mac=worker(paired);
+  const [job]=mac().work;
+  assert.equal(job.turn.agent,local);
+  const phone=await load();
+  phone.mutate({action:"stop",id:job.turn.id});
+  assert.deepEqual(mac([report(job)]).cancel,[job.turn.id]);
+  mac([report(job,{result})]);
+  assert.equal(read(local).turns[0].status,"stopped");
+});
+
+test("capabilities, device revocation, restart and stale attempts fence both directions",async t=>{
+  const {api,paired,local,cloud,read,send,worker,advance,projectId}=await setup(t);
+  assert.throws(()=>send(local,randomUUID(),{command:"pwd"}));
+  assert.throws(()=>send(local,randomUUID(),{routeRevision:0}));
+  send(local);
+  const mac=worker(paired);
+  assert.equal(worker({token:randomUUID()})(),undefined);
+  assert.deepEqual(mac([],{capabilities:[{projectId,provider:"claude",files:"read"}]}).work,[]);
+  const [job]=mac().work;
+  assert.equal(job.agent.folder,undefined);
+  assert.equal(job.turn.projectId,projectId);
+  assert.throws(()=>mac([report(job,{result,attempt:randomUUID()})]),/Stale/);
+  const remote=worker();
+  send(cloud);
+  const [other]=remote().work;
+  assert.equal(read(local).turns[0].status,"running");
+  mac([report(job)]);
+  assert.equal((await load()).snapshot(local).turns[0].activity,"Testing");
+  remote([report(other,{result})]);
+  advance(21000);
+  assert.equal(mac([report(job,{result})]),undefined);
+  const replacement=worker(paired);
+  assert.deepEqual(replacement().work,[]);
+  assert.equal(read(local).turns[0].status,"failed");
+  send(local);
+  const [next]=replacement().work;
+  assert.equal(mac([report(job,{result})]),undefined);
+  replacement([report(next,{result})]);
+  assert.deepEqual(read(local).turns.map(turn=>turn.answer),["",result.answer]);
+  api.revokeMac(paired.device);
+  assert.equal(replacement(),undefined);
+  assert.throws(()=>send(local),/access/);
+  assert.ok(!JSON.stringify(read(local)).includes(paired.token));
+});
+
+test("an uncertain writer holds the project across leases until operator reconciliation",async t=>{
+  const {api,paired,local,cloud,read,send,worker,advance,project}=await setup(t);
+  const taskId=read(local).tasks[0].id;
+  send(local,randomUUID(),{permissions:{config:"isolated",mcp:"restricted",servers:[],files:"write"},
+    writeApproval:{taskId,cwd:project,prompt:"Inspect"}});
+  const mac=worker(paired);
+  const [job]=mac().work;
+  send(cloud);
+  const remote=worker();
+  assert.deepEqual(remote().work,[]);
+  advance(22000);
+  const replacement=worker();
+  assert.deepEqual(replacement().work,[]);
+  assert.equal(mac([report(job,{result})]),undefined);
+  const restarted=await load();
+  assert.throws(()=>send(cloud),/Reconcile/);
+  assert.throws(()=>api.reconcileWrite(job.turn.id,randomUUID()));
+  restarted.reconcileWrite(job.turn.id,job.turn.attempt);
+  assert.equal(replacement().work[0].turn.agent,cloud);
+});
+
+test("rollback drains without redirecting queued jobs, preserving cloud history and offline cancellation",async t=>{
+  const {paired,local,cloud,send,worker,read}=await setup(t);
+  send(local);send(cloud);
+  const remote=worker(),mac=worker(paired);
+  process.env.DECK_DRAIN="1";
+  assert.deepEqual(mac().work,[]);
+  assert.deepEqual(remote().work,[]);
+  delete process.env.DECK_DRAIN;
+  delete process.env.DECK_HOST_ROUTING;
+  const previous=await load();
+  assert.equal(mac(),undefined);
+  const [job]=remote([],{protocol:1}).work;
+  assert.equal(job.turn.agent,cloud);
+  remote([report(job,{result})],{protocol:1});
+  previous.mutate({action:"stop",id:read(local).turns[0].id});
+  process.env.DECK_HOST_ROUTING="1";
+  assert.deepEqual(mac().work,[]);
+  assert.equal(read(local).turns[0].status,"stopped");
+  assert.equal(read(cloud).turns[0].answer,result.answer);
+});
+
+test("the Mac endpoint requires both private proxy identity and an enrolled credential",async t=>{
+  const {api,paired}=await setup(t);
+  const {macRequest}=await import("./resident-broker.mjs");
+  Object.assign(process.env,{DECK_HOST:"test.ts.net",DECK_LOGIN:"fixture"});
+  const poll=(headers={},extra={})=>{
+    const body=JSON.stringify({protocol:2,sequence:1,owner:randomUUID(),jobs:[],capabilities:[],availableMemory:10,...extra});
+    return macRequest(new Request("https://test.ts.net/api/residents/mac",{method:"POST",body,
+      headers:{authorization:"Bearer "+paired.token,"tailscale-user-login":"fixture","content-length":String(body.length),...headers}}),api.exchangeMac);
+  };
+  for (const headers of [{origin:"https://test.ts.net"},{"tailscale-user-login":"unknown"},{authorization:""}])
+    assert.equal((await poll(headers)).status,403);
+  assert.equal((await poll({},{workspace:"/tmp"})).status,400);
+  assert.equal((await poll()).status,200);
+  api.revokeMac(paired.device);
+  assert.equal((await poll()).status,409);
+});
+
+test("repeated creation is atomic and a legacy binary cannot start a Mac turn",async t=>{
+  const {DatabaseSync}=await import("node:sqlite");
+  const {api,project,read}=await setup(t);
+  const body={action:"chat",execution:"local",provider:"codex",prompt:"Review",project,requestId:randomUUID()};
+  const thread=api.mutate(body);
+  assert.equal((await load()).mutate(body),thread);
+  assert.throws(()=>api.mutate({...body,execution:"cloud"}));
+  const db=new DatabaseSync(join(api.dataDir,"state.sqlite"));
+  try {
+    assert.throws(()=>db.prepare("UPDATE turns SET status='running' WHERE thread=?").run(thread),/routed worker/);
+    assert.equal(read(thread).turns.length,1);
+  } finally { db.close(); }
+});
+
+test("Mac and terminal share one managed conversation without sending a folder or provider token",async t=>{
+  const {grantMac,runMac}=await import("./resident-mac.mjs");
+  const {selectTask,message}=await import("./deck-terminal.mjs");
+  const {writeFileSync}=await import("node:fs");
+  const {paired,projectId,api,read,local,send,project}=await setup(t);
+  const root=process.env.HOME;
+  const file=join(root,"config"),tokenFile=join(root,"credential"),folder=join(root,"mapped");
+  mkdirSync(folder);
+  writeFileSync(tokenFile,paired.token,{mode:0o600});
+  const origin="https://fixture.ts.net";
+  grantMac({file,tokenFile,origin,device:paired.device,projects:[{folder,projectId,files:"read",providers:["codex"]}]});
+  send(local);
+  const stop=new AbortController(),calls=[];
+  const row={project,taskId:read(local).tasks[0].id,thread:local};
+  let count=0,now=Date.now();
+  await runMac(file,{signal:stop.signal,tickMs:1,availableMemory:()=>2**32,available:()=>true,
+    provider:async input=>{
+      input.verifyLaunch();
+      assert.equal(input.agent.folder,folder);
+      calls.push(input);
+      input.onActivity("Inspecting "+folder);
+      return "Reply from "+folder;
+    },
+    fetch:async(url,options)=>{
+      assert.equal(url,origin+"/api/residents/mac");
+      assert.equal(options.redirect,"error");
+      assert.ok(!options.body.includes(folder));
+      assert.ok(!options.body.includes(paired.token));
+      const poll=JSON.parse(options.body);
+      const response=api.exchangeMac(poll,options.headers.Authorization.slice(7),now+=1200);
+      const state=selectTask(read(local),row);
+      if (state.turns.length===1 && state.turns[0].answer) {
+        const follow=message(state,row,"Explain more",true);
+        assert.equal(follow.useDefaultEdits,false);
+        api.mutate(follow);
+      }
+      if (state.turns[1]?.answer || ++count>12) stop.abort();
+      return Response.json(response);
+    }});
+  assert.equal(calls.length,2);
+  assert.equal(calls[1].task.id,row.taskId);
+  assert.equal(calls[1].history[0].answer,"Reply from [project]");
+  assert.equal((await load()).snapshot(local).turns[1].answer,"Reply from [project]");
+});
+
+test("explicit repository selection, independent claims, disconnect and no implicit clone",async t=>{
+  const {api,worker,send,cloud}=await setup(t);
+  const repo={name:"fixture/project",id:2026,branch:"main"};
+  process.env.DECK_REPOSITORIES=JSON.stringify([repo]);
+  assert.throws(()=>api.connectRepository("Unknown",{...repo,id:456}));
+  const remote=worker();
+  send(cloud);
+  const [original]=remote().work;
+  assert.equal(original.turn.repository,undefined);
+  remote([report(original,{result})]);
+  const project=api.connectRepository("Reviewed",repo);
+  const chat=()=>api.mutate({action:"chat",execution:"cloud",project,provider:"codex",prompt:"Review"});
+  chat();chat();
+  assert.deepEqual(remote().work,[]);
+  const {work}=remote([],{repositories:true});
+  assert.equal(work.length,2);
+  assert.ok(work.every(w=>w.turn.repository.id===repo.id));
+  api.mutate({action:"disconnectRepository",project,repositoryId:repo.id});
+  assert.equal(remote(work.map(w=>report(w))).cancel.length,2);
+  assert.throws(chat,/disconnected/);
+});
+
+test("handoff locks the project, survives a lost publication receipt and changes only the binding",async t=>{
+  const {api,worker,project,cloud,read,send,advance,paired,projectId}=await setup(t);
+  const {DatabaseSync}=await import("node:sqlite");
+  const repo={name:"sample/project",id:54,branch:"main"};
+  process.env.DECK_PUBLISH_REPOSITORIES=String(repo.id);
+  process.env.DECK_REPOSITORIES=JSON.stringify([repo]);
+  const db=new DatabaseSync(join(api.dataDir,"state.sqlite"));
+  db.prepare("INSERT INTO repository_grants(folder,repository) VALUES(?,?)").run(project,JSON.stringify(repo));
+  db.close();
+  const state=()=>read(cloud).tasks[0];
+  const change=(decision,extra={})=>api.mutate({action:"handoff",thread:cloud,taskId:state().id,project,execution:"local",
+    routeRevision:state().routeRevision,operationId:state().transfer?.id,decision,...extra});
+  send(cloud);
+  assert.throws(()=>change("begin"),/pending/);
+  const poll=worker(),mac=worker(paired);
+  const [job]=poll([],{repositories:true}).work;
+  poll([report(job,{result})]);
+  const before=state();
+  const success=read(cloud).turns[0];
+  api.mutate({action:"remember",thread:cloud,project,sourceTurnId:success.id,text:"Keep this fact"});
+  const xp=api.dashboard().partners;
+  change("begin");
+  assert.throws(()=>send(cloud),/handoff/);
+  change("cancel");
+  assert.equal(state().execution,"cloud");
+  change("begin");
+  const run=(worker,operation)=>worker([],{operations:true,operation,repositories:true}).operation;
+  const review={base:"a".repeat(40),head:"b".repeat(40),remote:"a".repeat(40),tree:"c".repeat(40),files:["test.txt"],branch:"main",commits:[]};
+  const inspect=run(poll);
+  run(poll,{attempt:inspect.claim.attempt,result:review});
+  change("transfer",{tree:review.tree});
+  const publish=run(poll);
+  assert.equal(publish.stage,"publish");
+  advance(25000);
+  assert.equal(state().execution,"cloud");
+  // Test clock runs ahead of the wall clock. Age the persisted lease to simulate a restart.
+  const copy=new DatabaseSync(join(api.dataDir,"state.sqlite"));
+  copy.exec("UPDATE transfers SET data=json_set(data,'$.claim.seen',0)");
+  copy.close();
+  change("recover");
+  const replacement=worker();
+  const recovery=run(replacement);
+  assert.equal(recovery.stage,"recover");
+  const commit="d".repeat(40);
+  run(replacement,{attempt:recovery.claim.attempt,result:{commit,tree:review.tree}});
+  const target=run(mac);
+  assert.equal(target.projectId,projectId);
+  assert.equal((await load()).snapshot(cloud).tasks[0].execution,"cloud");
+  run(mac,{attempt:target.claim.attempt,result:{commit}});
+  run(mac,{attempt:target.claim.attempt,result:{commit}});
+  assert.equal(state().execution,"local");
+  assert.equal(state().routeRevision,2);
+  assert.equal(state().objective,before.objective);
+  assert.equal(read(cloud).facts[0].text,"Keep this fact");
+  assert.deepEqual(read(cloud).turns,[success]);
+  assert.deepEqual(api.dashboard().partners,xp);
+  change("begin",{execution:"cloud"});
+  change("latest");
+  const back=run(replacement);
+  run(replacement,{attempt:back.claim.attempt,result:{commit}});
+  assert.equal(state().execution,"cloud");
+  assert.equal(state().routeRevision,3);
+});
+
+test("decisions are consumed once and publication recovery only permits remote verification",async t=>{
+  const {api,worker}=await setup(t);
+  const repo={name:"sample/publish",id:654,branch:"main"};
+  process.env.DECK_REPOSITORIES=JSON.stringify([repo]);
+  process.env.DECK_PUBLISH_REPOSITORIES=String(repo.id);
+  const project=api.connectRepository("Publishing",repo);
+  const thread=api.mutate({action:"chat",project,provider:"codex",execution:"cloud"});
+  const state=()=>api.snapshot(thread,project).tasks[0];
+  const action=(decision,extra={})=>{
+    const {id:taskId,routeRevision,transfer}=state();
+    return api.mutate({action:"handoff",thread,taskId,routeRevision,decision,project,
+      operationId:transfer?.id,tree:transfer?.review?.tree,commit:transfer?.commit,destination:transfer?.branch,...extra});
+  };
+  const remote=worker();
+  const poll=operation=>remote([],{operations:true,repositories:true,operation}).operation;
+  const result=(op,result)=>poll({attempt:op.claim.attempt,result});
+  action("previewDelivery");
+  const commit="c".repeat(40),base="b".repeat(40);
+  result(poll(),{head:base,base,tree:"a".repeat(40),remote:base,branch:"main",files:["test.txt"],diff:"change",commits:[]});
+  action("commit");
+  assert.throws(()=>action("commit"));
+  result(poll(),{commit});
+  assert.throws(()=>action("main",{destination:"main",confirmation:"push main"}));
+  assert.throws(()=>action("push",{commit:base}));
+  action("push");
+  result(poll(),{error:"Lost response"});
+  assert.throws(()=>action("push"));
+  action("verify");
+  const verification=poll();
+  assert.equal(verification.action,"verify");
+  result(verification,{commit});
+  assert.equal(state().transfer.stage,"pushed");
+  assert.equal(state().routeRevision,1);
+  action("cancel");
+  assert.equal(state().transfer,undefined);
+});
+
+test("one persistent agent can use Cloud on a second project while its Mac queue waits",async t=>{
+  const {api,paired,local,read,send,worker,project}=await setup(t,true);
+  const {createProject}=await import("./resident-cloud.mjs");
+  assert.throws(()=>api.mutate({action:"chat",provider:"codex",project}),/Choose Local/);
+  const folder=createProject("Second",[]);
+  const {projectId}=api.dashboard().projects.find(p=>p.folder===folder);
+  api.grantMacProject(paired.device,projectId);
+  api.mutate({action:"addProject",thread:local,folder});
+  const task=api.snapshot(local,folder).tasks[0];
+  assert.equal(task.projectId,projectId);
+  assert.equal(task.execution,"local");
+  const target={thread:local,project:folder,taskId:task.id};
+  api.mutate({action:"chooseHost",...target,execution:"cloud",routeRevision:1});
+  const message={action:"send",...target,prompt:"Second project",requestId:randomUUID()};
+  assert.throws(()=>api.mutate(message),/location changed/);
+  send(local);
+  api.mutate({...message,execution:"cloud",routeRevision:2});
+  const remote=worker();
+  const [job]=remote().work;
+  assert.equal(job.turn.taskId,task.id);
+  remote([report(job,{result})]);
+  assert.equal(read(local).turns[0].status,"queued");
+  assert.equal(worker(paired)().work[0].turn.taskId,read(local).tasks[0].id);
+});
+
+test("read-only Macs reject edits and stopped writers require a project review",async t=>{
+  const {api,paired,local,read,send,worker,project,projectId}=await setup(t);
+  const mac=worker(paired);
+  mac([],{capabilities:[{projectId,provider:"codex",files:"read"}]});
+  const taskId=read(local).tasks[0].id;
+  const edit=()=>send(local,randomUUID(),{permissions:{config:"isolated",mcp:"restricted",servers:[],files:"write"},
+    writeApproval:{taskId,cwd:project,prompt:"Inspect"}});
+  assert.throws(edit,/Mac edit/);
+  mac();
+  edit();
+  const [job]=mac().work;
+  api.mutate({action:"stop",id:job.turn.id});
+  mac([report(job,{result})]);
+  assert.ok(read(local).tasks[0].reconcile);
+  assert.throws(()=>send(local),/Reconcile/);
+  api.reconcileWrite(job.turn.id,job.turn.attempt);
+  assert.ok(!read(local).tasks[0].reconcile);
+});
+
+test("linking a Local task needs explicit storage consent and preserves existing server files",async t=>{
+  const {api,project,local,read,send}=await setup(t);
+  const {writeFileSync,unlinkSync}=await import("node:fs");
+  const repository={name:"fixture/explicit",id:909,branch:"main"};
+  process.env.DECK_REPOSITORIES=JSON.stringify([repository]);
+  const task=()=>read(local).tasks[0];
+  const begin={action:"handoff",project,thread:local,taskId:task().id,execution:"cloud",routeRevision:1,decision:"begin",repository};
+  assert.throws(()=>api.mutate(begin),/Confirm/);
+  const link=()=>api.mutate({...begin,consent:true});
+  const marker=join(project,"old-import");
+  writeFileSync(marker,"Retain");
+  assert.throws(link,/existing server files/);
+  unlinkSync(marker);
+  send(local);
+  assert.throws(link,/pending/);
+  assert.equal(api.dashboard().projects[0].repository,undefined);
+  api.mutate({action:"stop",id:read(local).turns[0].id});
+  link();
+  assert.equal(task().transfer.stage,"inspect");
+  assert.equal(task().id,begin.taskId);
+  assert.equal(task().execution,"local");
+  assert.equal(api.dashboard().projects[0].repository.id,repository.id);
+});

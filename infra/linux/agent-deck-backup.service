@@ -1,0 +1,11 @@
+[Unit]
+Description=Agent Deck local SQLite snapshot
+
+[Service]
+Type=oneshot
+User=deck
+ProtectSystem=strict
+ReadWritePaths=/var/backups/agent-deck
+PrivateTmp=yes
+NoNewPrivileges=yes
+ExecStart=/usr/local/bin/agent-deck-backup

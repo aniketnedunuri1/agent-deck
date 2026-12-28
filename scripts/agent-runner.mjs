@@ -1,5 +1,6 @@
-import { execFile, spawn } from "node:child_process";
-import { existsSync, readFileSync, rmSync } from "node:fs";
+import path from "node:path";
+import { spawn } from "node:child_process";
+import { existsSync, lstatSync, readFileSync, rmSync } from "node:fs";
 
 // Only unwrap a single quoted shell program. Inside it, quoted arguments
 // are opaque: separators and redirects in data aren't shell operators.
@@ -23,7 +24,7 @@ function shellParts(command) {
     .map(s => s.trim().replace(/^(?:\w+=\S+\s+)*(?:[\w./-]+\/)?/, ""));
 }
 
-function commandKind(command) {
+export function commandKind(command) {
   const parts = shellParts(command);
   if (!parts.length) return "terminal";
   if (parts.some(s => /^(?:(?:npm|pnpm|yarn|bun|cargo|go|swift|deno)\s+(?:run\s+)?(?:test|check|lint|typecheck)\b|node\s+(?:--test|scripts\/test)|(?:npx\s+|python3? -m )?(?:pytest|unittest|jest|vitest|playwright test|tsc|eslint)\b)/.test(s))) return "testing";
@@ -46,7 +47,7 @@ function toolKind(name, input) {
 }
 
 // One decoder per process. Never forward tool payloads to mission state.
-export function agentStream(agent, {onActivity, onLimit, onResult, onUsage, onFailure}) {
+export function agentStream(agent, {onActivity, onLimit, onResult, onUsage, onFailure, onCheck}) {
   let pending = "";
   const seen = new Set();
   function emit(id, kind) {
@@ -77,7 +78,14 @@ export function agentStream(agent, {onActivity, onLimit, onResult, onUsage, onFa
         if (!onActivity || !["item.started","item.completed"].includes(event?.type)) continue;
         const item = event.item;
         switch (item?.type) {
-          case "command_execution": emit(item.id, commandKind(item.command)); break;
+          case "command_execution": {
+            const kind = commandKind(item.command);
+            emit(item.id, kind);
+            if (kind === "testing" && event.type === "item.completed" && Number.isInteger(item.exit_code)) {
+              onCheck?.(item.exit_code);
+            }
+            break;
+          }
           case "file_change": emit(item.id, "editing"); break;
           case "web_search": emit(item.id, "search"); break;
           case "mcp_tool_call": emit(item.id, toolKind(item.tool, item.arguments)); break;
@@ -130,9 +138,10 @@ export function jobActivity(job, save, history) {
   };
 }
 
+const limitMessage = "Provider quota or rate limit reached. Check usage before retrying.";
 export class ProviderLimitError extends Error {
   constructor(retryAfterMs) {
-    super("Provider quota or rate limit reached. Check usage before retrying.");
+    super(limitMessage);
     this.code = "PROVIDER_LIMIT";
     if (Number.isSafeInteger(retryAfterMs) && retryAfterMs > 0) this.retryAfterMs = retryAfterMs;
   }
@@ -148,9 +157,38 @@ function quotaFailure(text) {
     || /\byou['’]ve hit your (?:claude |codex )?limit\b/i.test(text);
 }
 
+// Only fixed messages may leave the CLI boundary. Both stderr and JSON
+// diagnostics can contain private paths, prompt text or credentials.
+const codexFailures = {
+  login:"Login required. Check the worker Codex account.",
+  model:"Codex rejected the model or reasoning effort. Check support for the selected account.",
+  configuration:"Codex rejected CLI options or configuration. Check the worker CLI version and settings.",
+  sandbox:"Codex could not start its sandbox. Check worker sandbox support.",
+  connection:"Codex reported a connection failure. Check worker connectivity.",
+  unknown:"Codex failed. Check CLI login, model, flags and sandbox support on the worker.",
+};
+
+function codexFailure(diagnostics) {
+  const matches = pattern => diagnostics.some(value=>typeof value==="string" && pattern.test(value));
+  if (matches(/\b(?:login required|not logged in|401 unauthorized|token_expired)\b/i)) return codexFailures.login;
+  if (matches(/\b(?:model_not_found|unsupported_model|unsupported reasoning effort|model .{0,100}is not supported)\b/i)) return codexFailures.model;
+  if (matches(/\b(?:unexpected argument|unknown (?:feature|variant|field)|error loading config|invalid configuration)\b/i)) return codexFailures.configuration;
+  if (matches(/\b(?:failed to (?:initialize|start|create) (?:the )?sandbox|sandbox initialization failed)\b|sandbox-exec:/i)) return codexFailures.sandbox;
+  if (matches(/\b(?:error sending request for url|connection refused|dns error|stream disconnected before completion)\b/i)) return codexFailures.connection;
+  return codexFailures.unknown;
+}
+
+export function codexFailureCategory(message) {
+  if (message===limitMessage) return "limit";
+  if (message==="codex returned no report.") return "empty reply";
+  if (/^(Cannot check Codex support\.|Codex lacks )/.test(message)) return "capability check";
+  if (/^(Project \.codex\/config\.toml|Cannot inspect Codex workspace)/.test(message)) return "workspace check";
+  return Object.keys(codexFailures).find(key=>codexFailures[key]===message) ?? "unknown";
+}
+
 // Keep the CLI's own login and connectivity, without forwarding API keys,
 // worker credentials, or environment overrides for third-party providers.
-function residentEnvironment(agent) {
+export function residentEnvironment(agent) {
   const keys = [
     "HOME", "USER", "LOGNAME", "PATH", "SHELL", "TMPDIR", "TMP", "TEMP", "LANG", "LC_ALL", "LC_CTYPE", "TZ",
     "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy",
@@ -160,62 +198,78 @@ function residentEnvironment(agent) {
   return Object.fromEntries(keys.filter(key => process.env[key] !== undefined).map(key => [key, process.env[key]]));
 }
 
-// Share a single local probe across simultaneous launches. No prompt or
-// provider call is needed, and a transient probe failure allows a later retry.
-let effortProbe;
-function checkCodexEffort(env) {
-  if (effortProbe && effortProbe.path === env.PATH) return effortProbe.promise;
-  const promise = new Promise((resolve, reject) => {
-    const probe = execFile("codex", ["exec", "--help"], {env, timeout:5000, killSignal:"SIGKILL"}, (error, stdout) => {
-      if (error) reject(new Error("Cannot check Codex reasoning support. Check codex exec --help on the worker."));
-      else if (!/^\s*--effort(?:\s|=|$)/m.test(stdout)) reject(new Error("Codex lacks --effort. Choose default reasoning or update the worker CLI."));
-      else resolve();
-    });
-    probe.stdin?.end();
-  });
-  effortProbe = {path:env.PATH, promise};
-  promise.catch(() => { if (effortProbe?.promise === promise) effortProbe = undefined; });
-  return promise;
-}
-
 const residentCodex = [
-  "--ephemeral", "--skip-git-repo-check", "--ignore-user-config", "--no-read-memories",
+  "--ephemeral", "--strict-config", "--skip-git-repo-check", "--ignore-user-config", "--ignore-rules", "--no-read-memories",
+  "-c", 'forced_login_method="chatgpt"', "-c", 'approval_policy="never"',
+  "-c", "sandbox_workspace_write.network_access=false",
+  "-c", "sandbox_workspace_write.exclude_tmpdir_env_var=true", "-c", "sandbox_workspace_write.exclude_slash_tmp=true",
+  "--disable", "skill_mcp_dependency_install", "--disable", "shell_snapshot",
   "--no-subagents", "--disable", "multi_agent_v2", "--web-search", "disabled",
   "--disable", "apps", "--disable", "plugins", "--disable", "hooks",
   "--disable", "browser_use", "--disable", "computer_use", "--disable", "image_generation",
 ];
 
-export async function runAgent({agent, model="", effort="", resident=false, review, input, cwd, last, stopped, onUsage, onLimit, onActivity}) {
-  if (resident && !review) throw new Error("Persistent agents require read-only access.");
+// Linux repository tasks get a new mount and PID namespace for each run.
+// Only the selected checkout, CLI runtime, private reply scratch space and
+// the provider login are mounted. GitHub credentials and Git admin files
+// belong to the outer service. Missing isolation is a launch failure.
+export function sandboxArgs(agent,args,cwd,last,env,review,image,network) {
+  const scratch=path.dirname(last);
+  const id=path.basename(path.dirname(cwd));
+  if (!/^sha256:[a-f0-9]{64}$/.test(image) || !/^(none|deck-[a-z0-9-]+)$/.test(network) ||
+      !/^[a-f0-9-]{36}$/.test(id) || [scratch,cwd,env.HOME,env.CODEX_HOME].some(dir=>dir?.includes(",")))
+    throw Error("Verify the pinned sandbox image, private network and workspace.");
+  const uid=process.getuid(),gid=process.getgid();
+  if (!uid) throw Error("Run the repository worker as a dedicated non-root user.");
+  const mounts=["run","--name","deck-"+id,"--rm","--pull=never","--init","-i","--network="+network,
+    "--read-only","--cap-drop=ALL","--security-opt=no-new-privileges","--pids-limit=256","--memory=2g","--cpus=2",
+    "--user",uid+":"+gid,"--tmpfs","/tmp:rw,nosuid,nodev","--tmpfs","/home/deck:rw,uid="+uid+",gid="+gid,
+    "--env","HOME=/home/deck","--mount","type=bind,src="+scratch+",dst="+scratch,
+    "--mount","type=bind,src="+cwd+",dst="+cwd+(review?",readonly":""),"--workdir",cwd];
+  if (agent==="codex") {
+    const auth=path.join(env.CODEX_HOME || path.join(env.HOME,".codex"),"auth.json");
+    mounts.push("--mount","type=bind,src="+auth+",dst=/home/deck/.codex/auth.json,readonly");
+  } else {
+    if (!env.CLAUDE_CODE_OAUTH_TOKEN) throw Error("Configure Claude login on this worker.");
+    mounts.push("--env","CLAUDE_CODE_OAUTH_TOKEN");
+  }
+  return [...mounts,"--entrypoint",agent,image,...args];
+}
+
+export async function runAgent({agent,isolatedRepository=false, model="", effort="", resident=false, review, prepare, input, cwd, last, stopped, onUsage, onLimit, onActivity, onCheck}) {
+  if (resident && !review && (agent !== "codex" || !prepare)) throw new Error("Workspace writes require an approved Codex task.");
   if (stopped()) throw new Error("Stopped");
   const env = resident ? residentEnvironment(agent) : {...process.env};
   delete env.DECK_MODEL_KEY;
-  if (effort !== "") {
-    if (!resident || agent !== "codex" || !["low","medium","high"].includes(effort)) {
-      throw new Error("Invalid reasoning effort. Choose low, medium or high for a Codex agent.");
-    }
-    await checkCodexEffort(env);
-    if (stopped()) throw new Error("Stopped");
+  const codexFlags = [...residentCodex];
+  if (resident && agent === "codex") {
+    if (!prepare) throw Error("Missing Codex permissions check.");
+    input = await prepare(env, codexFlags);
+    if (stopped()) throw Error("Stopped");
   }
   rmSync(last,{force:true});
   const select=model?["--model",model]:[];
   const args = agent === "codex"
-    ? ["exec", ...(resident ? residentCodex : []), ...select, ...(effort ? ["--effort",effort] : []),
-       ...(onUsage || onActivity ? ["--json"] : []), "--color", "never", "--sandbox", review ? "read-only" : "workspace-write",
+    ? ["exec", ...(resident ? codexFlags : []), ...select, ...(effort ? ["--effort",effort] : []),
+       ...(onUsage || onActivity ? ["--json"] : []), "--color", "never", ...(resident ? [] : ["--sandbox", review ? "read-only" : "workspace-write"]),
        "--output-last-message", last, "-"]
     : ["--print", ...(resident ? ["--restricted", "--safe-mode", "--no-session-persistence", "--setting-sources", "", "--max-turns", "12"] : []), ...select, "--output-format", ...(onLimit || onActivity?["stream-json","--verbose"]:["json"]), "--strict-mcp-config",
        "--permission-mode", review ? "dontAsk" : "acceptEdits",
        "--tools", review ? "Read,Glob,Grep" : "Read,Glob,Grep,Edit,Write,Bash"];
-  const child = spawn(agent, args, {cwd, env, detached: true, stdio: "pipe"});
+  if (isolatedRepository && (process.platform!=="linux" || !resident || !existsSync("/usr/bin/docker")))
+    throw Error("Repository sandbox unavailable on this worker.");
+  const child = isolatedRepository
+    ? spawn("/usr/bin/docker",sandboxArgs(agent,args,cwd,last,env,review,process.env.DECK_RUNNER_IMAGE,process.env.DECK_RUNNER_NETWORK),{cwd:"/",env:{PATH:"/usr/bin:/bin",...(agent==="claude" && {CLAUDE_CODE_OAUTH_TOKEN:env.CLAUDE_CODE_OAUTH_TOKEN})},detached:true,stdio:"pipe"})
+    : spawn(agent, args, {cwd, env, detached: true, stdio: "pipe"});
   let output = "", errors = "", timedOut = false;
   child.stdout.setEncoding("utf8");
   child.stderr.setEncoding("utf8");
   let streamed, failure, diagnostic, rejected;
   const decode = (agent === "claude" ? onLimit : onUsage) || onActivity
     ? agentStream(agent, {
-      onActivity, onUsage, onResult:event=>{streamed=event;},
+      onActivity, onUsage, onCheck, onResult:event=>{streamed=event;},
       onFailure(event) {
-        if (event.type === "turn.failed") failure = event.error;
+        if (event.type === "turn.failed") failure = event.error || {};
         else diagnostic = event.message; // May be transient. Only use it if the CLI ultimately fails.
       },
       onLimit(info) {
@@ -238,6 +292,10 @@ export async function runAgent({agent, model="", effort="", resident=false, revi
   }
   function stop() {
     if (escalation) return;
+    if (isolatedRepository) {
+      const name="deck-"+path.basename(path.dirname(cwd));
+      spawn("/usr/bin/docker",["stop","--time=2",name],{env:{PATH:"/usr/bin:/bin"},stdio:"ignore"}).on("error",()=>{});
+    }
     signal("SIGTERM");
     escalation = setTimeout(() => signal("SIGKILL"), 4000);
   }
@@ -257,6 +315,7 @@ export async function runAgent({agent, model="", effort="", resident=false, revi
       if (rejected || diagnostics.some(quotaFailure)) {
         throw new ProviderLimitError(rejected?.resetsAt * 1000 - Date.now());
       }
+      if (agent === "codex") throw Error(codexFailure(diagnostics));
     }
     let reply;
     if (agent === "claude") {
@@ -267,7 +326,10 @@ export async function runAgent({agent, model="", effort="", resident=false, revi
       if (response?.usage && (!resident || !streamed)) onUsage?.(response.usage,response.total_cost_usd);
     }
     if (code !== 0) throw new Error(errors.trim().slice(-700) || agent + " exited without completing the task.");
-    if (agent === "codex" && existsSync(last)) reply = readFileSync(last, "utf8");
+    if (agent === "codex" && existsSync(last)) {
+      if (isolatedRepository && !lstatSync(last).isFile()) throw Error("Invalid sandbox reply.");
+      reply = readFileSync(last, "utf8");
+    }
     if (!reply?.trim()) throw new Error(agent + " returned no report.");
     return reply.trim().slice(0, 100000);
   } finally {

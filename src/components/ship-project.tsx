@@ -1,5 +1,6 @@
 "use client";
 
+import { desktop } from "@/lib/client";
 import { useState } from "react";
 import { GitMerge, GitPullRequest, Loader2, ExternalLink } from "lucide-react";
 import type { ShipPreview } from "@/lib/server/ship";
@@ -16,7 +17,7 @@ import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { Textarea } from "./ui/textarea";
 
-export function ShipProject({ sessionKey }: { sessionKey: string }) {
+export function ShipProject({ sessionKey, shared }: { sessionKey: string; shared?: boolean }) {
   const [open, setOpen] = useState(false);
   const [preview, setPreview] = useState<ShipPreview>();
   const [busy, setBusy] = useState<"preview" | "ship">();
@@ -57,16 +58,27 @@ export function ShipProject({ sessionKey }: { sessionKey: string }) {
       onOpenChange={(value) => {
         if (busy === "ship") return;
         setOpen(value);
-        if (value) void request("preview");
+        if (value && !shared) void request("preview");
       }}
     >
       <DialogTrigger asChild>
-        <Button size="sm" variant="outline">
+        <Button size="sm" variant="outline" title="Ship to main" aria-label="Ship to main">
           <GitMerge className="size-4" />
-          Ship to main
+          <span className="max-sm:sr-only">Ship to main</span>
         </Button>
       </DialogTrigger>
-      <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-lg" showCloseButton={busy !== "ship"}>
+      {shared ? <DialogContent>
+        <DialogHeader>
+          <DialogTitle>Ship to main</DialogTitle>
+          <DialogDescription>
+            Shipping requires a local Git checkout with verified edits from a Mac session. Cloud chats have no local edit log. Opening Mac tools keeps this conversation in the cloud.
+          </DialogDescription>
+        </DialogHeader>
+        <DialogFooter>
+          <Button variant="ghost" onClick={()=>setOpen(false)}>Close</Button>
+          {desktop()?.openLocal && <Button onClick={()=>{setOpen(false); void desktop()?.openLocal?.();}}>Open Mac tools</Button>}
+        </DialogFooter>
+      </DialogContent> : <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-lg" showCloseButton={busy !== "ship"}>
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <GitPullRequest className="size-4" />
@@ -167,7 +179,7 @@ export function ShipProject({ sessionKey }: { sessionKey: string }) {
             )
           )}
         </DialogFooter>
-      </DialogContent>
+      </DialogContent>}
     </Dialog>
   );
 }

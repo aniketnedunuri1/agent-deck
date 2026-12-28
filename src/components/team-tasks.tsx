@@ -22,7 +22,7 @@ export async function teamRequest(body?: object, id?: string) {
   return result;
 }
 
-export function useTeamHistory() {
+export function useTeamHistory(enabled=true) {
   const [tasks, setTasks] = useState<TeamTask[]>([]);
   const [error, setError] = useState("");
   const previous = useRef(new Set<string>());
@@ -41,10 +41,11 @@ export function useTeamHistory() {
   }, []);
   const active = tasks.some(runningTeam);
   useEffect(() => {
+    if (!enabled) return;
     const first = setTimeout(refresh, 0);
     const timer = setInterval(refresh, active ? 2500 : 15000);
     return () => { clearTimeout(first); clearInterval(timer); };
-  }, [refresh,active]);
+  }, [refresh,active,enabled]);
   return {tasks,error,refresh};
 }
 

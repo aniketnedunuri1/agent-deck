@@ -2,6 +2,9 @@
 
 import * as React from "react";
 import { toast } from "sonner";
+import { NewProject } from "./shared-sidebar";
+import { HostChoice } from "./execution-host";
+import type { Execution, Routing, SharedProject } from "@/lib/residents";
 import { Companion } from "./party";
 import { Folder, History, Sparkles, CodeXml, FlaskConical, Monitor, ListChecks, ShieldCheck } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -33,16 +36,19 @@ function Toggle({checked, change, children}: {
 export function NewSessionDialog({
   open,
   onOpenChange,
-  installed,
-  recentDirs,
+  installed: providers,
+  recentDirs: roots,
   sessions,
   initialFolder,
-  home,
+  home: root,
   defaultAgent,
   onLaunched,
+  shared: deck,
   startTeam,
   onTeam,
 }: {
+  shared?: Routing & { defaultEdits?: boolean; projects: SharedProject[]; local?: {installed: AgentId[]; home:string; recentDirs:string[]};
+    refresh: () => void; start: (project: string, provider: AgentId, prompt: string, review: boolean, useDefaultEdits: boolean, execution: Execution | undefined, requestId: string) => Promise<void> };
   open: boolean;
   onOpenChange: (o: boolean) => void;
   installed: AgentId[];
@@ -56,6 +62,25 @@ export function NewSessionDialog({
   onTeam: (id: string) => void;
 }) {
   // Remounted on each open (keyed by the parent), so these initialisers act as "reset on open".
+  const [where, setWhere] = React.useState<"shared" | "window" | "tab">(deck && !startTeam ? "shared" : "tab");
+  const shared = where === "shared" ? deck : undefined;
+  const local = !shared ? deck?.local : undefined;
+  const installed = local?.installed ?? providers;
+  const home = local?.home ?? root;
+  // The shared dashboard loads only installed tools. Ask the Mac for its
+  // session folders once per dialog, only when entering standalone mode.
+  const [macRecents, setMacRecents] = React.useState<{recentDirs:string[]; lastDir?:string} | null>();
+  const standalone = !!local;
+  React.useEffect(() => {
+    if (!standalone || macRecents !== undefined) return;
+    const controller = new AbortController();
+    fetch("/api/meta", { cache: "no-store", signal: controller.signal })
+      .then(response => response.ok ? response.json() : null)
+      .then(data => setMacRecents(data))
+      .catch(() => { if (!controller.signal.aborted) setMacRecents(null); });
+    return () => controller.abort();
+  }, [standalone, macRecents]);
+  const recentDirs = local ? macRecents?.recentDirs ?? local.recentDirs : roots;
   const [team, setTeam] = React.useState(startTeam);
   const [mode, setMode] = React.useState<ReviewMode>("auto");
   const [preview, setPreview] = React.useState("");
@@ -63,11 +88,15 @@ export function NewSessionDialog({
   const [reviewChoice, setReviewChoice] = React.useState<TeamAgent>();
   const available = teamAgents.filter(id => installed.includes(id));
   const [choice, setChoice] = React.useState<AgentId | "auto">(defaultAgent ?? "auto");
-  const [folder, setFolder] = React.useState<string>();
+  // Never treat a catalog name as a Mac path or send a picked path to the catalog.
+  const sharedFolder = React.useState<string>();
+  const localFolder = React.useState<string>();
+  const [folder, setFolder] = shared ? sharedFolder : localFolder;
   const [prompt, setPrompt] = React.useState("");
   // Freeze the suggestion while the user types, even if a different chat becomes active.
   const [history] = React.useState(() => [...sessions].sort((a,b) => b.updatedAt - a.updatedAt));
-  const cwd = folder ?? shortPath(initialFolder ?? history.find(s => s.cwd)?.cwd ?? recentDirs[0], home);
+  const suggestedFolder = local ? macRecents?.lastDir : initialFolder ?? history.find(s => s.cwd)?.cwd ?? recentDirs[0];
+  const cwd = folder ?? shortPath(suggestedFolder, home);
   const plan = resolveMode(mode, prompt) as Exclude<ReviewMode,"auto">;
   const browser = plan === "browser" || plan === "full";
   const invalidUrl = browser && !!preview.trim() && !previewUrl(preview.trim());
@@ -77,15 +106,21 @@ export function NewSessionDialog({
   const automatic = recent?.agent ?? eligible[0];
   const auto = choice === "auto" || !installed.includes(choice) || (team && !available.some(a=>a===choice));
   const agent = auto ? automatic : choice;
-  const reviewer = reviewChoice ?? available.find(a=>a!==agent) ?? available[0];
+  const reviewer = shared ? agent : reviewChoice ?? available.find(a=>a!==agent) ?? available[0];
   const takesPrompt = !!agent && TAKES_PROMPT.includes(agent);
-  const [where, setWhere] = React.useState<"window" | "tab">("tab");
+  const [readOnly, setReadOnly] = React.useState(false);
+  const [execution, setExecution] = React.useState<Execution>();
+  const creation = React.useRef<{payload:string; id:string} | null>(null);
+  const offerEdits = execution !== "local" && !!shared?.defaultEdits && agent === "codex" && !team && hasPrompt;
   const [busy, setBusy] = React.useState(false);
 
+  const [adding, add] = React.useState(false);
+  const project = shared?.projects.find(p => p.name === cwd);
   const [picking, setPicking] = React.useState(false);
-  const canLaunch = !!agent && !busy && !picking && !!cwd.trim() &&
-    (team ? hasPrompt && !!reviewer && !invalidUrl : !hasPrompt || takesPrompt);
-  const browse = async () => {
+  const paired = !!project?.projectId && !!shared?.mac?.grants.includes(project.projectId);
+  const canLaunch = (!shared?.routing || execution==="cloud" || (execution==="local" && paired)) && (!shared || !!project) && !!agent && !busy && !picking && !!cwd.trim() &&
+    (team ? hasPrompt && !!reviewer && (!!shared || !invalidUrl) : !hasPrompt || takesPrompt);
+  const pickMacFolder = async () => {
     setPicking(true);
     try {
       const start = cwd.trim() || "~";
@@ -102,11 +137,29 @@ export function NewSessionDialog({
     }
   };
 
+  const chooseHost = (host: Execution) => {
+    if (host === "local" && deck?.local && !paired) {
+      if (!local) setWhere("tab");
+      setExecution(undefined);
+      return;
+    }
+    setWhere("shared");
+    setExecution(host);
+  };
+
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!canLaunch || !agent) return;
     setBusy(true);
     try {
+      if (shared) {
+        if (project) {
+          const payload=JSON.stringify([project.folder,agent,prompt.trim(),team,offerEdits && !readOnly,execution]);
+          if (creation.current?.payload !== payload) creation.current={payload,id:crypto.randomUUID()};
+          await shared.start(project.folder,agent,prompt.trim(),team,offerEdits && !readOnly,execution,creation.current.id);
+        }
+        return;
+      }
       if (team) {
         const {task} = await teamRequest({action:"start",builder:agent,reviewer,mode,autoFix,preview:browser ? preview.trim() : undefined,cwd:cwd.trim(),prompt:prompt.trim()});
         onOpenChange(false);
@@ -114,8 +167,8 @@ export function NewSessionDialog({
         return;
       }
       const r = await act({ action: "launch", agent, cwd: cwd.trim(), prompt: prompt.trim(), where });
-      toast(`Starting ${AGENTS.find((a) => a.id === agent)!.label}…`, { description: "It'll open here once it's up" });
-      refocusApp();
+      toast(`Starting ${AGENTS.find((a) => a.id === agent)!.label}…`, { description: local ? "Opening in Ghostty on this Mac." : "It'll open here once it's up" });
+      if (!local) refocusApp();
       onOpenChange(false);
       onLaunched(r.launchId);
     } catch (err) {
@@ -126,7 +179,7 @@ export function NewSessionDialog({
   };
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <><Dialog open={open && !adding} onOpenChange={value => { if (!busy) onOpenChange(value); }}>
       <DialogContent className="task-launcher max-h-[94dvh] overflow-hidden p-0 sm:max-w-[540px]"
         onOpenAutoFocus={e => {
           e.preventDefault();
@@ -139,14 +192,16 @@ export function NewSessionDialog({
               {team ? "New team task" : "New task"}
             </DialogTitle>
             <DialogDescription className="sr-only">{team ? "The builder works in this folder, then the reviewer checks its work." : "Enter a task or leave the message blank to start a chat."}</DialogDescription>
-            <Toggle checked={team} change={setTeam}><span className="sr-only">Add </span>Reviewer</Toggle>
+            <Toggle checked={team} change={value=>{ if (value && where==="window") setWhere("tab"); setTeam(value); }}><span className="sr-only">Add </span>Reviewer</Toggle>
           </DialogHeader>
           <div className="min-h-0 space-y-4 overflow-y-auto px-5 py-4">
-          <PromptInput agent={agent}
+          {deck?.routing && <HostChoice value={local ? "local" : execution} change={chooseHost}
+            available={paired || !!deck.local} busy={busy || picking}/>}
+          <PromptInput agent={agent} shared={!!shared}
             id="prompt"
             aria-label={team ? "Team task" : "First message (optional)"}
             required={team}
-            maxLength={team ? 32000 : undefined}
+            maxLength={shared ? 16000 : team ? 32000 : undefined}
             value={prompt}
             onChange={e => setPrompt(e.target.value)}
             placeholder={team ? "What should the team work on?" : "Describe a task or leave blank to start a chat"}
@@ -161,9 +216,13 @@ export function NewSessionDialog({
           <div className="grid gap-1.5">
             <div className="flex items-center justify-between">
               <Label htmlFor="cwd">Folder</Label>
-              {recentDirs.length > 0 && <Select value="" onValueChange={d=>setFolder(shortPath(d,home))}>
+              {shared && <button type="button" className="ml-auto mr-2 text-xs font-medium text-primary" onClick={() => add(true)}>New project</button>}
+              {(local || recentDirs.length > 0) && <Select key={local ? "mac" : "catalog"} value="" onValueChange={d=>setFolder(shortPath(d,home))}>
                 <SelectTrigger aria-label="Recent folders" className="task-recent"><History/> Recent</SelectTrigger>
                 <SelectContent className="task-options max-w-[min(420px,85vw)]" position="popper" align="end" collisionPadding={12}>
+                  {!recentDirs.length && <SelectItem disabled value="empty">
+                    {macRecents === undefined ? "Loading folders…" : macRecents === null ? "Couldn’t load recent folders" : "No recent folders"}
+                  </SelectItem>}
                   {recentDirs.map(d=><SelectItem key={d} value={d}>
                     <Folder/><span className="break-all">{shortPath(d,home)}</span>
                   </SelectItem>)}
@@ -172,9 +231,13 @@ export function NewSessionDialog({
             </div>
             <div className="relative">
               <Folder className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground"/>
-              <Input id="cwd" value={cwd} onChange={e=>setFolder(e.target.value)} placeholder="~/Documents/project" className="h-10 pr-20 pl-9 font-mono md:text-xs"/>
-              <button type="button" className="absolute inset-y-1 right-1 rounded-md px-3 text-xs font-medium text-primary hover:bg-accent" onClick={browse} disabled={picking}>Browse</button>
+              <Input id="cwd" list={shared ? "shared-folders" : undefined} autoComplete="off" value={cwd} onChange={e=>setFolder(e.target.value)} placeholder={shared ? "Search connected projects" : "~/Documents/project"} className="h-10 pr-20 pl-9 font-mono md:text-xs"/>
+              {shared && <datalist id="shared-folders">{roots.map(name => <option value={name} key={name} />)}</datalist>}
+              <button type="button" className="absolute inset-y-1 right-1 rounded-md px-3 text-xs font-medium text-primary hover:bg-accent"
+                onClick={() => shared ? add(true) : void pickMacFolder()} disabled={picking || busy}>Browse</button>
             </div>
+            {shared && !project && cwd && <p className="text-xs text-muted-foreground">Choose a connected folder or use Browse to add one.</p>}
+            {local && <p className="text-xs text-muted-foreground">This session stays on your Mac and won’t appear on your phone.</p>}
           </div>
 
           {!team && <div className="grid gap-1.5">
@@ -205,6 +268,9 @@ export function NewSessionDialog({
             </p>}
           </div>}
 
+          {offerEdits && <label className="flex items-center gap-2 text-sm">
+            <input type="checkbox" checked={!readOnly} onChange={e=>setReadOnly(!e.target.checked)}/> Allow edits
+          </label>}
           {team && <>
             {available.length ? <div className="grid gap-3 min-[460px]:grid-cols-2">
               <div className="grid gap-1.5">
@@ -219,7 +285,7 @@ export function NewSessionDialog({
               </div>
               <div className="grid gap-1.5">
                 <Label htmlFor="reviewer">Reviewer</Label>
-                <Select value={reviewer} onValueChange={v=>setReviewChoice(v as TeamAgent)}>
+                <Select disabled={!!shared} value={reviewer} onValueChange={v=>setReviewChoice(v as TeamAgent)}>
                   <SelectTrigger id="reviewer" className="w-full"><SelectValue/></SelectTrigger>
                   <SelectContent className="task-options" position="popper" align="start">
                     {available.map(a=><SelectItem key={a} value={a}><AgentMark agent={a}/>{agentInfo(a).label}</SelectItem>)}
@@ -229,6 +295,7 @@ export function NewSessionDialog({
               {agent===reviewer && <p className="col-span-full text-xs text-muted-foreground">A separate session reviews the work.</p>}
             </div> : <p>Team tasks require Codex or Claude Code.</p>}
 
+            {shared ? <p className="border-t pt-3 text-xs text-muted-foreground">Two read-only runs on the selected host. A second session checks the first answer against the project. Use the Mac app for local tests and browser QA.</p> : <>
             <div className="grid gap-2 border-t pt-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <Label htmlFor="verification">Verification</Label>
@@ -266,16 +333,21 @@ export function NewSessionDialog({
             <p className="flex items-center gap-2 text-xs leading-4 text-muted-foreground">
               <ShieldCheck className="size-4 shrink-0"/>Use a trusted folder. Agents and project scripts run on your Mac.
             </p>
+            </>}
           </>}
           </div>
           <DialogFooter className="m-0 flex-row flex-wrap items-center justify-end rounded-none px-5 py-3 sm:justify-between">
-            {team ? <span className="hidden text-xs text-muted-foreground sm:block">Runs in the background</span> : <Select value={where} onValueChange={(v) => setWhere(v as "window" | "tab")}>
-              <SelectTrigger size="sm" className="h-8 w-40 text-xs">
+            {deck && !deck.local ? <span className="text-xs text-muted-foreground">Shared chat</span> : team && !deck ? <span className="hidden text-xs text-muted-foreground sm:block">Runs in the background</span> : <Select value={where} disabled={busy || picking} onValueChange={(v) => {
+              if ((v === "shared") !== !!shared) { setExecution(undefined); setChoice("auto"); }
+              setWhere(v as typeof where);
+            }}>
+              <SelectTrigger aria-label="Launch destination" size="sm" className="h-8 w-40 text-xs">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="tab">New tab in Ghostty</SelectItem>
-                <SelectItem value="window">New Ghostty window</SelectItem>
+                {deck && <SelectItem value="shared">Shared chat</SelectItem>}
+                <SelectItem value="tab">{team ? "Team on this Mac" : "New tab in Ghostty"}</SelectItem>
+                {!team && <SelectItem value="window">New Ghostty window</SelectItem>}
               </SelectContent>
             </Select>}
             <div className="flex gap-2">
@@ -288,5 +360,8 @@ export function NewSessionDialog({
         </form>
       </DialogContent>
     </Dialog>
+    {shared && adding && <NewProject repositories={shared.repositories} close={() => add(false)} created={path => {
+      setFolder(path.split("/").pop()); shared.refresh(); add(false);
+    }} />}</>
   );
 }

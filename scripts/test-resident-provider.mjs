@@ -1,6 +1,7 @@
+import { codexHelp } from "./fixtures/codex-help.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createServer } from "node:http";
+import { fixtureServer } from "./fixtures/resident-http.mjs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
@@ -22,7 +23,7 @@ function input(provider = "compatible") {
 
 test("compatible endpoint gets bounded, thread-specific context and the selected model", async t => {
   const requests = [];
-  const server = createServer(async (req,res) => {
+  const origin = await fixtureServer(t,async (req,res) => {
     let body = "";
     for await (const chunk of req) body += chunk;
     requests.push({url:req.url, authorization:req.headers.authorization, ...JSON.parse(body)});
@@ -31,10 +32,9 @@ test("compatible endpoint gets bounded, thread-specific context and the selected
     const usage = requests.length === 1 ? {prompt_tokens:12, completion_tokens:0} : {prompt_tokens:-1, completion_tokens:"42"};
     res.end(JSON.stringify({choices:[{message:{content:"OK"}}], usage}));
   });
-  await new Promise(resolve => server.listen(0,"127.0.0.1",resolve));
   const before = process.env;
-  process.env = {...before, DECK_MODEL_URL:"http://127.0.0.1:"+server.address().port+"/v1/", DECK_MODEL_KEY:"example-key"};
-  t.after(() => { server.close(); process.env=before; });
+  process.env = {...before, DECK_MODEL_URL:origin+"/v1/", DECK_MODEL_KEY:"example-key"};
+  t.after(() => { process.env=before; });
   const data = input();
   const counts = [];
   data.onUsage = usage => counts.push(usage);
@@ -75,9 +75,10 @@ test("compatible endpoint gets bounded, thread-specific context and the selected
 test("task checkpoints and sourced facts survive the history window and CLI changes", async t => {
   const tmp = await mkdtemp(path.join(os.tmpdir(),"test-checkpoint-"));
   const before = process.env;
-  process.env = {...before, PATH:tmp};
+  process.env = {...before, HOME:tmp, CODEX_HOME:tmp, PATH:tmp};
   t.after(async () => { process.env=before; await rm(tmp,{recursive:true,force:true}); });
   const data = input("codex");
+  data.agent.name = "Forge";
   data.turn.taskId = "task-one";
   data.task = {
     id:"task-one", thread:"a", title:"Review", objective:"Original goal", progress:"Inspected",
@@ -95,6 +96,7 @@ test("task checkpoints and sourced facts survive the history window and CLI chan
     {...row,status:"failed",answer:"unrelated"});
   for (const provider of ["codex","claude"]) {
     await writeFile(path.join(tmp,provider), `#!${process.execPath}
+      if (process.argv.includes("--help")) { console.log(${JSON.stringify(codexHelp)}); process.exit(); }
       const fs = require("node:fs");
       const result = fs.readFileSync(0, "utf8");
       const args = process.argv;
@@ -109,6 +111,8 @@ test("task checkpoints and sourced facts survive the history window and CLI chan
       assert.ok(prompt.includes(value));
     }
     assert.doesNotMatch(prompt,/overflow|source-16|response-4\.|unrelated|private context|private\/path/);
+    assert.match(prompt,/Lead with the result or blocker/);
+    assert.match(prompt,/does not create a Mission/);
     assert.ok(prompt.endsWith("user: Anything else?"));
   }
   data.task.thread = "other";
@@ -121,10 +125,11 @@ test("task checkpoints and sourced facts survive the history window and CLI chan
 test("CLI quota failures are sanitized and ordinary tool output cannot trigger a cooldown", async t => {
   const tmp = await mkdtemp(path.join(os.tmpdir(),"test-limits-"));
   const before = process.env;
-  process.env = {...before, PATH:tmp};
+  process.env = {...before, HOME:tmp, CODEX_HOME:tmp, PATH:tmp};
   t.after(async () => { process.env=before; await rm(tmp,{recursive:true,force:true}); });
   const run = async (id, event, stderr="", code=1) => {
     await writeFile(path.join(tmp,id), `#!${process.execPath}
+      if (process.argv.includes("--help")) { console.log(${JSON.stringify(codexHelp)}); process.exit(); }
       console.log(JSON.stringify(${JSON.stringify(event)}));
       console.error(${JSON.stringify(stderr)});
       process.exitCode = ${code};
@@ -147,14 +152,16 @@ test("CLI providers restrict tools and credentials, use isolated reply files and
   const before = process.env;
   const keys = ["DECK_MODEL_KEY", "DECK_WORKER_TOKEN", "CODEX_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY",
     "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK"];
-  process.env = {...before, PATH:tmp, ...Object.fromEntries(keys.map(key => [key,"secret"]))};
+  process.env = {...before, HOME:tmp, CODEX_HOME:tmp, PATH:tmp, ...Object.fromEntries(keys.map(key => [key,"secret"]))};
   t.after(async () => { process.env=before; await rm(tmp,{recursive:true,force:true}); });
   for (const id of ["codex","claude"]) {
     const exe = path.join(tmp,id);
     await writeFile(exe, `#!${process.execPath}
+      if (process.argv.includes("--help")) { console.log(${JSON.stringify(codexHelp+"\n  -i, --image <FILE>...")}); process.exit(); }
       let input = "";
       process.stdin.on("data", chunk => input+=chunk);
       process.stdin.on("end", () => {
+        if (process.argv.includes("--image") && require("node:fs").readFileSync(process.argv[process.argv.indexOf("--image")+1]).toString("hex")!=="89504e470d0a1a0a") process.exit(1);
         if (${JSON.stringify(keys)}.some(key => process.env[key]) || !input.includes("private notes")) process.exit(1);
         const args=process.argv.slice(2);
         const result=JSON.stringify(args);
@@ -171,7 +178,13 @@ test("CLI providers restrict tools and credentials, use isolated reply files and
     assert.ok(args.includes("example-v1"));
     assert.ok(!args.includes("--effort"));
     if (id==="codex") {
-      assert.ok(args.includes("read-only") && args.includes("--ephemeral"));
+      const imageTurn=input("codex");
+      const images=["data:image/png;base64,iVBORw0KGgo="];
+      const sent=JSON.parse(await runTurn({...imageTurn,sharedProject:true,
+        turn:{...imageTurn.turn,source:"user",images}}));
+      assert.ok(sent.includes("--image"));
+      await assert.rejects(readFile(sent[sent.indexOf("--image")+1]),{code:"ENOENT"});
+      assert.ok(args.includes('default_permissions="deck-read"') && args.includes("--ephemeral"));
       assert.ok(args.includes("--no-subagents") && args.includes("--ignore-user-config"));
       assert.equal(args[args.indexOf("--web-search")+1],"disabled");
       assert.ok(args.some((flag, i) => flag==="--disable" && args[i+1]==="multi_agent_v2"));
@@ -185,12 +198,13 @@ test("CLI providers restrict tools and credentials, use isolated reply files and
 test("Codex effort uses one cached local capability check and never falls back", async t => {
   const tmp = await mkdtemp(path.join(os.tmpdir(),"test-effort-"));
   const before = process.env;
-  process.env = {PATH:tmp};
+  process.env = {HOME:tmp, CODEX_HOME:tmp, PATH:tmp};
   t.after(async () => { process.env=before; await rm(tmp,{recursive:true,force:true}); });
   const stub = help => writeFile(path.join(tmp,"codex"), `#!${process.execPath}
     const fs = require("node:fs");
     const args = process.argv.slice(2);
-    if (args.join(" ") === "exec --help") {
+    if (args.join(" ") === "sandbox --help") { console.log(${JSON.stringify(codexHelp)}); }
+    else if (args.join(" ") === "exec --help") {
       fs.appendFileSync(__dirname+"/log","probe ");
       console.log(${JSON.stringify(help)});
     } else {
@@ -208,7 +222,7 @@ test("Codex effort uses one cached local capability check and never falls back",
   await assert.rejects(run("high","claude"), /requires Codex/);
   await assert.rejects(run("medium"), /lacks --effort/);
   assert.equal(await readFile(path.join(tmp,"log"),"utf8"),"probe ");
-  await stub("      --effort <LEVEL>");
+  await stub(codexHelp);
   const levels=["low","medium","high"];
   assert.deepEqual(await Promise.all(levels.map(level => run(level))), levels);
   assert.equal(await readFile(path.join(tmp,"log"),"utf8"),"probe probe turn turn turn ");

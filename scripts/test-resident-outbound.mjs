@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
-import { once } from "node:events";
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { createServer } from "node:http";
+import { fixtureServer } from "./fixtures/resident-http.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -45,7 +44,7 @@ test("a loopback worker prefers the credential file, streams progress and acknow
   env.DECK_WORKER_TOKEN_FILE=join(root,"credential");
   writeFileSync(env.DECK_WORKER_TOKEN_FILE,token+"\n",{mode:0o600});
   const deferred = Promise.withResolvers();
-  const server=createServer(async(req,res)=>{
+  const origin=await fixtureServer(t,async(req,res)=>{
     let raw="";
     for await (const chunk of req) raw+=chunk;
     const body=JSON.parse(raw);
@@ -65,10 +64,7 @@ test("a loopback worker prefers the credential file, streams progress and acknow
       work:body.sequence===1 ? [work("a"),work("b")] : [work("a")],
     }));
   });
-  server.listen(0,"127.0.0.1");
-  await once(server,"listening");
-  t.after(()=>{server.closeAllConnections();server.close();});
-  env.DECK_WORKER_URL="http://127.0.0.1:"+server.address().port;
+  env.DECK_WORKER_URL=origin;
   await assert.rejects(run(null,async({turn,signal,onActivity,onUsage})=>{
     onActivity("Reading files");
     if (turn.id==="a") {
@@ -168,4 +164,14 @@ test("quota holds, output limits, shutdown and independent jobs survive a transi
   assert.equal(b.activity.length,1500);
   assert.equal(b.result.inputTokens,null);
   assert.ok(aborted);
+});
+
+test("outbound workers refuse elevated profile or turn permissions before invoking a provider",async t=>{
+  for (const key of ["agent","turn"]) {
+    const {work,run,calls}=fixture(t);
+    const item=work("elevated");
+    item[key].permissions={config:"isolated",files:"write",mcp:"restricted",servers:[]};
+    await assert.rejects(run(()=>({work:[item]})),/Permissions/);
+    assert.deepEqual(calls,[]);
+  }
 });

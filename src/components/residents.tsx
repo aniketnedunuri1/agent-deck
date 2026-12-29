@@ -561,8 +561,9 @@ function Conversation({ card, updated, refreshCard, embedded, history, terminal,
   const defaultEdits=!localHost && data.defaultEdits;
   const waiting=hostStatus(data,task,agent?.provider) || (macReadOnly &&
     active.some(t=>t.taskId===task.id && t.permissions?.files==="write") ? "Waiting for Mac edit access" : undefined);
+  const gitCommand=repository && task.execution==="cloud" && /^\/git (merge|pr)$/.test(draft.trim());
   const hold=task.reconcile ? "Check the interrupted write on its host before resuming this project." :
-    task.transfer && task.transfer.stage!=="done" ? "Project paused for review." : undefined;
+    task.transfer && task.transfer.stage!=="done" && !(gitCommand && task.transfer.delivery) ? "Project paused for review." : undefined;
   const hostChoice=data.routing && agent && data.project && task.routeRevision ?
     <TaskHost key={task.id} task={task} projectName={sharedName} linked={!!repository} repositories={data.repositories} project={data.project} save={save} busy={busy}
       empty={!data.turns.some(t=>t.taskId===task.id)} available={!!task.projectId && !!data.mac?.grants.includes(task.projectId)}/> : undefined;

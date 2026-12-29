@@ -1,4 +1,4 @@
-import { installTransfers, locked, transferView, changeTransfer, exchangeOperation, workspaceId } from "./resident-transfer.mjs";
+import { chatDelivery, installTransfers, locked, transferView, changeTransfer, exchangeOperation, workspaceId } from "./resident-transfer.mjs";
 import { approvedRepository, repositories, connection, repositoryFor } from "./resident-repositories.mjs";
 import { createProject } from "./resident-cloud.mjs";
 import { binding, checkBinding, eligibleHost, enabled, enroll, expireMac, installHosts, interrupt, leaseMs, macSession, preference, routingInfo } from "./resident-hosts.mjs";
@@ -1037,6 +1037,23 @@ function apply(db, body, now) {
     check(typeof body.requestId === "string" && /^[\w-]{8,100}$/.test(body.requestId),"Missing or invalid request ID.");
     const room = db.prepare("SELECT members FROM rooms WHERE id=?").get(thread);
     const taskId = body.taskId===undefined ? undefined : field(body.taskId,"task",64,true);
+    if (shared && /^\/git(?:\s|$)/i.test(prompt)) {
+      check(!room && taskId && body.execution==="cloud" && Number.isSafeInteger(body.routeRevision) &&
+        !body.images && !body.review && body.project,"Send a Git command alone in a connected Cloud chat.");
+      taskForSend(db,thread,taskId,body.project);
+      const revision=authorizeSend(db,taskId,now,body);
+      checkBinding(db,taskId,body);
+      const prior=db.prepare("SELECT taskId,prompt FROM turns WHERE request=?").get(body.requestId);
+      if (prior) {
+        check(prior.taskId===taskId && prior.prompt===prompt,"Request ID was already used.");
+        return thread;
+      }
+      const id=randomUUID();
+      db.prepare("INSERT INTO turns(id,thread,taskId,agent,request,prompt,source,createdAt,local,status,answer,controllerRevision) VALUES(?,?,?,?,?,?,'user',?,1,'completed',?,?)")
+        .run(id,thread,taskId,thread,body.requestId,prompt,now,"GitHub delivery in progress. See Deliver changes.",revision);
+      chatDelivery(db,{...body,thread,taskId,prompt},now,id);
+      return thread;
+    }
     enqueue(db,thread,room ? JSON.parse(room.members) : [thread],prompt,room ? "group" : "user",now,body.requestId,taskId,body);
     return thread;
   }

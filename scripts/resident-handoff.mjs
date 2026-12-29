@@ -118,7 +118,7 @@ export async function runHandoff(op,options={}) {
   ensure(!existing,"Transfer branch already exists. Check before retrying.");
   const review=await inspectChanges(task,op,auth,signal);
   ensure(["head","tree","base","remote","branch"].every(k=>review[k]===op.review[k]),"Source changed. Review again.");
-  const commit=await git(["commit-tree",review.tree,"-p",review.base,"-m","Reviewed Agent Deck handoff "+op.id]);
+  const commit=await git(["commit-tree",review.tree,"-p",review.base,"-m","Reviewed Agent Deck handoff "+op.id],{author:local ? undefined : env.DECK_GIT_AUTHOR});
   const write=await authorize(repo,"push",env);
   check();
   ensure(!await tip(task,repo,write,op.branch,signal),"Transfer branch changed.");

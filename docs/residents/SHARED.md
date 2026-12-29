@@ -115,6 +115,20 @@ Publishing is off by default. On the server and participating workers, `DECK_PUB
 
 For a connected repository choose **Deliver changes**. **Review diff** sends the filtered changes from the source worker to the private Deck for inspection. Review the diff, latest recorded test results, source and destination. Missing test evidence is displayed as unknown. **Commit snapshot** creates a separate branch with a single commit, preserving the current index and checkout. **Push branch** and **Create pull request** are separate decisions. Refresh checks before confirming a merge. A changed base, moving branch, blocked PR or changed workspace requires review. Direct main additionally requires typing `push main`. The App checks branch policy, and the remote enforces its own rules.
 
+In an existing connected Cloud chat, send one of these exact commands as a separate message after work stops. Each command authorizes the listed steps on the current task. The worker snapshots all eligible changes without an additional prompt. Use **Deliver changes** instead to inspect a diff first.
+
+| Chat command | Action |
+| --- | --- |
+| `/git push branch` | Commit the current changes and push a new Deck review branch. |
+| `/git push main` | Commit and push to the unprotected default branch named `main` when explicitly enabled. |
+| `/git pr` | Push a review branch and open a pull request against the default branch, or open one for this task’s pushed branch. |
+| `/git merge` | Recheck and merge this task’s open PR if GitHub reports it ready. |
+| `/git pr merge` | Create the PR and attempt a checked merge once. If checks or reviews are pending, send `/git merge` again when ready. |
+
+A command leaves the project paused while its review branch or PR is open. Use **End review** to resume without merging. The worker refuses stale or changed destinations. After a successful push to main or merge, start a new task for the latest default branch. Ordinary prose, prompts from other agents and repository files do not authorize these operations.
+
+Set `DECK_GIT_AUTHOR` on the Cloud worker to the GitHub numeric user ID and login joined by `+` (for example `123+octocat`). This sets the author on new cloud snapshot and transfer commits using the GitHub no-reply address. Agent Deck remains the Git committer. The App pushes and performs pull request actions. GitHub controls the resulting merge commit. Leaving this setting unset preserves the default author.
+
 Use **Check remote result** after a lost push response. No action is silently repeated. A successful publication does not update an existing Mac checkout. End review to release the project without discarding files, branches or published commits. The private queue keeps a decision log in publish_events with task, actor, worker, destination, decision, commit and result. The diff is excluded from that log.
 
 ### Staged rollout and recovery

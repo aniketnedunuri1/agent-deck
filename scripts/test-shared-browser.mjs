@@ -259,6 +259,11 @@ try {
   await button(mac,"Deliver changes").click();
   await button(mac,"Review diff").click();
   await button(mac,"End review").click();
+  await send(mac,"/git pr");
+  await mac.getByText(/GitHub delivery in progress/).first().waitFor();
+  await button(mac,"Deliver changes").click();
+  await button(mac,"End review").click();
+  await mac.getByText(/Delivery stopped/).first().waitFor();
   assert.equal(calls.length,4);
   assert.deepEqual(errors,[]);
   console.log("Shared regular chat, folder import, Ghostty routing, default edits, read-only override and persistent task passed on laptop and phone.");

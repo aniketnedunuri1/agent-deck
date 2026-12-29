@@ -8,8 +8,8 @@ export function publicationAllowed(repo,action,env=process.env) {
     "Use a branch and pull request for this project.");
 }
 
-// Every mutation is a separate operator decision. Verification after an
-// uncertain response performs reads only, even if the remote is unchanged.
+// Each mutation requires a UI decision or an explicit chat command. After an
+// uncertain response, verification performs reads only.
 export async function publish(op,options={}) {
   const {authorize=github,env=process.env,signal,local,check=()=>{}}=options;
   const {repo,action,commit,branch,review}=op;
@@ -31,7 +31,7 @@ export async function publish(op,options={}) {
     ensure(!local || local.files==="write","Approve writes to this Mac project before committing.");
     await verify();
     ensure(!destination && review.files.length,"No new branch or changes to commit.");
-    const created=await git(["commit-tree",review.tree,"-p",base,"-m","Reviewed task "+op.taskId]);
+    const created=await git(["commit-tree",review.tree,"-p",base,"-m","Reviewed task "+op.taskId],{author:local ? undefined : env.DECK_GIT_AUTHOR});
     check();
     await git(["update-ref","refs/heads/"+branch,created,"0".repeat(40)]);
     return {commit:created};

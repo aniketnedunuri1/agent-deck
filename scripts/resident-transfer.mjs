@@ -21,7 +21,68 @@ export function operation(db,id) {
 export function workspaceId(db,id) {
   return db.prepare("SELECT workspaceId FROM task_checkouts WHERE taskId=?").get(id)?.workspaceId ?? id;
 }
+// Only authenticated chat sends can start a sequence. Worker replies provide
+// results, never the next action. Stop on errors or indeterminate outcomes.
+export function chatDelivery(db,body,now,turnId) {
+  const {prompt,taskId,project}=body;
+  const repo=repositoryFor(db,project);
+  ensure(repo && binding(db,taskId)?.execution==="cloud" && body.execution==="cloud",
+    "Use an existing Cloud chat with a connected repository.");
+  publicationAllowed(repo,prompt==="/git push main" ? "main" : "preview");
+  const current=operation(db,taskId);
+  const resume=current?.delivery && !["done","cancelled"].includes(current.stage);
+  let op;
+  if (resume) {
+    ensure(current.repo.id===repo.id && current.source.routeRevision===body.routeRevision &&
+      !current.claim && !current.chat,"Wait for the current delivery or use Deliver changes.");
+    ensure((current.stage==="opened" && prompt==="/git merge") ||
+      (current.stage==="pushed" && prompt==="/git pr"),"Use Deliver changes to finish the current review.");
+    op=current;
+    op.error=undefined;
+    op.ready=false;
+    op.action=op.stage==="opened" ? "checks" : "pr";
+    op.stage="deliver";
+  } else {
+    ensure(["/git push main","/git push branch","/git pr","/git pr merge"].includes(prompt),
+      "Use /git push main, /git push branch, /git pr, or /git pr merge. Use /git merge for this task’s open PR.");
+    changeTransfer(db,{...body,decision:"previewDelivery"},now);
+    op=operation(db,taskId);
+  }
+  op.chat={turnId,prompt};
+  put(db,op,process.env.DECK_LOGIN || "operator");
+}
+
+function advanceChat(op) {
+  const {prompt}=op.chat;
+  if (op.error || op.stage==="done") return;
+  if (op.stage==="review" && !op.review.files.length) {
+    op.stage="cancelled";
+    delete op.review.diff;
+    return;
+  }
+  const merge=prompt==="/git pr merge" || prompt==="/git merge";
+  const next={review:"commit",committed:prompt==="/git push main"?"main":"push",
+    pushed:prompt==="/git push branch"?undefined:"pr",
+    opened:merge ? (op.action==="pr" ? "checks" : op.ready ? "merge" : undefined) : undefined};
+  const action=next[op.stage];
+  if (!action) return;
+  publicationAllowed(op.repo,action);
+  if (action==="main") op.confirmation="push main";
+  op.action=action;
+  op.stage="deliver";
+}
+
 function put(db,op,actor) {
+  if (op.chat && !["inspect","deliver"].includes(op.stage)) {
+    const url="https://github.com/"+op.repo.name;
+    const result=op.error ? op.error+" Open Deliver changes to review the result." :
+      op.stage==="done" ? (op.main ? "Pushed to main. " : "Merged PR #"+op.number+" into "+op.repo.branch+". ")+url+"/commit/"+(op.merged || op.commit) :
+      op.stage==="opened" ? url+"/pull/"+op.number+(op.action==="checks" ? " · Not ready to merge. Check reviews and CI, then send /git merge again." : " · Send /git merge to check and merge.") :
+      op.stage==="pushed" ? "Pushed "+url+"/tree/"+op.branch+" · Send /git pr to open a pull request." :
+      op.stage==="cancelled" && op.review && !op.review.files.length ? "No changes to publish." : "Delivery stopped. Check Deliver changes.";
+    db.prepare("UPDATE turns SET answer=? WHERE id=? AND taskId=? AND local=1").run(result,op.chat.turnId,op.taskId);
+    delete op.chat;
+  }
   const active=Number(!["cancelled","done"].includes(op.stage));
   db.prepare("INSERT INTO transfers VALUES(?,?,?,?) ON CONFLICT(taskId) DO UPDATE SET active=excluded.active,data=excluded.data")
     .run(op.taskId,op.projectId,active,JSON.stringify(op));
@@ -77,8 +138,12 @@ export function changeTransfer(db,body,now) {
   if (op.claim) {
     ensure(op.claim.seen<=now-leaseMs && decision==="recover","Wait for the worker. Confirm a stopped attempt before recovery.");
     op.claim=undefined;
-    // After an uncertain push, recovery may inspect the ref but never push it again.
-    if (op.stage==="deliver") {
+    if (op.chat && op.stage==="inspect") {
+      op.stage="failed";
+      op.error="Inspection interrupted. End review and send a new command.";
+    }
+    // Recovery never repeats a push.
+    else if (op.stage==="deliver") {
       op.uncertain=op.action;op.stage=["main","push"].includes(op.action)?"uncertain":"failed";
       op.error="Previous action interrupted. Check the result before continuing.";
     } else if (op.stage==="publish") op.stage="recover";
@@ -180,6 +245,7 @@ export function exchangeOperation(db,poll,device,now) {
           const folder=db.prepare("SELECT project FROM tasks WHERE id=?").get(op.taskId).project;
           ensure(repositoryFor(db,folder)?.id===op.repo.id,"Connection changed.");
           complete(db,op,reply.result);
+          if (op.chat) advanceChat(op);
         } catch (error) { op.stage="failed";op.error=error.message; }
         op.claim=undefined;
       }

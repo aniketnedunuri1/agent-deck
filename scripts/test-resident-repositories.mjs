@@ -178,6 +178,7 @@ for (const mac of [true,false]) test("reviewed delivery from "+(mac?"Mac":"Cloud
   const act=(action,extra={})=>publish({...op,action},{...options,...extra});
   await assert.rejects(act("commit"),/Publishing/);
   env.DECK_PUBLISH_REPOSITORIES=String(repo.id);
+  env.DECK_GIT_AUTHOR="123+developer";
   op.commit=(await act("commit")).commit;
   await assert.rejects(act("main"),/pull request/);
   await assert.rejects(act("push",{authorize:async()=>{throw Error("revoked");}}),/revoked/);
@@ -188,6 +189,8 @@ for (const mac of [true,false]) test("reviewed delivery from "+(mac?"Mac":"Cloud
   await assert.rejects(act("push"),/destination/);
   assert.equal((await act("verify")).commit,op.commit);
   assert.equal(await git("--git-dir="+remote,"rev-parse",op.branch),op.commit);
+  assert.equal(await git("--git-dir="+remote,"show","-s","--format=%an %ae %cn",op.commit),
+    mac?"Agent Deck deck@localhost Agent Deck":"developer 123+developer@users.noreply.github.com Agent Deck");
   assert.equal(await git("--git-dir="+remote,"rev-parse","main"),op.review.remote);
   const pr={head:{sha:op.commit,ref:op.branch,repo},base:{ref:"main",repo,sha:op.review.remote},state:"open",
     mergeable:true,mergeable_state:"clean",number:13};

@@ -65,10 +65,17 @@ export async function github(repo,scope="read",env=process.env,request=fetch) {
     api:(suffix,method,body)=>api("/repos/"+repo.name+suffix,token,method,body)};
 }
 
-export async function trustedGit(cwd,args,{token,input,signal,fixture=false,index}={}) {
+export async function trustedGit(cwd,args,{token,input,signal,fixture=false,index,author}={}) {
   const env={PATH:"/usr/bin:/bin",GIT_CONFIG_GLOBAL:"/dev/null",GIT_CONFIG_NOSYSTEM:"1",GIT_TERMINAL_PROMPT:"0",
     GIT_NO_REPLACE_OBJECTS:"1",GIT_ALLOW_PROTOCOL:fixture?"file":"https",GIT_NO_LAZY_FETCH:"1",
     GIT_AUTHOR_NAME:"Agent Deck",GIT_COMMITTER_NAME:"Agent Deck",GIT_AUTHOR_EMAIL:"deck@localhost",GIT_COMMITTER_EMAIL:"deck@localhost"};
+  // Set only on worker-created commits. Authentication and committer stay separate.
+  if (author!==undefined) {
+    const match=typeof author==="string" && /^[1-9][0-9]*\+([a-zA-Z0-9-]{1,39})$/.exec(author);
+    if (!match || args[2]!=="commit-tree") throw Error("Check the worker GitHub commit author.");
+    env.GIT_AUTHOR_NAME=match[1];
+    env.GIT_AUTHOR_EMAIL=author+"@users.noreply.github.com";
+  }
   if (index) env.GIT_INDEX_FILE=index;
   if (token) Object.assign(env,{GIT_CONFIG_COUNT:"1",GIT_CONFIG_KEY_0:"http.https://github.com/.extraHeader",
     GIT_CONFIG_VALUE_0:"Authorization: Basic "+Buffer.from("x-access-token:"+token).toString("base64")});

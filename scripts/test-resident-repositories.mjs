@@ -82,6 +82,46 @@ test("App access is restricted to the reviewed stable identity and scope",async 
   await assert.rejects(github(repo,"read",env,api),/identity/);
 });
 
+test("worker selects the approved owner’s App and never falls back across accounts",async t=>{
+  const {generateKeyPairSync,verify}=await import("node:crypto");
+  const {github}=await import("./resident-git.mjs");
+  const {root,repo,env}=await fixture(t);
+  const other={id:456,name:"Company/example",branch:"main"};
+  const pairs=[repo,other].map(()=>generateKeyPairSync("rsa",{modulusLength:2048}));
+  const apps=[repo,other].map((r,i)=>{
+    const key=join(root,"key-"+i);
+    writeFileSync(key,pairs[i].privateKey.export({type:"pkcs8",format:"pem"}),{mode:0o600});
+    return {owner:r.name.split("/")[0].toLowerCase(),key,client:"client-"+i,installation:String(41+i)};
+  });
+  Object.assign(env,{DECK_REPOSITORIES:JSON.stringify([repo,other]),DECK_GITHUB_APPS:JSON.stringify(apps),
+    DECK_APP_KEY:apps[0].key,DECK_APP_CLIENT:apps[0].client,DECK_APP_INSTALLATION:"41",DECK_PUBLISH_REPOSITORIES:"456"});
+  for (const [i,r] of [repo,other].entries()) {
+    const request=async(url,opts)=>{
+      if (opts.method==="POST") {
+        assert.equal(url,"https://api.github.com/app/installations/"+apps[i].installation+"/access_tokens");
+        const [header,payload,signature]=opts.headers.Authorization.slice(7).split(".");
+        assert.equal(JSON.parse(Buffer.from(payload,"base64url")).iss,apps[i].client);
+        assert.ok(verify("RSA-SHA256",Buffer.from(header+"."+payload),pairs[i].publicKey,Buffer.from(signature,"base64url")));
+        assert.deepEqual(JSON.parse(opts.body),{repository_ids:[r.id],permissions:{contents:i?"write":"read"}});
+        return Response.json({token:"fixture",expires_at:new Date(Date.now()+60000)});
+      }
+      return Response.json({id:r.id,full_name:r.name,default_branch:r.branch});
+    };
+    await github({...r,installation:"999"},i?"push":"read",env,request);
+  }
+  const unexpected=()=>assert.fail("No network request expected");
+  await assert.rejects(github(repo,"push",env,unexpected),/publishing grant/);
+  await assert.rejects(github({...other,name:repo.name},"read",env,unexpected),/access changed/);
+  env.DECK_GITHUB_APPS=JSON.stringify([apps[1]]);
+  await assert.rejects(github(repo,"read",env,unexpected),/repository owner/);
+  for (const invalid of ["bad","[]",JSON.stringify([...apps,{...apps[1],owner:"COMPANY"}]),
+    JSON.stringify([{...apps[0],key:"relative"}]),JSON.stringify([{...apps[0],installation:"bad"}])]) {
+    await assert.rejects(github(repo,"read",{...env,DECK_GITHUB_APPS:invalid},unexpected),/configuration/);
+  }
+  env.DECK_GITHUB_APPS=JSON.stringify([apps[0],{...apps[1],key:join(env.DECK_GIT_ROOT,"key")}]);
+  await assert.rejects(checkout(repo,randomUUID(),{env,authorize:unexpected}),/Separate Git storage/);
+});
+
 test("reviewed handoff preserves source and rejects stale changes, secrets and divergent return",async t=>{
   const {runHandoff}=await import("./resident-handoff.mjs");
   const data=await fixture(t);

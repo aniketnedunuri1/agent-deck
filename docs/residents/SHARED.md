@@ -88,6 +88,15 @@ Keep the repository list unset to disable GitHub connections. On both upgraded s
 
 Only on the private worker, set `DECK_APP_CLIENT`, `DECK_APP_INSTALLATION` and `DECK_APP_KEY` (owner-only absolute private key path) for a narrowly installed GitHub App. Source access requests Contents read for one repository and verifies the ID, full name and default branch. See [GitHub installation access tokens](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-an-installation-access-token-for-a-github-app). Keep `DECK_GIT_ROOT` mode 0700 on persistent disk outside projects, state and credentials. The first Cloud turn creates the private cache. Later tasks fetch the branch. Each task has independent files and private Git metadata. Continuations retain the working files and original branch. Disconnect from the agent settings menu in Run log to stop work and block new runs. This preserves every workspace for review. Remove upstream grants separately in GitHub. No automatic cleanup.
 
+For multiple repository owners, set `DECK_GITHUB_APPS` on the private worker. Include **every** owner, including the existing one. Use one entry per owner with string IDs and absolute key paths visible inside the worker. For example, two private Apps can use the following worker setting.
+
+```sh
+DECK_GITHUB_APPS='[{"owner":"example-person","client":"Iv1.example1","installation":"101","key":"/run/deck-person.pem"},{"owner":"example-company","client":"Iv1.example2","installation":"202","key":"/run/deck-company.pem"}]'
+```
+
+Keep each key owner-only and outside all projects, Git storage and task containers. Give each App access only to approved repositories. The worker derives the owner from the approved full repository name and ignores case. Duplicate owners, invalid entries and missing owners block authorization. Unset the variable to restore single-installation mode. An App entry alone grants no Deck project access or publishing rights. Upgrade each participating worker before enabling the setting and verify the existing owner's access before adding projects.
+
+
 Use a dedicated non-root Linux worker with a protected Docker service, `/usr/bin/docker`, a locally provisioned `DECK_RUNNER_IMAGE` pinned by sha256 ID and `DECK_RUNNER_NETWORK` set to a restricted provider-egress network named deck-* or none for offline tests. Match the provider CLI versions inside and outside the image. The worker needs permission to create isolated containers. Keep the Docker socket and GitHub credentials outside container mounts. Each CLI gets a new read-only container with a task mount, private scratch space and only the selected provider login. Avoid team-wide credentials. Review egress controls and image compatibility on a disposable installation before production. No credentials, images or networks are provisioned by the application.
 
 For offline isolation verification run `node scripts/test-repository-sandbox.mjs /path/to/docker` with a cached node:24-bookworm image. This probe uses temporary files, disables networking and replaces the provider with a Node assertion.

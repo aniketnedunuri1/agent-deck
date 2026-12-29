@@ -11,11 +11,34 @@ const execute=promisify(execFile);
 const encode=obj=>Buffer.from(JSON.stringify(obj)).toString("base64url");
 export const oid=value=>typeof value==="string" && /^[a-f0-9]{40}$/.test(value);
 
+// Only the worker supplies credentials. In multi-owner mode every owner
+// needs an explicit entry, even when the legacy installation is still set.
+function workerApps(env) {
+  if (env.DECK_GITHUB_APPS===undefined) return null;
+  const invalid=()=>new Error("Check the worker GitHub App configuration.");
+  let entries;
+  try { entries=JSON.parse(env.DECK_GITHUB_APPS); } catch { throw invalid(); }
+  if (!Array.isArray(entries) || !entries.length) throw invalid();
+  const apps=new Map();
+  for (const entry of entries) {
+    const {owner,client,installation,key}=entry ?? {};
+    if (typeof owner!=="string" || !/^[a-z0-9-]+$/i.test(owner) || apps.has(owner.toLowerCase()) ||
+        typeof client!=="string" || !client.trim() || typeof installation!=="string" || !/^[1-9][0-9]*$/.test(installation) ||
+        typeof key!=="string" || !path.isAbsolute(key) || path.resolve(key)!==key) throw invalid();
+    apps.set(owner.toLowerCase(),{client,installation,key});
+  }
+  return apps;
+}
+
 export async function github(repo,scope="read",env=process.env,request=fetch) {
-  approvedRepository(repo,env);
+  const approved=approvedRepository(repo,env);
   if (scope!=="read" && !(env.DECK_PUBLISH_REPOSITORIES || "").split(",").includes(String(repo.id)))
     throw Error("No publishing grant for this repository.");
-  const {DECK_APP_KEY:key,DECK_APP_CLIENT:client,DECK_APP_INSTALLATION:installation}=env;
+  const apps=workerApps(env);
+  const app=apps ? apps.get(approved.name.split("/")[0].toLowerCase()) :
+    {key:env.DECK_APP_KEY,client:env.DECK_APP_CLIENT,installation:env.DECK_APP_INSTALLATION};
+  if (!app) throw Error("Configure a GitHub App for this repository owner.");
+  const {key,client,installation}=app;
   if (!client || !/^\d+$/.test(installation) || !key || !path.isAbsolute(key)) throw Error("Configure the GitHub App on the worker.");
   const stat=await lstat(key);
   if (!stat.isFile() || stat.mode & 0o077 || stat.nlink!==1) throw Error("Use a private GitHub App key.");
@@ -83,7 +106,8 @@ export async function checkout(repo,id,{env=process.env,authorize=github,signal,
   if (!/^[a-f0-9-]{36}$/.test(id) || !Number.isSafeInteger(repo.id) || !path.isAbsolute(env.DECK_GIT_ROOT || ""))
     throw Error("Configure private repository storage.");
   const root=await directory(env.DECK_GIT_ROOT);
-  for (const other of [env.DECK_WORKSPACE,env.DECK_PROJECTS_DIR,env.DECK_RESIDENTS_DIR,env.DECK_APP_KEY].filter(Boolean))
+  const keys=Array.from(workerApps(env)?.values() ?? [],app=>app.key);
+  for (const other of [env.DECK_WORKSPACE,env.DECK_PROJECTS_DIR,env.DECK_RESIDENTS_DIR,env.DECK_APP_KEY,...keys].filter(Boolean))
     if (root===other || root.startsWith(other+"/") || other.startsWith(root+"/")) throw Error("Separate Git storage from credentials and projects.");
   const auth=await authorize(repo,"read",env);
   const cache=path.join(root,String(repo.id)+".git");

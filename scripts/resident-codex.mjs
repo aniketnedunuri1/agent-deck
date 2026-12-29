@@ -116,9 +116,11 @@ export function personalDefaults() {
   return {model, effort, servers:[...servers.keys()].sort(),...(mac && {mac:mac.id,desktop:desktop?.id})};
 }
 
+export const disableMotion = 'mcp_servers.motion={enabled=false,url="https://mcp.motion.dev"}';
+
 // --ignore-user-config leaves project layers eligible. Reject them before
 // launch even when a parent directory or a trusted project supplied one.
-export function checkCodexWorkspace(cwd, permissions) {
+export function checkCodexWorkspace(cwd, permissions, flags=[]) {
   const dir = realpathSync(/* turbopackIgnore: true */ cwd);
   let account;
   try { account = realpathSync(/* turbopackIgnore: true */ home()); }
@@ -129,9 +131,9 @@ export function checkCodexWorkspace(cwd, permissions) {
       let layer;
       try { layer = lstatSync(/* turbopackIgnore: true */ file, {throwIfNoEntry:false}); }
       catch { throw Error("Cannot inspect Codex workspace configuration. Check worker access to project and ancestor folders."); }
-      // The Deck checkout contains this one static, inert registry entry.
+      // Allow Deck’s static registry entry only when the runner disables it.
       // Reject other project settings, including parent layers and symlinks.
-      if (layer && permissions?.direct && current===dir && layer.isFile() && layer.size<128 &&
+      if (layer && flags.includes(disableMotion) && current===dir && layer.isFile() && layer.size<128 &&
           realpathSync(/* turbopackIgnore: true */ file)===file &&
           readFileSync(/* turbopackIgnore: true */ file,"utf8").trim()===
             '[mcp_servers.motion]\ntype = "http"\nurl = "https://mcp.motion.dev"') continue;

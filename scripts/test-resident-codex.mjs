@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { approvedReads, checkCodexWorkspace, personalDefaults, redactSecrets } from "./resident-codex.mjs";
 import { runTurn } from "./resident-provider.mjs";
+import { restricted } from "./resident-permissions.mjs";
 import { codexHelp } from "./fixtures/codex-help.mjs";
 
 function fixture(t) {
@@ -88,6 +89,37 @@ test("arbitrary new Codex profiles use a named folder sandbox for read and write
     assert.ok(fs.includes('":minimal"="read"') && !fs.includes('":root"'));
     if (process.platform==="darwin") assert.ok(fs.includes('"/private/tmp"="none"'));
   }
+});
+
+test("shared Codex reads and edits disable only the exact Deck Motion entry",async t=>{
+  const {folder,input}=fixture(t);
+  const file=path.join(folder,".codex/config.toml");
+  const motion='[mcp_servers.motion]\ntype = "http"\nurl = "https://mcp.motion.dev"\n';
+  mkdirSync(path.dirname(file));
+  writeFileSync(file,motion);
+  await assert.rejects(runTurn(input),/Project/);
+  input.sharedProject=true;
+  process.env.DECK_WORKSPACE=folder;
+  Object.assign(input.agent,{provider:"codex",runner:"exec"});
+  Object.assign(input.turn,{agent:"a",runner:"exec",local:0,status:"running"});
+  for (const files of ["read","write"]) {
+    input.agent.permissions=input.turn.permissions={...restricted,files};
+    const {args}=JSON.parse(await runTurn(input));
+    const index=args.indexOf('mcp_servers.motion={enabled=false,url="https://mcp.motion.dev"}');
+    assert.equal(args[index-1],"-c");
+  }
+  writeFileSync(file,motion+'command="unsafe"');
+  await assert.rejects(runTurn(input),/Project/);
+  const parent=path.join(folder,"../.codex/config.toml");
+  mkdirSync(path.dirname(parent));
+  writeFileSync(parent,motion);
+  writeFileSync(file,motion);
+  await assert.rejects(runTurn(input),/Project/);
+  rmSync(parent);
+  rmSync(file);
+  writeFileSync(path.join(folder,"target"),motion);
+  symlinkSync("../target",file);
+  await assert.rejects(runTurn(input),/Project/);
 });
 
 test("project layers, API credentials, stale grants, unsupported flags and parser diagnostics fail closed",async t=>{

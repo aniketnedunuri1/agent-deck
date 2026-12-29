@@ -131,6 +131,7 @@ export type Fact = {
 export type PRPreview = { repo: string; branch: string; base: string; tree: string | null; diff?: string };
 export type PRUpdate = Omit<PRPreview, "diff"> & { number: number };
 export type Turn = {
+  handoff?: "planner" | "implementation";
   imageCount?: number;
   repair?: boolean;
   verification?: { status: "passed" | "failed" | "blocked"; summary: string; output: string };
@@ -177,6 +178,7 @@ export type Delegation = {
 };
 export type SharedProject = { group?: string; repository?: Repository; projectId?: string; name: string; folder: string };
 export type Snapshot = Routing & {
+  autoForge?: boolean;
   defaultEdits?: boolean;
   projects?: SharedProject[];
   forge: ForgeRoute | null;

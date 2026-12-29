@@ -148,7 +148,7 @@ test("reviewed handoff preserves source and rejects stale changes, secrets and d
   const cloud=await checkout(repo,id,data);
   assert.equal(readFileSync(join(cloud.folder,"test.txt"),"utf8"),"approved");
   assert.equal(readFileSync(file,"utf8"),"approved");
-  await assert.rejects(runHandoff(prepare,options),/local or ignored/);
+  await assert.rejects(runHandoff(prepare,options),/overlap local/);
   writeFileSync(join(folder,".env"),"private");
   await assert.rejects(runHandoff(op,options),/Private/);
   const clean=join(root,"clean");
@@ -160,6 +160,56 @@ test("reviewed handoff preserves source and rejects stale changes, secrets and d
   await git("-C",clean,"commit","-am","local");
   await assert.rejects(runHandoff(prepare,back),/fast-forward/);
   assert.equal(readFileSync(join(clean,"test.txt"),"utf8"),"mine");
+});
+
+test("Mac return keeps unrelated edits, index, ignored and untracked files and protects incoming paths",async t=>{
+  const {runHandoff}=await import("./resident-handoff.mjs");
+  const data=await fixture(t);
+  const {root,repo,git,remote}=data;
+  const folder=join(root,"mac");
+  const mac=(...args)=>git("-C",folder,...args);
+  const write=(name,text)=>writeFileSync(join(folder,name),text);
+  const read=name=>readFileSync(join(folder,name),"utf8");
+  writeFileSync(join(root,".gitignore"),"*.cache\n");
+  await git("add",".gitignore");
+  await git("commit","-m","ignore caches");
+  await git("push",remote,"main");
+  await git("clone",remote,folder);
+  const options={...data,fixture:true,local:{folder,files:"write"}};
+  const op={repo,stage:"prepare",ref:"main"};
+  const before=await mac("rev-parse","HEAD");
+  write("test.txt","staged");
+  await mac("add","test.txt");
+  write("test.txt","local");
+  write("mine.cache","ignored");
+  write("notes","private");
+  await mac("config","merge.autoStash","true");
+  assert.equal((await runHandoff(op,options)).commit,before);
+  writeFileSync(join(root,"new.cache"),"published");
+  writeFileSync(join(root,"new.txt"),"published");
+  await git("add","-f","new.cache","new.txt");
+  await git("commit","-m","incoming");
+  await git("push",remote,"main");
+  for (const name of ["new.cache","new.txt"]) {
+    write(name,"mine");
+    await assert.rejects(runHandoff(op,options),/overlap local/);
+    assert.equal(read(name),"mine");
+    assert.equal(await mac("rev-parse","HEAD"),before);
+    rmSync(join(folder,name));
+  }
+  await assert.rejects(runHandoff(op,{...options,local:{folder,files:"read"}}),/fast-forward/);
+  assert.equal((await runHandoff(op,options)).commit,await git("rev-parse","HEAD"));
+  assert.equal(read("new.cache"),"published");
+  assert.equal(read("mine.cache"),"ignored");
+  assert.equal(read("notes"),"private");
+  assert.equal(read("test.txt"),"local");
+  assert.equal(await mac("show",":test.txt"),"staged");
+  rmSync(join(folder,"new.txt"));
+  writeFileSync(join(root,"new.txt"),"next");
+  await git("commit","-am","changed");
+  await git("push",remote,"main");
+  await assert.rejects(runHandoff(op,options),/overlap local/);
+  assert.equal(existsSync(join(folder,"new.txt")),false);
 });
 
 for (const mac of [true,false]) test("reviewed delivery from "+(mac?"Mac":"Cloud")+" checks scope, remote tip and uncertain push",async t=>{

@@ -73,6 +73,32 @@ export async function inspectChanges(task,op,auth,signal) {
   } finally { await rm(scratch,{force:true,recursive:true}); }
 }
 
+// Git can restore an unstaged deletion during a fast-forward. Check both
+// layers separately so a staged edit undone in the worktree is protected too.
+async function checkIncoming(git,folder,head,commit) {
+  const diff=(...args)=>git(["diff","--no-ext-diff","--no-textconv","--no-renames","--name-only","-z",...args,"--"]);
+  const paths=out=>out.split("\0").filter(Boolean);
+  const incoming=new Set(paths(await diff(head,commit)));
+  const conflict="Incoming changes overlap local files. Review conflicts on the Mac.";
+  for (const files of [await diff("--cached",head),await diff()])
+    ensure(!paths(files).some(file=>incoming.has(file)),conflict);
+
+  // Check additions directly, including ignored files and directories. Avoid
+  // enumerating unrelated ignored trees such as node_modules.
+  for (const file of paths(await diff("--diff-filter=A",head,commit))) {
+    let parent=folder;
+    const destination=path.join(folder,file);
+    for (const part of file.split("/")) {
+      parent=path.join(parent,part);
+      const stat=await lstat(parent).catch(error=>{
+        if (error.code!=="ENOENT") throw error;
+      });
+      if (!stat) break;
+      ensure(parent!==destination && stat.isDirectory(),conflict);
+    }
+  }
+}
+
 export async function runHandoff(op,options={}) {
   const {authorize=github,env=process.env,local,signal,check=()=>{}}=options;
   const {repo,stage}=op;
@@ -96,12 +122,13 @@ export async function runHandoff(op,options={}) {
     const commit=await fetchTip(task,repo,auth,op.ref,signal);
     ensure(!op.commit || commit===op.commit,"Published revision moved. Refresh the review.");
     const head=await git(["rev-parse","HEAD"]);
-    ensure(!(await git(["status","--porcelain","--untracked-files=all","--ignored"])),"Mac has local or ignored files. Review conflicts on the Mac.");
+    ensure(!(await git(["ls-files","--unmerged","-z"])),"Resolve unfinished conflicts on the Mac.");
     if (head!==commit) {
       ensure(local.files==="write" && (await git(["symbolic-ref","--short","HEAD"]))===repo.branch &&
         (await git(["merge-base",head,commit]))===head,"Mac cannot fast-forward. Keep its changes and review conflicts.");
+      await checkIncoming(git,task.folder,head,commit);
       check();
-      await git(["merge","--ff-only","--no-overwrite-ignore",commit]);
+      await git(["merge","--ff-only","--no-autostash","--no-overwrite-ignore",commit]);
     }
     ensure((await git(["rev-parse","HEAD"]))===commit,"Mac revision mismatch.");
     return {commit};

@@ -514,7 +514,7 @@ type ConversationProps = {
   save: Save; busy: boolean; onMission: Props["onMission"]; embedded?: boolean; back: () => void;
   visit: (thread: string, id: string, project?: string, turnId?: string) => void;
   history?: () => void; linkedTurn?: string; terminal: boolean; setTerminal: (value: boolean) => void;
-  draft: string; changeDraft: (value: string) => void;
+  draft: string; changeDraft: (value: string, destination?: string) => void;
 };
 
 function Conversation({ card, updated, refreshCard, embedded, history, terminal, setTerminal, data, current, task, choose, chooseProject, edit, save, busy, onMission, back, visit, linkedTurn, draft, changeDraft }: ConversationProps) {
@@ -702,6 +702,24 @@ function Conversation({ card, updated, refreshCard, embedded, history, terminal,
     }
     await submit(operation, lookup);
   }
+  const here = active.some(t => t.taskId === task.id);
+  const others = active.filter(t => t.status === "running" && t.taskId !== task.id && data.tasks.some(k => k.id === t.taskId));
+  const parallel = agent && !helpers.has(task.id) && !activity && (here || others.length > 0) &&
+    <div className="flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
+      {others.map(t => <button key={t.id} type="button" disabled={busy} onClick={() => choose(t.taskId)}
+        className="block w-full truncate py-1 text-left hover:underline">
+        Running · {data.tasks.find(k => k.id === t.taskId)?.title} · {t.activity.trim().split("\n").at(-1)?.replace(/^\d\d:\d\d:\d\d UTC\s+/, "") || "Starting…"}
+      </button>)}
+      {here && <>
+        <span>Follow-ups wait here. Separate tasks can run together when capacity and access allow.</span>
+        <Button type="button" size="sm" variant="ghost" disabled={busy || unavailable || !canSend(task)}
+          onClick={() => {
+            const title = "Task " + (data.tasks.length + 1) + " · " + new Date().toLocaleTimeString();
+            void save({ action: "newTask", thread: current.id, generalId: data.tasks[0].id, title, objective: "" },
+              id => changeDraft(draft, id));
+          }}><Plus />{draft.trim() ? "Move draft to new task" : "New parallel task"}</Button>
+      </>}
+    </div>;
   const writeReview = review && <WriteReview localHost={localHost} sharedName={sharedName} review={review} busy={busy} cancel={() => setReview(undefined)}
       trustAgent={!review.operation.permissions.mac && agent?.runner === "native" && permissions.files === "write" && data.personal &&
         !helpers.has(review.task.id) && review.operation.runner === "native" ? agent.name : undefined}
@@ -719,7 +737,7 @@ function Conversation({ card, updated, refreshCard, embedded, history, terminal,
       messages.push({kind:"user", text:"[image]\n".repeat(turn.imageCount ?? 0)+turn.prompt, ts:turn.createdAt});
       if (turn.answer) messages.push({kind:"assistant", text:turn.answer});
       if (turn.status !== "completed") messages.push({kind:"assistant", text:turn.error ||
-        ({ running:turn.activity || "Working…", queued:waiting || "Queued…", failed:"Run failed.", stopped:"Stopped." })[turn.status]});
+        ({ running:turn.activity.trim().split("\n").at(-1)?.replace(/^\d\d:\d\d:\d\d UTC\s+/, "") || "Working…", queued:waiting || "Queued…", failed:"Run failed.", stopped:"Stopped." })[turn.status]});
     }
     const session: ClientSession = {
       key: task.id, title: card?.key === task.id ? card.title : data.tasks[0]?.id === task.id ? agent.name : task.title,
@@ -732,7 +750,7 @@ function Conversation({ card, updated, refreshCard, embedded, history, terminal,
       <SessionDetail key={task.id} session={session} home="" now={updated ?? session.updatedAt}
         onClose={back} onRead={() => {}} onChanged={() => refreshCard?.()}
         shared={{
-          checkoutStatus, delivery, hostChoice, localHost, messages, draft, changeDraft, send: (images,onSent) => void send(false,images,onSent),
+          parallel, checkoutStatus, delivery, hostChoice, localHost, messages, draft, changeDraft, send: (images,onSent) => void send(false,images,onSent),
           closeSession: async () => { await changeCard(task.id,"close"); refreshCard?.(); back(); },
           resume: async () => { await changeCard(task.id,"restore"); refreshCard?.(); }, busy: busy || unavailable || !canSend(task) || !!planChild,
           warning: hold || preview.warning || (!canSend(task) ? "Open the run log to manage control of this chat." : undefined),
@@ -907,6 +925,7 @@ function Conversation({ card, updated, refreshCard, embedded, history, terminal,
       </p>}
       {runner === "native" && <NativeSession key={task.id} task={task} data={data} busy={busy || unavailable || !canSend(task)} save={save}
         pending={active.some(turn => turn.taskId === task.id)} />}
+      {parallel}
       <RouteBar task={task} codex={members.some(member => member.provider === "codex")} preview={preview}
         save={save} busy={busy || unavailable || !canSend(task)} lookup={() => void send(true)} />
       <form className="@container rounded-xl border focus-within:border-ring" onSubmit={e => { e.preventDefault(); void send(); }}>
@@ -1077,7 +1096,7 @@ export function Residents({ cards, updated, embedded, shared, roster = [], refre
     return () => clearInterval(timer);
   }, [mine, revision, taskId, thread, controlledProject]);
 
-  const save: Save = async operation => {
+  const save: Save = async (operation, onCreated) => {
     if (busy) return false;
     setBusy(true);
     try {
@@ -1088,7 +1107,7 @@ export function Residents({ cards, updated, embedded, shared, roster = [], refre
       if (operation.action === "chat") { select(result.id, undefined, operation.project); refreshRoster?.(); }
       if (operation.action === "create" || operation.action === "group") select(result.id, undefined, operation.action==="create" && shared ? operation.profile.folder : undefined);
       if (["organizeTask", "newTask", "checkpoint", "send", "retry", "coordinate", "chooseHost", "handoff", "disconnectRepository"].includes(operation.action)) refreshRoster?.();
-      if (operation.action === "newTask") choose(operation.generalId, result.id);
+      if (operation.action === "newTask") { onCreated?.(result.id); choose(operation.generalId, result.id); }
       if (operation.action === "settings") {
         configure(false);
         update(prev => prev && { ...prev, data: { ...prev.data, settings: operation.settings } });
@@ -1195,11 +1214,12 @@ export function Residents({ cards, updated, embedded, shared, roster = [], refre
         current={current} chooseProject={folder => { if (shared) selectFolder(folder); setLinkedTurn(undefined); setProject(folder); }} data={snapshot.data} task={task} choose={id => choose(general.id, id)}
         edit={(tab, jump) => edit({ group: false, agent: current as Resident, project: snapshot.data.project, tab, jump })} save={save} busy={busy}
         onMission={onMission && ((text, folder) => onMission(text, snapshot.data.project ?? folder))} visit={select} linkedTurn={linkedTurn} back={embedded ? onClose : () => select("")} draft={drafts[task.id] || ""}
-        changeDraft={value => {
+        changeDraft={(value, destination) => {
+          const patch = destination ? { [task.id]: "", [destination]: value } : { [task.id]: value };
           if (shared) {
-            sharedDrafts = {...sharedDrafts, [task.id]:value};
+            sharedDrafts = {...sharedDrafts, ...patch};
             setDrafts(sharedDrafts);
-          } else setDrafts(old => ({ ...old, [task.id]: value }));
+          } else setDrafts(old => ({ ...old, ...patch }));
         }} />
         : <section className="p-4"><Button variant="ghost" onClick={embedded ? onClose : () => select("")}><ArrowLeft />{embedded ? "Back to sessions" : "All agents"}</Button>
           {!error && <Skeleton className="mt-4 h-12 w-52" />}</section>

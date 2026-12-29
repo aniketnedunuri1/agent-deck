@@ -1,6 +1,6 @@
 # Persistent agents • implementation plan and handoff
 
-Updated 2026-12-27. Aniket is the primary operator. Optimize for his existing Codex CLI workflow. Preserve other providers and keep the desktop session manager, Team tasks and Missions working independently.
+Updated 2026-12-29. Aniket is the primary operator. Optimize for his existing Codex CLI workflow. Preserve other providers and keep the desktop session manager, Team tasks and Missions working independently.
 
 ## Decisions
 
@@ -14,10 +14,14 @@ Updated 2026-12-27. Aniket is the primary operator. Optimize for his existing Co
 Steps 1–5 are the scope of [PR #11](https://github.com/aniketnedunuri1/agent-deck/pull/11). See [next steps](#next-steps) for the follow-up roadmap and [AGENTS.md](../../AGENTS.md) for delivery instructions.
 
 1. **Runtime defaults and provider policy.** Default new installations to Codex with CLI-only enabled. Allow changing the default CLI and model per host, plus overrides per agent. Enforce restrictions in the worker for direct messages, groups, retries and schedules. Changing preferences must preserve history and never reroute queued work silently. Check the current Codex flags before assuming the user's config is honored. Explicitly distinguish an idle worker from one that cannot start.
-2. **Capacity and usage.** Allow ten independent read-only Codex tasks on a capable host, including a shared cloud checkout. Keep a per-host ceiling and resource checks, preserve one active turn per agent and ordered group replies. Keep writes isolated in Mission worktrees. Make daily limits optional with explicit opt-in. Test ten tasks under load, low memory, cancellation, pause, quota exhaustion and recovery. Never multiply workers by opening more tabs.
+2. **Capacity and usage.** Allow ten independent read-only Codex tasks on a capable host, including a shared cloud checkout. Keep a per-host ceiling and resource checks, preserve one active turn per task and ordered group replies. Keep writes isolated in Mission worktrees. Make daily limits optional with explicit opt-in. Test ten tasks under load, low memory, cancellation, pause, quota exhaustion and recovery. Never multiply workers by opening more tabs.
 3. **Task continuity and memory.** Add durable task IDs, progress, evidence, pending decisions and next actions. Retain a source for extracted facts, support correcting and deleting them, scope by project and agent, keep private notes out of groups. Verify follow-ups beyond 30 turns, interrupted jobs and changing models. Add optional task-specific CLI resume only after verifying that permissions and context remain scoped. A resumable session should always have a portable checkpoint.
 4. **Automatic routing.** Start with explicit rules, capability checks and per-task reasoning settings supported by the installed CLI. Use direct lookups for status. Show the chosen runtime, model and reason, with manual override. Evaluate on actual tasks for quality, duration and quota. Require explicit permission for provider changes and sensitive actions. Avoid adding an inference call to every message just to choose a model.
 5. **Cloud and delegation.** Supervise both services on a chosen private host with persistent disk. Add host selection, authenticated outbound workers, workspace isolation, live progress and bounded delegation. Keep approval before writes. Verify sleep, reboot, network loss, independent jobs, revoked access and duplicate delivery. A cloud preview is not a live deployment.
+
+## Parallel tasks and live progress · 2026-12-29
+
+The composer can move an unsent text draft into a separate task while the original keeps running. Review the new task’s host and permissions before sending. The worker reports operation categories and elapsed time during quiet periods. Direct local Native sessions request brief commentary and display filtered updates in chat. Restart the web service and workers together. The full simulated suite, TypeScript, targeted lint and production build passed. No live provider calls or deployment.
 
 ## Next steps
 
@@ -290,7 +294,7 @@ Review fixed a stale lease check at dispatch and removed generated delegation br
 
 Steps 1–5 are implemented in source. Open **Persistent agents → Runtime settings**. Fresh workspaces default to Codex and CLI only. Existing API agents retain prior access on upgrade. Server checks apply to profile saves, sends, groups, retries and schedules, with a second check at worker claim. Settings persist in SQLite. Step 5.5 adds the supported personal defaults described above.
 
-The worker checks memory before each batch and starts at most two runs per second. A shared SQLite startup reservation and worker lease prevent extra tabs from increasing capacity. Local native tasks can run concurrently. Other runs keep the agent-wide lock and rooms preserve reply order. Recognized quota failures hold queued work for that provider across restarts. The failed attempt still requires manual retry. The ceiling applies to one installation’s database. See the [operations guide](README.md#turn-lifecycle) for thresholds and recovery.
+The worker checks memory before each batch and starts at most two runs per second. A shared SQLite startup reservation and worker lease prevent extra tabs from increasing capacity. Direct tasks can overlap for one agent when read-only or appropriately isolated. Same-task follow-ups, room replies, routines and generic helpers retain ordering. See [Turn lifecycle](README.md#turn-lifecycle) for workspace limits. Recognized quota failures hold queued work for that provider across restarts. The failed attempt still requires manual retry. The ceiling applies to one installation’s database. See the [operations guide](README.md#turn-lifecycle) for thresholds and recovery.
 
 Step 2 verification used isolated data and simulated providers. The [load test](../../scripts/test-resident-load.mjs) held ten fake Codex processes in a single cloud checkout, cancelled one and admitted an eleventh. Runtime tests cover low memory, pauses, retries, daily limits, provider recovery, upgrade compatibility and worker contention. The full test suite, TypeScript, targeted ESLint, production build and desktop and mobile cloud-preview browser checks passed. No paid calls, live deployment or Mac app replacement. Restart older workers when upgrading.
 

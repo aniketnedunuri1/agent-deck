@@ -1214,8 +1214,18 @@ function schedule(db, now) {
 }
 
 // Cloud edits lock one project while the turn runs. Local edits use task trees.
-// Parallelism is opt-in via Native direct tasks. A room, routine,
-// generic helper or classic CLI turn still uses the original agent-wide lock.
+// Keep follow-ups ordered. Classic direct tasks have private histories too,
+// but only overlap writes where the shared workspace lock permits isolation.
+function conflicts(other) {
+  return `(${other}.taskId=t.taskId OR (
+    (${other}.runner!='native' OR t.runner!='native') AND NOT (
+      t.thread=t.agent AND ${other}.thread=${other}.agent
+      AND t.source='user' AND ${other}.source='user'
+      AND NOT EXISTS (SELECT 1 FROM delegations d WHERE d.childTaskId IN (t.taskId,${other}.taskId))
+      AND (${Number(!!shared)} OR (json_extract(t.permissions,'$.files')='read'
+        AND json_extract(${other}.permissions,'$.files')='read'))
+    )))`;
+}
 function candidate(db, now, host={device:"cloud"}) {
   return db.prepare(`${dispatchable} SELECT t.id AS job,t.taskId,t.thread,t.agent,t.provider,t.model,t.prompt,t.effort,t.source,t.permissions,t.profileModel,t.runner,t.accountKey,t.writeGrant,t.routeContext,t.accessRevision,a.* FROM eligible t JOIN agents a ON t.agent=a.id
     WHERE a.paused=0 ${shared ? eligibleHost : ""}
@@ -1232,15 +1242,15 @@ function candidate(db, now, host={device:"cloud"}) {
       OR a.attempts < json_extract(a.profile,'$.dailyLimit'))
     AND NOT EXISTS (SELECT 1 FROM providerLimits l WHERE l.provider=t.provider AND l.untilMs>?)
     AND NOT EXISTS (SELECT 1 FROM turns r WHERE r.status='running' AND r.agent=t.agent
-      AND (r.runner!='native' OR t.runner!='native' OR r.taskId=t.taskId))
+      AND ${conflicts("r")})
     AND NOT EXISTS (SELECT 1 FROM turns r WHERE r.thread=t.thread AND r.status='running'
-                    AND (r.runner!='native' OR t.runner!='native' OR r.taskId=t.taskId))
+                    AND ${conflicts("r")})
     AND NOT EXISTS (SELECT 1 FROM eligible p WHERE p.thread=t.thread AND p.position<t.position
                     ${shared && enabled() ? `AND NOT (p.thread=p.agent AND t.thread=t.agent
                       AND p.source='user' AND t.source='user' AND EXISTS (
                         SELECT 1 FROM turn_routes prev JOIN turn_routes curr ON curr.turnId=t.id
                         WHERE prev.turnId=p.id AND prev.device<>curr.device AND prev.projectId<>curr.projectId))` : ""}
-                    AND (p.runner!='native' OR t.runner!='native' OR p.taskId=t.taskId))
+                    AND ${conflicts("p")})
     ORDER BY t.position LIMIT 1`).get(now,...(shared ? [host.device,JSON.stringify(host.capabilities ?? [])] : []),Number(!!shared),day(now),now);
 }
 

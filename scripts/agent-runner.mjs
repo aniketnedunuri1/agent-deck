@@ -37,6 +37,13 @@ export function commandKind(command) {
   return /^(?:cat|less|head|tail|ls|pwd|wc|stat|sed|awk|tree|git\s+(?:status|diff|show|log|ls-files))\b/.test(primary) ? "reading" : "terminal";
 }
 
+// Fixed labels only. Commands, tool arguments and model reasoning stay private.
+export function workLabel(kind, operation) {
+  if (operation === "search" || kind === "search") return "Searching for relevant files and text";
+  return ({reading:"Reading files and reviewing changes", editing:"Editing workspace files",
+    testing:"Running tests or checks", terminal:"Running a workspace command"})[kind] || "Working";
+}
+
 function toolKind(name, input) {
   const tool = typeof name === "string" ? name.toLowerCase().split(/__|\./).at(-1) : "";
   if (/^(bash|exec_command|shell|shell_command)$/.test(tool)) return commandKind(input?.command ?? input?.cmd);

@@ -1,6 +1,6 @@
 # Persistent agents
 
-A local Codex agent can now work across [approved projects](#multiple-projects) with separate tasks and history. Choose [Native session](#codex-sessions) for parallel tasks and resumable Codex threads. With a compatible personal Codex profile, new local Codex agents default to Native session and offer [Mac access](#mac-access). See [Tools & Permissions](#tools--permissions) for the limits of personal configuration and MCP access.
+A local Codex agent can now work across [approved projects](#multiple-projects) with separate tasks and history. Choose [Native session](#codex-sessions) for resumable Codex threads. With a compatible personal Codex profile, new local Codex agents default to Native session and offer [Mac access](#mac-access). See [Tools & Permissions](#tools--permissions) for the limits of personal configuration and MCP access.
 
 **Learning the architecture?** Start with the [one-page system map](system-map.png), then open the [interactive field guide](field-guide.html) in a browser or read the [11-page PDF](field-guide.pdf). Follow a request through the worker, try the concurrency simulator and practice six interview questions. The examples run offline without model calls.
 
@@ -417,7 +417,11 @@ Check that the sidebar reports **Outbound worker** and **Worker online**, that a
 
 ![Direct messages, ordered group replies and interval routines flow through the worker queue to completed, failed or stopped attempts](lifecycle.png)
 
-Up to ten independent read-only turns can run together, even in a shared cloud checkout. Independent Native session tasks can run in parallel for one agent, even in the same project. Each task runs in order. Fresh CLI, groups, generic helpers and routines still occupy the whole agent for each turn. A paused, capped or quota-limited member can hold later room replies until its turn runs or you stop it. Approved local Codex edits run in task-specific worktrees within the same host limits.
+Up to ten independent read-only turns can run together, even in a shared cloud checkout. While a direct request runs, choose **New parallel task** or **Move draft to new task**, check the host and permissions, then send. Each task has its own conversation. Normal follow-ups wait for the current task. Click a running task above the composer to return to it.
+
+Direct read-only tasks can overlap on one agent. Native sessions can also edit separate task worktrees concurrently. Shared project edits wait for exclusive access unless the worker has isolated repository checkouts. Groups, generic helpers and routines retain their ordering rules. A paused, capped or quota-limited member can hold later room replies until its turn runs or you stop it. Approved local Codex edits run in task-specific worktrees within the same host limits.
+
+The live status shows reported work such as searches, edits and checks. Local Native Codex can also show filtered commentary. During quiet periods the activity log shows elapsed time. This confirms the worker is waiting and does not imply a step succeeded.
 
 Opening more tabs does not increase capacity. The web service coordinates worker startup in SQLite and a single worker holds the lease for this database. Separate installations do not share a counter. On macOS the worker starts up to two runs per second at normal pressure and one per second at elevated pressure. Multiple runs can overlap up to the configured limit. Critical pressure pauses new starts until pressure drops. Leave queued requests in place to resume automatically. On other hosts, or if pressure information is unavailable, it reserves 512 MiB and budgets another 256 MiB of available memory per new launch in the batch. These estimates cannot guarantee peak usage. Active turns continue during a hold, and the worker checks again automatically.
 

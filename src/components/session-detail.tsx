@@ -75,7 +75,7 @@ export function SessionDetail({
   onRead,
 }: {
   shared?: {
-    checkoutStatus?: React.ReactNode; delivery?: React.ReactNode; hostChoice?: React.ReactNode; localHost?: boolean; messages: ChatItem[]; draft: string; changeDraft: (value: string) => void;
+    parallel?: React.ReactNode; checkoutStatus?: React.ReactNode; delivery?: React.ReactNode; hostChoice?: React.ReactNode; localHost?: boolean; messages: ChatItem[]; draft: string; changeDraft: (value: string) => void;
     busy: boolean; send: (images?: string[], onSent?: () => void) => void;
     closeSession: () => Promise<void>; resume: () => Promise<void>; interrupt?: () => void; openTools: () => void;
     rename: (name: string) => Promise<void>; warning?: string;
@@ -466,6 +466,7 @@ export function SessionDetail({
 
       {(s.live || canResume) && (
         <div className="shrink-0 border-t p-3">
+          {!attachments.length && shared?.parallel}
           {shared?.warning && <p role="status" className="mb-2 text-xs text-muted-foreground">{shared.warning}</p>}
           {!shared && s.live && !s.terminalId && <LinkTerminal session={s} onLinked={onChanged} />}
           <div className="rounded-lg border bg-background focus-within:ring-2 focus-within:ring-ring/30">

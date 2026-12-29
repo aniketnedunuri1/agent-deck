@@ -8,9 +8,18 @@ export async function executeTurn(work, controller, runTurn, now, report) {
   const started = now();
   const timeout = setTimeout(() => controller.abort(Error("Time limit exceeded (15 min).")), 15 * 60_000);
   const result = {answer:"", error:"", inputTokens:null, outputTokens:null};
+  let lastEvent = started;
+  const heartbeat = setInterval(() => {
+    const time = now();
+    if (!signal.aborted && time - lastEvent >= 30_000) {
+      report(new Date(time).toISOString().slice(11,19) + " UTC  Still running · " +
+        Math.floor((time - started) / 1000) + "s elapsed · waiting for the next update");
+    }
+  }, 30_000);
   function onActivity(message) {
     if (signal.aborted || typeof message !== "string") return;
-    const stamp = new Date(now()).toISOString().slice(11,19);
+    lastEvent = now();
+    const stamp = new Date(lastEvent).toISOString().slice(11,19);
     report(stamp + " UTC  " + message.slice(0,100));
   }
   function onUsage(usage) {
@@ -30,6 +39,7 @@ export async function executeTurn(work, controller, runTurn, now, report) {
     }
     result.error = String(signal.reason?.message || error?.message || "").trim().slice(0,2000) || "Provider failed.";
   } finally {
+    clearInterval(heartbeat);
     clearTimeout(timeout);
   }
   return {...result, durationMs:Math.max(0,now()-started)};

@@ -3,7 +3,7 @@
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { realpathSync } from "node:fs";
-import { commandKind, ProviderLimitError } from "./agent-runner.mjs";
+import { commandKind, workLabel, ProviderLimitError } from "./agent-runner.mjs";
 import { prepareSkills } from "./resident-skills.mjs";
 import { taskCheckpoint } from "./resident-checkpoint.mjs";
 import { desktopProfileFor, redactSecrets, taskPermissions, macPermissions } from "./resident-codex.mjs";
@@ -197,7 +197,7 @@ function itemActivity(item,completed,onActivity,onTest,cwd) {
   switch (item?.type) {
     case "mcpToolCall": onActivity(completed ? "Tool finished" : "Using a tool"); break;
     case "contextCompaction": onActivity(completed ? "Context compacted" : "Compacting context"); break;
-    case "reasoning": if (!completed) onActivity("Thinking"); break;
+    case "webSearch": if (!completed) onActivity("Searching the web"); break;
     case "fileChange": if (!completed) onActivity("Editing files"); break;
     case "commandExecution":
       if (commandKind(item.command)==="testing") {
@@ -209,7 +209,7 @@ function itemActivity(item,completed,onActivity,onTest,cwd) {
           onActivity(suite ? `Tests ${passed ? "passed" : "failed"} (exit ${item.exitCode})` :
             `Check finished (exit ${item.exitCode}) · Not a delivery test`);
         } else onActivity(suite ? "Checking tests" : "Running a check");
-      } else if (!completed) onActivity("Inspecting workspace");
+      } else if (!completed) onActivity(item.command==="git status" ? "Inspecting workspace · checking Git status" : workLabel(commandKind(item.command)));
       break;
   }
 }

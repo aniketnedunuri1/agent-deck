@@ -67,7 +67,7 @@ test("checkpoints and sourced facts survive the 30-turn window and a model chang
 
   for (let i=1;i<=31;i++) send("check " + i,id);
   send("unrelated");
-  const general = (await drain()).at(-1);
+  const general = (await drain()).find(call => call.turn.prompt === "unrelated");
   assert.equal(general.task.id,tasks[0].id);
   assert.deepEqual(general.history,[]);
   edit({model:"second"});

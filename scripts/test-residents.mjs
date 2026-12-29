@@ -553,3 +553,32 @@ test("follow-ups keep negative delivery instructions separate from requests to d
   assert.ok(follow("Do not commit. Push the branch.").blocked);
   assert.ok(follow("Don't deploy","Merge the PR").blocked);
 });
+
+test("one agent can finish another task while a follow-up waits for its own history", async()=>{
+  const {create,send,mutate,snapshot,run}=await fixture();
+  const thread=create();
+  const other=mutate({action:"newTask",thread,title:"Second",objective:""});
+  const gate=Promise.withResolvers();
+  const histories=new Map();
+  send(thread,"first");
+  await run(async({turn,history,onActivity})=>{
+    histories.set(turn.prompt,history.map(row=>row.prompt));
+    if (turn.prompt==="first") {
+      onActivity("Reading files");
+      await gate.promise;
+    }
+    return "done";
+  },async()=>{
+    try {
+      await waitFor(()=>histories.has("first"));
+      send(thread,"follow up");
+      mutate({action:"send",thread,taskId:other,prompt:"second",requestId:randomUUID()});
+      await waitFor(()=>snapshot(thread).turns.some(t=>t.taskId===other && t.status==="completed"));
+      assert.deepEqual(histories.get("second"),[]);
+      assert.equal(histories.has("follow up"),false);
+      assert.match(snapshot(thread).turns.find(t=>t.prompt==="first").activity,/Reading files/);
+    } finally { gate.resolve(); }
+    await waitFor(()=>histories.has("follow up"));
+    assert.deepEqual(histories.get("follow up"),["first"]);
+  });
+});

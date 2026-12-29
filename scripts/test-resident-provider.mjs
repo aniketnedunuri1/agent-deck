@@ -245,3 +245,28 @@ test("private cloud only accepts the configured login and origin, preview only l
   delete headers["tailscale-user-login"];
   assert.ok(ok({host:"localhost:4329",origin:"http://localhost:4329"}));
 });
+
+test("CLI updates distinguish searches and edits without exposing arguments or reasoning", async()=>{
+  const {agentStream,workLabel}=await import("./agent-runner.mjs");
+  const lines=[];
+  const decode=agentStream("codex",{onActivity:(kind,op)=>lines.push(workLabel(kind,op))});
+  for (const item of [{type:"reasoning",text:"private"},{type:"command_execution",command:"rg private"},
+      {type:"file_change",changes:["private"]},{type:"command_execution",command:"npm test"}]) {
+    decode(JSON.stringify({type:"item.started",item})+"\n");
+  }
+  assert.deepEqual(lines,["Searching for relevant files and text","Editing workspace files","Running tests or checks"]);
+});
+
+test("quiet runs report elapsed time and stop updating after completion", async t=>{
+  const {executeTurn}=await import("./resident-execution.mjs");
+  t.mock.timers.enable({apis:["Date","setInterval"],now:0});
+  const events=[];
+  await executeTurn({},new AbortController(),async({onActivity})=>{
+    onActivity("Reading files");
+    t.mock.timers.tick(30000);
+    return "done";
+  },Date.now,line=>events.push(line));
+  t.mock.timers.tick(60000);
+  assert.equal(events.length,2);
+  assert.match(events[1],/30s elapsed/);
+});

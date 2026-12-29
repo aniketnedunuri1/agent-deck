@@ -246,6 +246,27 @@ try {
     }),"Folder access dialog must fit inside the viewport");
     assert.ok(await page.evaluate(()=>document.body.scrollWidth<=innerWidth));
     assert.deepEqual(errors,[]);
+    await page.keyboard.press("Escape");
+    const running={...turn,status:"running",error:"",answer:"",verification:null,
+      activity:"12:00:00 UTC  Reading files",trace:"12:00:00 UTC  Codex  Checking the routing rules."};
+    const tasks=[task];
+    await page.route("**/api/residents*",route=>{
+      const req=route.request();
+      if (req.method()==="POST") {
+        const op=req.postDataJSON();
+        assert.equal(op.action,"newTask");
+        tasks.push({...task,title:op.title,id:"parallel"});
+        return route.fulfill({json:{id:"parallel"}});
+      }
+      if (new URL(req.url()).searchParams.has("view")) return route.fallback();
+      return route.fulfill({json:{...data,turns:[running],tasks}});
+    });
+    await page.getByText("Checking the routing rules.",{exact:true}).waitFor();
+    await button("Move draft to new task").click();
+    await page.getByRole("button",{name:/Running · General · Reading files/}).waitFor();
+    assert.match(await page.getByLabel("Message",{exact:true}).inputValue(),/fix/);
+    assert.equal(tasks.length,2);
+    assert.deepEqual(errors,[]);
     console.log("Forge chat and folder controls passed at",width);
     await page.close();
   }

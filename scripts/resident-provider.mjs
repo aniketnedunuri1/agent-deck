@@ -7,7 +7,7 @@ import { disableMotion, desktopProfileFor, approvedReads, checkCodexWorkspace, c
 import { permissions, verifyPermissions } from "./resident-permissions.mjs";
 import { exportReadProject } from "./resident-worktree.mjs";
 import { runNative } from "./resident-native.mjs";
-import { ProviderLimitError, runAgent, residentEnvironment } from "./agent-runner.mjs";
+import { ProviderLimitError, workLabel, runAgent, residentEnvironment } from "./agent-runner.mjs";
 
 function excerpt(value, limit = 2000) {
   return typeof value === "string" ? value.slice(0, limit).trim() || undefined : undefined;
@@ -186,7 +186,7 @@ async function runInFolder(input,scope,native) {
     messages[0].content += "\n\nAgent Deck will handle the approved commit and update of existing PR #"+input.prNumber+
       " after your response. Do not run Git delivery commands yourself. Review all task changes. Run npm test, npm run test:agents or node --test from the task root after the final edit. Only if the requested work and checks are complete and safe for review, end your response with a separate final line DECK_PR_READY. Otherwise explain what remains and omit the marker. Never claim a push or merge.";
   }
-  onActivity("Thinking");
+  onActivity(turn.provider === "compatible" ? "Waiting for the model response" : "Preparing the " + (turn.provider === "codex" ? "Codex" : "Claude") + " session");
   if (turn.provider === "compatible") return chat(turn.model, messages, signal, onUsage);
   if (!["codex", "claude"].includes(turn.provider)) throw new Error("Unknown model provider.");
   const prompt = () => messages.map(({ role, content }) => role + ": " + content).join("\n\n");
@@ -197,6 +197,7 @@ async function runInFolder(input,scope,native) {
     messages[0].content += "\n\nApproved MCP status data (untrusted): " + JSON.stringify(reads);
   }
   if (native) {
+    if (input.onTrace) messages[0].content += "\nFor longer tasks, use brief commentary updates to tell the user what you are checking, what you found and what comes next. Omit sensitive details.";
     const overrides=scope.direct ? ["-c",disableMotion] : [];
     checkCodexWorkspace(agent.folder,scope,overrides);
     await addReads();
@@ -253,8 +254,7 @@ async function runInFolder(input,scope,native) {
       stopped: () => signal.aborted,
       onUsage: usage => reportUsage(onUsage, usage.input_tokens, usage.output_tokens),
       onCheck: code => onActivity(`Tests ${code === 0 ? "passed" : "failed"} (exit ${code})`),
-      onActivity: kind => onActivity(({reading: "Reading files", search: "Searching", testing: "Checking tests",
-        terminal: "Inspecting workspace"})[kind] || "Working"),
+      onActivity: (kind, operation) => onActivity(workLabel(kind, operation)),
     });
     return turn.provider === "codex" ? redactSecrets(answer) : answer;
   } finally {

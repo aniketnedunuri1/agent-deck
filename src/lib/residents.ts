@@ -241,4 +241,4 @@ export type Action =
   | { action: "retry"; accessRevision?: number; controlRevision?: number; id: string; runner: Runner; permissions: Permissions; writeGrant?: string; writeApproval?: WriteApproval }
   | { action: "pause" | "resume" | "stop"; id: string };
 
-export type Save = (operation: Action) => Promise<boolean>;
+export type Save = (operation: Action, onCreated?: (id: string) => void) => Promise<boolean>;

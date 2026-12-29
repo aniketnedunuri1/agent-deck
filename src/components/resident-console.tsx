@@ -9,9 +9,13 @@ export function Pulse() {
 }
 
 export function LiveStep({ turn, open }: { turn: Turn; open: () => void }) {
-  const latest = (turn.trace && turn.activity.endsWith("Inspecting workspace") ? turn.trace : turn.activity).trim().split("\n").at(-1)?.replace(/^\d\d:\d\d:\d\d UTC\s+/, "");
+  const latest = (turn.trace || turn.activity).trim().split("\n").at(-1)?.replace(/^\d\d:\d\d:\d\d UTC\s+/, "");
+  const update = turn.trace?.split("\n").findLast(line => line.includes(" UTC  Codex  "))?.split(" UTC  Codex  ")[1];
   return <button className="flex w-full cursor-pointer items-center gap-3 rounded-lg border bg-muted/30 px-3 py-2.5 text-left text-xs hover:bg-muted" onClick={open}>
-    <Pulse /><span className="min-w-0 flex-1 truncate" role="status">{latest || "Starting…"}</span>
+    <Pulse /><span className="min-w-0 flex-1" role="status">
+      {update && <span className="block wrap-anywhere">{update}</span>}
+      {(!update || latest !== "Codex  " + update) && <span className="block truncate">{latest || "Starting…"}</span>}
+    </span>
     <Terminal className="size-3.5" /><span>View log</span>
   </button>;
 }

@@ -198,7 +198,12 @@ test("Mac return keeps unrelated edits, index, ignored and untracked files and p
     rmSync(join(folder,name));
   }
   await assert.rejects(runHandoff(op,{...options,local:{folder,files:"read"}}),/fast-forward/);
+  await mac("switch","--detach");
+  await assert.rejects(runHandoff(op,options),/fast-forward/);
+  await mac("switch","-c","feature/local");
   assert.equal((await runHandoff(op,options)).commit,await git("rev-parse","HEAD"));
+  assert.equal(await mac("branch","--show-current"),"feature/local");
+  assert.equal(await mac("rev-parse","main"),before);
   assert.equal(read("new.cache"),"published");
   assert.equal(read("mine.cache"),"ignored");
   assert.equal(read("notes"),"private");

@@ -124,9 +124,12 @@ export async function runHandoff(op,options={}) {
     const head=await git(["rev-parse","HEAD"]);
     ensure(!(await git(["ls-files","--unmerged","-z"])),"Resolve unfinished conflicts on the Mac.");
     if (head!==commit) {
-      ensure(local.files==="write" && (await git(["symbolic-ref","--short","HEAD"]))===repo.branch &&
+      const branch=await git(["rev-parse","--symbolic-full-name","HEAD"]);
+      ensure(local.files==="write" && branch.startsWith("refs/heads/") &&
         (await git(["merge-base",head,commit]))===head,"Mac cannot fast-forward. Keep its changes and review conflicts.");
       await checkIncoming(git,task.folder,head,commit);
+      ensure(await git(["rev-parse","--symbolic-full-name","HEAD"])===branch && await git(["rev-parse","HEAD"])===head,
+        "Mac branch changed during review. Retry the handoff.");
       check();
       await git(["merge","--ff-only","--no-autostash","--no-overwrite-ignore",commit]);
     }

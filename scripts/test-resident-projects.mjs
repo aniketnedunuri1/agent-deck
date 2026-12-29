@@ -58,9 +58,9 @@ async function fixture(t,{write=false,dailyLimit=null,readRepo=false}={}) {
   const add=folder=>mutate({action:"addProject",thread,folder});
   const revoke=folder=>mutate({action:"revokeProject",thread,folder});
   const reset=project=>mutate({action:"resetNative",thread,project,taskId:task(project).id,revision:task(project).native.revision});
-  const run=async during=>{
+  const run=async (during,provider=runTurn)=>{
     const stop=new AbortController();
-    const worker=runWorker(runTurn,{signal:stop.signal,tickMs:10,availableMemory:()=>2**32});
+    const worker=runWorker(provider,{signal:stop.signal,tickMs:10,availableMemory:()=>2**32});
     const until=async condition=>{
       const deadline=Date.now()+18000;
       while (!condition()) {
@@ -789,4 +789,40 @@ test("a legacy trusted thread cannot resume after the folder-only transition",as
   assert.match(last(a).error,/checkpoint/);
   assert.equal(calls("thread/resume").length,0);
   assert.equal(calls("turn/start").length,1);
+});
+
+test("agent preferences cross projects only with consent, and losing source access hides them",async t=>{
+  const {a,b,thread,mutate,add,revoke,state,send}=await fixture(t);
+  add(b);
+  send(b,"/remember Prefer terse release summaries");
+  const {id,revision}=state(b).facts[0];
+  assert.deepEqual(state(a).inherited,[]);
+  mutate({action:"shareMemory",project:b,thread,id,revision,audience:"agent"});
+  assert.equal(state(a).inherited[0].text,"Prefer terse release summaries");
+  send(a,"/recall release");
+  assert.match(state(a).turns.at(-1).answer,/terse release/);
+  revoke(b);
+  assert.deepEqual(state(a).inherited,[]);
+  send(a,"/recall release");
+  assert.equal(state(a).turns.at(-1).answer,"No matching memories.");
+});
+
+test("a Native worktree write keeps running during an isolated side question",async t=>{
+  const {a,send,state,mutate,run,last}=await fixture(t,{write:true});
+  send(a,"[fixture:write alpha] [fixture:hold]");
+  await run(async until=>{
+    await until(()=>last(a).activity.includes("Inspecting workspace"));
+    send(a,"What is our build command?",{alongside:true,permissions:restricted,writeApproval:undefined});
+    await until(()=>last(a).status==="completed" || last(a).status==="failed");
+    assert.equal(last(a).answer,"Separate read",last(a).error);
+    assert.equal(state(a).turns[0].status,"running");
+    mutate({action:"stop",id:state(a).turns[0].id});
+    await until(()=>!state().capacity.running);
+  },input=>{
+    if (input.turn.runner==="native") return runTurn(input);
+    assert.deepEqual(input.turn.permissions,restricted);
+    assert.equal(input.agent.folder,a);
+    assert.equal(input.readCheckout,true);
+    return "Separate read";
+  });
 });

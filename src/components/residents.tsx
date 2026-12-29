@@ -461,7 +461,7 @@ function ResponseRow({ draftFix, planned, terminal, inspect, turn, agent, helper
       ? <ListChecks className="m-2 size-5 text-muted-foreground" /> : <Companion id={agent.id} active={running} />}</div>
     <div className="min-w-0 flex-1 space-y-2">
       <div className="flex min-h-7 flex-wrap items-center gap-2">
-        <span className="max-w-full truncate font-medium">{turn.local ? "Task status" : agent.name}</span>
+        <span className="max-w-full truncate font-medium">{turn.local ? (turn.reason.startsWith("Local memory") ? "Memory and tasks" : "Task status") : agent.name}</span>
         {(terminal || activity || !turn.local) &&
           <Tag className="h-auto min-h-5 whitespace-normal" color={color}>{badge}</Tag>}
         <time className="font-mono text-[11px] text-muted-foreground">{time(turn.createdAt)}</time>
@@ -529,7 +529,7 @@ function Conversation({ card, updated, refreshCard, embedded, history, terminal,
   const body = useRef<HTMLDivElement>(null);
   const follow = useRef(!linkedTurn);
   const sentImages = useRef<(() => void) | undefined>(undefined);
-  const attempt = useRef<{ taskId: string; prompt: string; requestId: string; images?: string[] } | null>(null);
+  const attempt = useRef<{ taskId: string; prompt: string; requestId: string; alongside?: boolean; images?: string[] } | null>(null);
   const byId = new Map(data.agents.map(a => [a.id, a]));
   const room = "members" in current ? current : undefined;
   const agent = "provider" in current ? current : undefined;
@@ -676,7 +676,7 @@ function Conversation({ card, updated, refreshCard, embedded, history, terminal,
     const prompt = lookup ? "/status" : draft.trim() || (images?.length ? "Describe the attached image(s)." : "");
     if (busy || unavailable || !canSend(task) || !prompt || (!lookup && (preview.warning || (blocked && !preview.local)))) return;
     const taskId = task.id;
-    const requestId = !lookup && attempt.current?.prompt === prompt && attempt.current.taskId === taskId &&
+    const requestId = !lookup && !attempt.current?.alongside && attempt.current?.prompt === prompt && attempt.current.taskId === taskId &&
       attempt.current.images?.length === images?.length && !images?.some((url,i)=>attempt.current?.images?.[i] !== url)
       ? attempt.current.requestId : crypto.randomUUID();
     if (!lookup) {
@@ -703,14 +703,31 @@ function Conversation({ card, updated, refreshCard, embedded, history, terminal,
     await submit(operation, lookup);
   }
   const here = active.some(t => t.taskId === task.id);
+  const parent = data.turns.find(t => t.taskId === task.id)?.parentTask;
   const others = active.filter(t => t.status === "running" && t.taskId !== task.id && data.tasks.some(k => k.id === t.taskId));
-  const parallel = agent && !helpers.has(task.id) && !activity && (here || others.length > 0) &&
+  const parallel = agent && !helpers.has(task.id) && !activity && (here || parent || others.length > 0) &&
     <div className="flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
+      {parent && !others.some(t => t.taskId === parent) && data.tasks.some(k => k.id === parent && !k.archived) &&
+        <Button type="button" variant="link" size="xs" onClick={() => choose(parent)}>Return to original task</Button>}
       {others.map(t => <button key={t.id} type="button" disabled={busy} onClick={() => choose(t.taskId)}
         className="block w-full truncate py-1 text-left hover:underline">
         Running · {data.tasks.find(k => k.id === t.taskId)?.title} · {t.activity.trim().split("\n").at(-1)?.replace(/^\d\d:\d\d:\d\d UTC\s+/, "") || "Starting…"}
       </button>)}
       {here && <>
+        {draft.trim() && !preview.local && !context && !data.delegations.some(d => d.childTaskId === task.id) &&
+          <Button type="button" size="sm" variant="outline" disabled={busy || unavailable || !canSend(task)}
+            title="Send text only in a separate read-only task with a snapshot of this checkpoint. Uses the profile model and isolated settings."
+            onClick={() => {
+              const prompt = draft.trim();
+              const requestId = attempt.current?.taskId === task.id && attempt.current.prompt === prompt &&
+                attempt.current.alongside ? attempt.current.requestId : crypto.randomUUID();
+              attempt.current = { taskId: task.id, prompt, requestId, alongside: true };
+              void submit({ action: "send", alongside: true, thread: agent.id, taskId: task.id,
+                prompt, requestId, runner: "exec", permissions: restricted, reasoning: "auto",
+                execution: task.execution, routeRevision: task.routeRevision, accessRevision: access?.revision,
+                controlRevision: task.control?.revision,
+                expectedRoutes: [{ id: agent.id, provider: agent.provider, model: agent.model }] });
+            }}>Ask alongside · read only</Button>}
         <span>Follow-ups wait here. Separate tasks can run together when capacity and access allow.</span>
         <Button type="button" size="sm" variant="ghost" disabled={busy || unavailable || !canSend(task)}
           onClick={() => {
@@ -805,7 +822,7 @@ function Conversation({ card, updated, refreshCard, embedded, history, terminal,
               void save({action:"disconnectRepository",project:data.project!,repositoryId:repository.id});
           }}>{repository.revoked ? "Disconnected" : "Disconnect"} {repository.name}</DropdownMenuItem>}
           <DropdownMenuItem onSelect={() => edit("profile", jump)}><Settings2 />Profile</DropdownMenuItem>
-          <DropdownMenuItem onSelect={() => edit("memory", jump)}><BookOpen />Memory</DropdownMenuItem>
+          <DropdownMenuItem onSelect={() => edit("memory", jump)}><BookOpen />Memory{data.suggestions?.length ? " · " + data.suggestions.length + " to review" : ""}</DropdownMenuItem>
           {!secondary && <DropdownMenuItem onSelect={() => edit("routine", jump)}>
             <CalendarClock />Routine{agent.nextRun && <span className="size-1.5 rounded-full bg-chart-2" />}
           </DropdownMenuItem>}
@@ -1101,12 +1118,13 @@ export function Residents({ cards, updated, embedded, shared, roster = [], refre
     setBusy(true);
     try {
       const scoped = data?.project && [
-        "send", "retry", "newTask", "checkpoint", "reasoning", "resetNative", "remember", "editFact", "forget", "rate",
+        "send", "retry", "newTask", "checkpoint", "reasoning", "resetNative", "remember", "editFact", "forget", "acceptMemory", "dismissMemory", "shareMemory", "rate",
       ].includes(operation.action) ? { ...operation, project: data.project } : operation;
       const result = await request<{ id: string }>(thread, scoped);
       if (operation.action === "chat") { select(result.id, undefined, operation.project); refreshRoster?.(); }
       if (operation.action === "create" || operation.action === "group") select(result.id, undefined, operation.action==="create" && shared ? operation.profile.folder : undefined);
       if (["organizeTask", "newTask", "checkpoint", "send", "retry", "coordinate", "chooseHost", "handoff", "disconnectRepository"].includes(operation.action)) refreshRoster?.();
+      if (operation.action === "send" && operation.alongside && data) choose(data.tasks[0].id, result.id);
       if (operation.action === "newTask") { onCreated?.(result.id); choose(operation.generalId, result.id); }
       if (operation.action === "settings") {
         configure(false);

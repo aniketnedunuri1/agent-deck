@@ -95,6 +95,10 @@ export function RunDetails({ turn, activity, helper }: { turn: Turn; activity: b
   const details = [
     activity && source,
     turn.local ? turn.reason : describeRoute(turn, turn.effort, turn.reason),
+    turn.totalMs != null && "Total " + (turn.totalMs / 1000).toFixed(1) + " s",
+    turn.queueMs != null && "Queue " + turn.queueMs + " ms",
+    turn.setupMs != null && "Setup " + turn.setupMs + " ms",
+    turn.firstActivityMs != null && "First activity " + turn.firstActivityMs + " ms",
     !turn.local && turn.durationMs != null && (turn.durationMs < 1000 ? turn.durationMs + "\u00a0ms" : (turn.durationMs / 1000).toFixed(1) + "\u00a0s"),
     turn.inputTokens != null && turn.inputTokens.toLocaleString() + " input tokens",
     turn.outputTokens != null && turn.outputTokens.toLocaleString() + " output tokens",

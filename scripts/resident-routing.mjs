@@ -2,6 +2,10 @@
 // Saved text never becomes a command, status lookup or approval.
 export const teamRequest = "Propose a read-only team plan. Do not start work or delegate.";
 
+export function memoryRequest(text) {
+  return /^(?:\/(?:remember|recall)(?:\s|$)|\/tasks$|(?:please )?remember that [^?\n]+$)/i.test(text.trim());
+}
+
 export function isContinuation(prompt) {
   return /^(?:yes[, ]+|ok(?:ay)?[, ]+|please )?(?:do (?:it|that)|go ahead|go for it|proceed|continue|keep going|carry on|implement (?:it|that|the plan)|apply (?:it|that|the patch)|fix it|yes)(?:,? please)?[.!]*$/i.test(prompt.trim());
 }
@@ -37,13 +41,16 @@ function greeting(text, name) {
   return !!match && (!addressee || addressee === "there" || addressee === name?.toLowerCase());
 }
 
-export function routePrompt({ name, provider, permissions }, prompt, reasoning = "auto", context) {
+export function routePrompt({ name, provider, permissions }, prompt, reasoning = "auto", context, allowMemory = true) {
   const text = prompt.trim();
   const result = (reason, effort = "") => ({ reason, effort, local: false });
   const block = blocked => ({ ...result(blocked), blocked });
   if (/^\/status$/i.test(text) || (reasoning === "auto" &&
       /^(?:status(?: update)?|task status|what(?:['’]s| is) (?:(?:the|my|our) )?(?:current )?(?:task )?status|where did we leave off)[?.!]*$/i.test(text))) {
     return { reason: "Saved checkpoint · no model call", effort: "", local: true };
+  }
+  if (allowMemory && memoryRequest(text)) {
+    return {reason:"Local memory and tasks · no model call",effort:"",local:true};
   }
   const action = text.replace(/^(?:(?:can|could|would) you |please )+/i, "");
   const follow = isContinuation(text);

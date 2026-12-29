@@ -157,8 +157,8 @@ test("a cancelled first message never seeds future context and a cleared checkpo
   assert.throws(()=>mutate({action:"checkpoint",...current(),evidence:"X".repeat(2001)}),/evidence/);
   const remember={action:"remember",thread,sourceTurnId:current().latestTurnId};
   assert.throws(()=>mutate({...remember,text:"x".repeat(501)}),/fact/);
-  for (let i=0;i<16;i++) mutate({...remember,text:"fact "+i});
-  assert.throws(()=>mutate({...remember,text:"overflow"}),/16/);
+  for (let i=0;i<128;i++) mutate({...remember,text:"fact "+i});
+  assert.throws(()=>mutate({...remember,text:"overflow"}),/128/);
 });
 
 test("one worker, grouped in-order responses with no private history, pause and provider change",async()=>{

@@ -1,3 +1,4 @@
+import { inherited, recall, setAudience } from "./resident-memory.mjs";
 import { routingContext } from "./resident-routing.mjs";
 import { randomUUID } from "node:crypto";
 
@@ -66,8 +67,8 @@ export function tasksFor(db, thread, project) {
 
 // The source turn is immutable, so a correction cannot change a fact's scope.
 export function factsFor(db, thread, project) {
-  return db.prepare(`SELECT f.id,t.thread,f.sourceTurnId,f.text,f.revision
-    FROM facts f JOIN turns t ON t.id=f.sourceTurnId JOIN tasks k ON k.id=t.taskId
+  return db.prepare(`SELECT f.id,t.thread,f.sourceTurnId,f.text,f.revision,g.audience,t.createdAt,g.updated
+    FROM facts f LEFT JOIN memory_grants g ON g.fact=f.id JOIN turns t ON t.id=f.sourceTurnId JOIN tasks k ON k.id=t.taskId
     WHERE t.thread=? AND t.agent=t.thread AND k.project=? ORDER BY f.rowid`).all(thread,project);
 }
 
@@ -97,7 +98,14 @@ export function taskContext(db, turn) {
   if (!task) return;
   task.latestAnswer = task.latestTurnId
     ? db.prepare("SELECT substr(answer,1,1500) AS excerpt FROM turns WHERE id=?").get(task.latestTurnId).excerpt : "";
-  return {task, facts:turn.thread===turn.agent ? factsFor(db,turn.thread,project) : []};
+  if (turn.thread!==turn.agent) return {task,facts:[]};
+  const facts=factsFor(db,turn.thread,project);
+  if (turn.source!=="user" || db.prepare("SELECT 1 FROM delegations WHERE childTaskId=?").get(turn.taskId))
+    return {task,facts:recall(db,facts,turn.prompt).map(r=>r.fact)};
+  const shared=inherited(db,turn.thread,project).map(f=>({
+    id:f.id,thread:turn.thread,sourceTurnId:"shared-"+f.id,text:f.text
+  }));
+  return {task,facts:recall(db,[...facts,...shared],turn.prompt).map(r=>r.fact)};
 }
 
 // A generated helper name can contain a private brief. Only a deliberately
@@ -181,14 +189,23 @@ export function changeTask(db, body, field) {
   }
 
   const facts = factsFor(db,thread,project);
-  if (body.action === "remember") {
+  if (body.action==="dismissMemory" || body.action==="acceptMemory") {
+    const source=field(body.sourceTurnId,"source",64,true);
+    const row=db.prepare(`UPDATE memory_candidates SET text=NULL WHERE source=? AND text IS NOT NULL
+      AND EXISTS(SELECT 1 FROM turns t JOIN tasks k ON t.taskId=k.id
+        WHERE t.id=memory_candidates.source AND t.thread=? AND t.agent=t.thread AND k.project=?)`).run(source,thread,project);
+    if (!row.changes) throw Error("Suggestion unavailable. Reopen Memory.");
+    if (body.action==="dismissMemory") return source;
+  }
+  if (body.action === "remember" || body.action==="acceptMemory") {
     const source = field(body.sourceTurnId,"source",64,true);
     const text = field(body.text,"fact",500,true);
     if (!db.prepare(`SELECT 1 FROM turns t JOIN tasks k ON k.id=t.taskId WHERE t.id=? AND t.thread=?
       AND t.agent=t.thread AND t.status='completed' AND t.local=0 AND k.project=?`).get(source,thread,project)) {
       throw new Error("Select a completed direct reply in this project.");
     }
-    if (facts.length >= 16) throw new Error("Keep up to 16 facts per agent and project. Delete one first.");
+    db.prepare("UPDATE memory_candidates SET text=NULL WHERE source=?").run(source);
+    if (facts.length >= 128) throw new Error("Keep up to 128 facts per agent and project. Delete one first.");
     const id = randomUUID();
     db.prepare("INSERT INTO facts(id,sourceTurnId,text) VALUES(?,?,?)").run(id,source,text);
     return id;
@@ -197,8 +214,14 @@ export function changeTask(db, body, field) {
   if (!facts.some(f=>f.id===id && f.revision===body.revision)) {
     throw new Error("Fact changed or unavailable. Reopen Memory and try again.");
   }
+  if (body.action==="shareMemory") {
+    setAudience(db,facts.find(f=>f.id===id),body.audience,project,Date.now());
+    return id;
+  }
   if (body.action === "forget") db.prepare("DELETE FROM facts WHERE id=?").run(id);
   else if (body.action === "editFact") {
+    // A correction needs separate consent before the new wording is shared.
+    db.prepare("DELETE FROM memory_grants WHERE fact=?").run(id);
     db.prepare("UPDATE facts SET text=?,revision=revision+1 WHERE id=?").run(field(body.text,"fact",500,true),id);
   } else throw new Error("Unknown action.");
   return id;

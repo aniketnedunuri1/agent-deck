@@ -318,3 +318,89 @@ test("context routing upgrade preserves queued decisions and migrates existing h
   send("do it");
   assert.equal(snapshot(thread).turns.at(-1).effort,"high");
 });
+
+test("local memory commands, review and consent stay scoped across restarts",async t=>{
+  const {thread,profile,send,newTask,drain,mutate,snapshot}=await fixture(t);
+  const peer=mutate({action:"create",profile:{...profile,name:"Peer"}});
+  const room=mutate({action:"group",name:"Room",members:[thread,peer]});
+  send("Remember that Build with Node 24");
+  send("/remember Build with Node 24");
+  send("/recall node");
+  assert.match(snapshot(thread).turns.at(-1).answer,/Node 24/);
+  assert.throws(()=>send("/remember api key: 123"));
+  assert.throws(()=>send("/recall",undefined,room));
+  assert.deepEqual(await drain(),[]);
+  send("I prefer short reports.");
+  send("I prefer password: secret");
+  await drain();
+  const {suggestions,facts}=snapshot(thread);
+  assert.equal(suggestions.length,1);
+  assert.equal(facts.length,1);
+  const {text,sourceTurnId}=suggestions[0];
+  const id=mutate({action:"acceptMemory",thread,text,sourceTurnId});
+  assert.throws(()=>mutate({action:"acceptMemory",thread,text,sourceTurnId}));
+  assert.deepEqual(snapshot(thread).suggestions,[]);
+  const grant={action:"shareMemory",thread,id,revision:0,audience:peer};
+  assert.throws(()=>mutate({...grant,thread:peer}));
+  mutate(grant);
+  assert.deepEqual(snapshot(room).inherited,[]);
+  send("reports",newTask("Other",peer),peer);
+  const call=(await drain())[0];
+  assert.equal(call.facts[0].text,text);
+  assert.notEqual(call.facts[0].sourceTurnId,sourceTurnId);
+  assert.equal(call.history.length,0);
+  mutate({action:"editFact",thread,id,revision:1,text:"Updated preference"});
+  assert.deepEqual(snapshot(peer).inherited,[]);
+  mutate({...grant,revision:2,audience:"personal"});
+  assert.equal(snapshot(peer).inherited.length,1);
+  mutate({action:"forget",thread,id,revision:3});
+  assert.deepEqual(snapshot(peer).inherited,[]);
+  assert.deepEqual(snapshot(thread).suggestions,[]);
+});
+
+test("read-only side question can finish while its parent is busy and does not replay",async t=>{
+  const {thread,profile,send,snapshot,mutate,runWorker}=await fixture(t);
+  const taskId=snapshot(thread).tasks[0].id;
+  const stop=new AbortController();
+  const held=Promise.withResolvers(), started=Promise.withResolvers(), answered=Promise.withResolvers();
+  send("slow work");
+  const worker=runWorker(async input=>{
+    if (input.turn.prompt==="slow work") { started.resolve(); await held.promise; }
+    else answered.resolve(input);
+    return "Done";
+  },{...workerOptions,signal:stop.signal});
+  const timeout=AbortSignal.timeout(5000);
+  const deadline=new Promise((_,reject)=>timeout.addEventListener("abort",()=>reject(Error("side question timed out"))));
+  try {
+    await Promise.race([started.promise,deadline]);
+    send("/tasks");
+    assert.match(snapshot(thread).turns.at(-1).answer,/running/);
+    const body={action:"send",thread,taskId,project:profile.folder,requestId:randomUUID(),
+      alongside:true,permissions:{files:"read"},prompt:"Which version?"};
+    const id=mutate(body);
+    assert.equal(mutate(body),id);
+    assert.notEqual(id,taskId);
+    const input=await Promise.race([answered.promise,deadline]);
+    assert.equal(input.turn.permissions.files,"read");
+    assert.equal(input.turn.taskId,id);
+    assert.equal(input.turn.effort,"low");
+    assert.deepEqual(input.history,[]);
+    assert.match(input.task.objective,/Snapshot at/);
+    assert.equal(snapshot(thread).turns[0].status,"running");
+    assert.ok(snapshot(thread).turns.at(-1).queueMs>=0);
+  } finally {
+    held.resolve();stop.abort();await worker;
+  }
+});
+
+test("recall ranks relevant decisions outside the first sixteen with a bounded prompt",async t=>{
+  const {thread,send,snapshot,drain}=await fixture(t);
+  for (let i=0;i<20;i++) send("/remember Release rule "+i);
+  send("/remember Canary uses SQLite");
+  send("What does canary use?");
+  const [work]=await drain();
+  assert.equal(snapshot(thread).facts.length,21);
+  assert.equal(work.facts.length,16);
+  assert.equal(work.facts[0].text,"Canary uses SQLite");
+  assert.deepEqual(work.history,[]);
+});

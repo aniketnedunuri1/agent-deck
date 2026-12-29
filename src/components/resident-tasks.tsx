@@ -270,17 +270,61 @@ export function Remember({ turn, busy, save }: Controls & { turn: Turn }) {
 export function ProjectFacts({ data, jump, save, busy }: Controls & Navigation) {
   const [editing, edit] = useState<Fact>();
   const [deleting, confirm] = useState<Fact>();
+  const [sharing, share] = useState<{ fact: Fact; audience: string }>();
+  const thread = data.tasks[0]?.thread;
+  const recipients = data.agents.filter(a => a.id !== thread && data.project && a.projects.includes(data.project));
+  const label = (id?: string | null) => id === "agent" ? "This agent across all projects" :
+    id === "personal" ? "All agents across all projects" :
+    id ? (recipients.find(a => a.id === id)?.name ?? "Unavailable agent") + " in this project" : "Private to this agent and project";
   return <section className="mt-5 min-w-0 space-y-2 border-t pt-4">
-    <h3 className="font-medium">Project facts · {data.facts.length}/16</h3>
+    <h3 className="font-medium">Project facts · {data.facts.length}/128</h3>
     <p className="font-mono text-xs text-muted-foreground wrap-anywhere">{data.project}</p>
     <p className="text-xs leading-relaxed text-muted-foreground">
       Choose Remember under a reply to save a fact for this agent’s direct chats in this project and any routines here.
-      Changes leave the original messages intact.
+      Use /remember followed by a fact, /recall followed by search terms, or /tasks in direct chat.
+      Each run receives up to 16 ranked facts. Editing stops sharing. Changes leave earlier messages and existing Native context intact.
     </p>
+    {!!data.suggestions?.length && <h4 className="text-sm font-medium">Suggested from your messages</h4>}
+    {data.suggestions?.map(({ sourceTurnId, text }) => {
+      const source = data.turns.find(t => t.id === sourceTurnId);
+      return <article key={sourceTurnId} className="space-y-2 rounded-lg border p-3">
+        <p className="wrap-anywhere">{text}</p>
+        <div className="flex flex-wrap gap-1">
+          <Button type="button" size="xs" disabled={busy || data.facts.length >= 128}
+            onClick={() => void save({ action: "acceptMemory", thread, sourceTurnId, text })}>Save privately</Button>
+          <Button type="button" size="xs" variant="ghost" disabled={busy}
+            onClick={() => void save({ action: "dismissMemory", thread, sourceTurnId })}>Dismiss</Button>
+          {source && <Button type="button" size="xs" variant="link" onClick={() => jump(source)}>View source</Button>}
+        </div>
+      </article>;
+    })}
+    {!!data.inherited?.length && <h4 className="text-sm font-medium">Available from other conversations</h4>}
+    {data.inherited?.map(f => <article key={f.id} className="rounded-lg border p-3">
+      <p className="wrap-anywhere">{f.text}</p>
+      <p className="text-xs text-muted-foreground">{f.audience === thread ? "Shared with this agent" : label(f.audience)} · {new Date(f.updated).toLocaleDateString()}</p>
+    </article>)}
+    {!!data.facts.length && <h4 className="text-sm font-medium">Saved here</h4>}
     {data.facts.map(fact => {
       const source = data.turns.find(t => t.id === fact.sourceTurnId);
       const task = data.tasks.find(t => t.id === source?.taskId);
       return <article key={fact.id} className="min-w-0 space-y-2 rounded-lg border p-3">
+        <p className="text-xs text-muted-foreground">{label(fact.audience)}{fact.createdAt && " · " + new Date(fact.createdAt).toLocaleDateString()}</p>
+        {sharing?.fact.id === fact.id && <div className="grid gap-2">
+          <Select value={sharing.audience} onValueChange={audience => share({ ...sharing, audience })}>
+            <SelectTrigger aria-label="Memory audience" className="w-full"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              {["private", "agent", "personal", ...recipients.map(a => a.id)].map(id =>
+                <SelectItem key={id} value={id}>{label(id === "private" ? null : id)}</SelectItem>)}
+            </SelectContent>
+          </Select>
+          <p className="text-xs text-muted-foreground">Only the fact is shared. Recipients’ models can see it in direct chats.</p>
+          <div className="flex gap-1">
+            <Button type="button" size="xs" disabled={busy} onClick={async () => {
+              if (await save({ action: "shareMemory", thread, id: fact.id, revision: sharing.fact.revision, audience: sharing.audience })) share(undefined);
+            }}>Apply audience</Button>
+            <Button type="button" size="xs" variant="ghost" onClick={() => share(undefined)}>Cancel</Button>
+          </div>
+        </div>}
         {editing?.id === fact.id
           ? <Textarea aria-label="Edit fact" className="max-h-48" maxLength={500} value={editing.text}
               onChange={e => edit({ ...editing, text: e.target.value })} />
@@ -301,7 +345,9 @@ export function ProjectFacts({ data, jump, save, busy }: Controls & Navigation) 
           </> : <>
             {source && task && <Button type="button" variant="link" size="xs" className="mr-auto max-w-full px-0"
               onClick={() => jump(source)}><span className="truncate">View source · {task.title}</span></Button>}
-            <Button type="button" variant="outline" size="xs" disabled={busy || !!editing || !!deleting} onClick={() => edit(fact)}>Edit</Button>
+            <Button type="button" variant="ghost" size="xs" disabled={busy || !!editing || !!deleting}
+              onClick={() => share({ fact, audience: fact.audience ?? "private" })}>Audience</Button>
+            <Button type="button" variant="outline" size="xs" disabled={busy || !!editing || !!deleting || !!sharing} onClick={() => edit(fact)}>Edit</Button>
             <Button type="button" variant="ghost" size="xs" disabled={busy || !!editing || !!deleting} onClick={() => confirm(fact)}>Delete</Button>
           </>}
         </div>

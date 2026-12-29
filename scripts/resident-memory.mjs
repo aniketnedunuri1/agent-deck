@@ -13,6 +13,9 @@ export function installMemory(db) {
       source TEXT PRIMARY KEY REFERENCES turns(id) ON DELETE CASCADE);
     CREATE TABLE IF NOT EXISTS memory_suppressed(
       thread TEXT, project TEXT, digest TEXT, PRIMARY KEY(thread,project,digest));
+    CREATE TABLE IF NOT EXISTS independent_tasks(
+      task TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+      parent TEXT NOT NULL REFERENCES tasks(id));
     CREATE TABLE IF NOT EXISTS side_questions(
       task TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
       parent TEXT NOT NULL REFERENCES tasks(id), request TEXT UNIQUE NOT NULL);
@@ -193,4 +196,14 @@ export function memoryCommand(db,thread,project,id,prompt,facts) {
   }
   return recall(db,[...facts,...inherited(db,thread,project)],query,128).filter(r=>!query || r.score)
     .map(({fact})=>(fact.sourceTurnId ? "Project" : "Shared")+" · "+fact.text).join("\n") || "No matching memories.";
+}
+
+// A narrow exact-topic shortcut. Ambiguous matches need the normal reader.
+export function decisionAnswer(facts,prompt) {
+  const topic=prompt.match(/^what did we decide about ([\p{L}\p{N} -]{3,64})\?$/iu)?.[1]?.trim().toLowerCase();
+  if (!topic) return;
+  const matches=facts.filter(f=>(" "+f.text.toLowerCase().replace(/[^\p{L}\p{N}-]+/gu," ")+" ").includes(" "+topic+" "));
+  if (matches.length!==1 || !/^(?:we decided|we agreed (?:on|to)|decision:)\s/i.test(matches[0].text)) return;
+  const fact=matches[0];
+  return "Project memory · source "+new Date(fact.createdAt).toISOString()+" · "+fact.sourceTurnId+"\n"+fact.text;
 }

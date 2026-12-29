@@ -1,4 +1,4 @@
-import { inherited, installMemory, memoryCommand, learnPending, suggestions } from "./resident-memory.mjs";
+import { decisionAnswer, inherited, installMemory, memoryCommand, learnPending, suggestions } from "./resident-memory.mjs";
 import { cloudForgeTarget, installCloudForge, preparePlanner, cloudAssignment, plannerInstructions, completePlanner, checkAssignment, forgeWork } from "./resident-cloud-forge.mjs";
 import { recordCheckout, checkoutView, chatDelivery, installTransfers, locked, transferView, changeTransfer, exchangeOperation, workspaceId } from "./resident-transfer.mjs";
 import { approvedRepository, repositories, connection, repositoryFor } from "./resident-repositories.mjs";
@@ -327,7 +327,8 @@ export function snapshot(thread,requestedProject,controller) {
       }
       const facts = direct ? factsFor(db,thread,project) : [];
       const turns = project ? db.prepare(`SELECT ${turnFields},
-        (SELECT parent FROM side_questions WHERE task=turns.taskId) AS parentTask,
+        coalesce((SELECT parent FROM side_questions WHERE task=turns.taskId),
+          (SELECT parent FROM independent_tasks WHERE task=turns.taskId)) AS parentTask,
         (SELECT claimed-createdAt FROM turn_timing WHERE turn=turns.id) AS queueMs,
         (SELECT launched-claimed FROM turn_timing WHERE turn=turns.id) AS setupMs,
         (SELECT firstActivity-createdAt FROM turn_timing WHERE turn=turns.id) AS firstActivityMs,
@@ -658,6 +659,14 @@ function enqueue(db, thread, members, prompt, source, now, request=randomUUID(),
       check(shared && !retry && !route.local && profile.chat && profile.provider==="codex" &&
         thread===agent && source==="user" && options.action==="send","Attach images to a regular Codex message.");
       decodeChatImages(options.images);
+    }
+    if (side && !retry && /^what did we decide about /i.test(prompt)) {
+      const answer=decisionAnswer(factsFor(db,thread,options.project),prompt);
+      if (answer) {
+        insert.run(randomUUID(),thread,taskId,agent,request,prompt,source,now,profile.provider,"",
+          "","Saved project decision",1,"completed",answer,"",null,profile.model,"exec",null,controlRevision,null,null,null);
+        return;
+      }
     }
     if (route.local) {
       if (source!=="routine" && memoryRequest(prompt)) {
@@ -1076,6 +1085,31 @@ function apply(db, body, now) {
     check(typeof body.requestId === "string" && /^[\w-]{8,100}$/.test(body.requestId),"Missing or invalid request ID.");
     const room = db.prepare("SELECT members FROM rooms WHERE id=?").get(thread);
     const taskId = body.taskId===undefined ? undefined : field(body.taskId,"task",64,true);
+    if (body.independent===true) {
+      // The request UUID doubles as the proposed task ID so review can bind
+      // to this exact new task before any database changes are committed.
+      const id=body.requestId;
+      check(!room && taskId && !body.alongside && !body.images && !body.prApproval &&
+        /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(id) &&
+        !isContinuation(prompt) && !routePrompt({provider:"codex"},prompt).local &&
+        !db.prepare("SELECT 1 FROM delegations WHERE childTaskId=?").get(taskId),
+        "Start independent work from a direct task with a standalone message.");
+      taskForSend(db,thread,taskId,body.project);
+      authorizeSend(db,taskId,now,body);
+      if (shared) checkBinding(db,taskId,body);
+      const prior=db.prepare("SELECT i.parent,t.prompt FROM independent_tasks i JOIN turns t ON t.taskId=i.task AND t.request=i.task WHERE i.task=?").get(id);
+      if (prior) {
+        check(prior.parent===taskId && prior.prompt===prompt,"Request ID was already used.");
+        return id;
+      }
+      const project=projectFor(db,thread,body.project);
+      changeTask(db,{action:"newTask",thread,project,title:"Task · "+id.slice(0,8)},field,id);
+      if (shared) check(binding(db,id)?.device===binding(db,taskId).device,"Select a separate task on the same host.");
+      db.prepare("INSERT INTO independent_tasks VALUES(?,?)").run(id,taskId);
+      enqueue(db,thread,[thread],prompt,"user",now,id,id,{...body,taskId:id,project,
+        controlRevision:undefined,routeRevision:undefined,reasoning:"auto"});
+      return id;
+    }
     if (body.alongside===true) {
       check(!room && taskId && !body.images && !body.writeApproval && !body.writeGrant && !body.prApproval &&
         !body.useDefaultEdits && !body.permissions?.mac && body.permissions?.files==="read" &&

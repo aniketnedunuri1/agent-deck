@@ -826,3 +826,25 @@ test("a Native worktree write keeps running during an isolated side question",as
     return "Separate read";
   });
 });
+
+test("independent jobs need their own approval and run beside a held Native write",async t=>{
+  const {a,send,state,mutate,run,last,task}=await fixture(t,{write:true});
+  send(a,"[fixture:write alpha] [fixture:hold]");
+  await run(async until=>{
+    await until(()=>last(a).activity.includes("Inspecting workspace"));
+    const requestId=randomUUID(),prompt="Fix the docs too [fixture:write beta]";
+    const options={independent:true,requestId};
+    assert.throws(()=>send(a,prompt,options),/approve/);
+    assert.equal(state(a).tasks.length,1);
+    options.writeApproval={taskId:requestId,cwd:a,prompt};
+    assert.equal(send(a,prompt,options),requestId);
+    assert.equal(send(a,prompt,options),requestId);
+    assert.equal(last(a).parentTask,task(a).id);
+    await until(()=>["completed","failed"].includes(last(a).status));
+    assert.equal(last(a).status,"completed",last(a).error);
+    assert.equal(state(a).turns[0].status,"running");
+    assert.notEqual(state(a).tasks.find(k=>k.id===requestId).worktree.path,task(a).worktree.path);
+    mutate({action:"stop",id:state(a).turns[0].id});
+    await until(()=>!state().capacity.running);
+  });
+});

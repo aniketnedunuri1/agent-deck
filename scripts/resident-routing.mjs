@@ -100,3 +100,24 @@ export function suggestPR(prompt) {
   const number=Number(targets[0][1]);
   return targets.length===1 && Number.isSafeInteger(number) && number>0 ? number : null;
 }
+
+// Only classify a fresh text draft while its direct task is busy.
+// The server still validates the destination and every requested capability.
+export function conversationIntent(prompt) {
+  const text=prompt.trim().replace(/^please\s+/i,"");
+  if (!text || text.startsWith("/") || memoryRequest(prompt) || isContinuation(prompt)) return "follow";
+  if (/^(stop|cancel|interrupt)( (this|the|current)( current)? (task|run|job))?( please)?[.!]*$/i.test(text)) return "stop";
+  if (/^(actually|correction|instead|no|change that|don't|do not)\b/i.test(text) || /\binstead[.!]*$/i.test(text)) return "correction";
+  const separate=/^(also|separately|in parallel|meanwhile|another task|new task)\b|(?:\btoo|\bas well|\bin parallel)[.!]*$/i.test(text);
+  const reference=/\b(it|that|this|those|these|them|same|above|there)\b/i.test(text);
+  if (separate) {
+    const action=text.replace(/^(?:also|separately|in parallel|meanwhile|another task|new task)[:,]?\s*/i,"");
+    return !reference && !/[?\n]/.test(text) &&
+      /^(?:please )?(fix|review|check|test|update|add|build|debug|investigate|write|create|implement|audit|analyze|compare|refactor|research|summarize|draft|run)\s+\S/i.test(action) ? "job" : "ask";
+  }
+  if (/^(what|when|where|who|why|which|how|is|are|does|did|do|can|could|would)\b/i.test(text) && text.includes("?")) {
+    if (reference || !/^[^?\n]+\?$/.test(text) || /^(can|could|would) you\b|\b(fix|edit|update|change|delete|remove|install|run|create|write|add|implement)\b/i.test(text)) return "ask";
+    return "question";
+  }
+  return "follow";
+}

@@ -250,12 +250,20 @@ try {
     const running={...turn,status:"running",error:"",answer:"",verification:null,
       activity:"12:00:00 UTC  Reading files",trace:"12:00:00 UTC  Codex  Checking the routing rules."};
     const tasks=[task];
-    let asked=false;
+    let asked=false, independent=false;
     await page.route("**/api/residents*",route=>{
       const req=route.request();
       if (req.method()==="POST") {
         const op=req.postDataJSON();
         if (op.action==="send") {
+          if (op.independent) {
+            assert.equal(op.taskId,task.id);
+            assert.equal(op.writeApproval.taskId,op.requestId);
+            assert.equal(op.writeApproval.prompt,"Fix the docs too");
+            independent=true;
+            tasks.push({...task,title:"Docs",id:op.requestId});
+            return route.fulfill({json:{id:op.requestId}});
+          }
           assert.equal(op.alongside,true);
           assert.equal(op.runner,"exec");
           assert.equal(op.permissions.files,"read");
@@ -286,7 +294,25 @@ try {
     assert.equal(tasks.length,2);
     await page.getByRole("button",{name:/Running · General · Reading files/}).click();
     await page.getByLabel("Message",{exact:true}).fill("What is our test command?");
-    await button("Ask alongside · read only").click();
+    const message=page.getByLabel("Message",{exact:true});
+    await message.fill("What about that?");
+    await page.getByText(/Which task should handle/).waitFor();
+    await message.press("Enter");
+    assert.equal(await message.inputValue(),"What about that?");
+    await message.fill("Stop");
+    await page.getByRole("button",{name:/Stop active run/}).waitFor();
+    await message.fill("Use staging instead");
+    await page.getByText(/correction will queue/).waitFor();
+    await message.fill("Fix the docs too");
+    await button("Send message").click();
+    const approval=page.getByRole("dialog",{name:/Review workspace write|Use Mac access/});
+    await approval.getByText(/Task · /).waitFor();
+    await approval.getByRole("button",{name:/Approve and run|Allow once/}).click();
+    await page.getByRole("button",{name:/Running · General · Reading files/}).click();
+    assert.ok(independent);
+    await message.fill("What is our test command?");
+    await button("Ask alongside · read only").waitFor();
+    await message.press("Enter");
     await page.getByRole("button",{name:/Running · General · Reading files/}).waitFor();
     assert.ok(asked);
     assert.deepEqual(errors,[]);

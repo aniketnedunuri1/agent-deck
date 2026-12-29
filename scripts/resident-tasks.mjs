@@ -152,7 +152,7 @@ function organizeTask(db,body,field,thread,project) {
   return id;
 }
 
-export function changeTask(db, body, field) {
+export function changeTask(db, body, field, newId) {
   const thread = field(body.thread,"thread",64,true);
   const project = projectFor(db,thread,body.project);
   if (body.action === "organizeTask") return organizeTask(db,body,field,thread,project);
@@ -169,7 +169,7 @@ export function changeTask(db, body, field) {
     const title = field(body.title,"title",80,true);
     const objective = field(body.objective ?? "","objective",2000);
     const creating = body.action === "newTask";
-    const id = creating ? randomUUID() : field(body.id,"task",64,true);
+    const id = creating ? (newId ?? randomUUID()) : field(body.id,"task",64,true);
     uniqueTitle(db,thread,project,title,id);
     if (creating) {
       if (body.generalId !== undefined && body.generalId !== taskForSend(db,thread,undefined,body.project)) {

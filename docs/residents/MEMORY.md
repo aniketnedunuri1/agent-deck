@@ -19,7 +19,19 @@ Saving, recall and status commands use local SQLite and make no model call. Sugg
 
 The owner can save 128 facts per project. At launch Deck filters by scope and supplies up to 16 ranked by matching words, using SQLite FTS5 when available. Unmatched entries can fill spare slots. Rooms omit these facts. Inherited facts do not go to routines or helper assignments. Sharing exposes the approved text with an opaque identifier, without linking another task's transcript. Revoking access removes future retrieval while that access is absent. Old replies and already-running calls may retain references.
 
-Side questions preserve daily caps, host capacity, account limits, and checkout locks. Eligible work waiting at least 30 seconds takes precedence over new questions. A normal message still follows the current task. Independent changes use **Move draft to new task** with normal write review. Queue, setup, first activity and total timing appear in Run details where the worker reports them. First activity can include preparation.
+Side questions preserve daily caps, host capacity, account limits, and checkout locks. Eligible work waiting at least 30 seconds takes precedence over new questions. Ordinary follow-ups stay on the current task. The composer uses the following rules for text sent while a direct task has pending work. Groups, helper assignments and messages with attachments keep their existing routing.
+
+| Example | What Send does |
+| --- | --- |
+| “What did we decide about staging?” | Opens a read-only question. A unique exact topic match in an owned project decision beginning with “We decided”, “We agreed on/to” or “Decision:” returns locally with the source turn and date. Other questions use the regular side reader. |
+| “Fix the docs too” or “Separately, review the parser” | Starts an independent task with a link back. New work uses automatic reasoning and normal project access. A one-time approval must cover the new task and exact prompt. Native worktree edits can run concurrently. Shared checkouts still obey their existing locks. |
+| “Use staging for that check instead” | Queues on the current task. The running prompt is unchanged. Use /correct separately to update a saved fact. |
+| “Stop” | Offers a stop button for each pending run here. Choose one explicitly. |
+| “Fix that too” | Asks where to send the draft. Choose **Queue here**, **Ask alongside** or **Move draft to new task**. |
+
+These are English wording patterns. Check the destination before sending. **Queue here** overrides an automatic split. **Move draft to new task** keeps the draft for review before sending.
+
+Queue, setup, first activity and total timing appear in Run details where the worker reports them. First activity can include preparation.
 
 ### Verification
 
@@ -27,7 +39,7 @@ Run `node scripts/benchmark-resident-memory.mjs` on Node 24. With 10,000 synthet
 
 ### Remaining evaluation and design work
 
-Measure live provider latency separately. Extraction runs locally in the worker after successful completion. SQLite queues source IDs in the completion transaction and processes up to 16 per pass. Restart resumes pending work. Dismissal, saving, correction and deletion suppress equivalent suggestions using project- and agent-scoped digests. Comparison ignores case, repeated whitespace and trailing periods or exclamation marks. A paraphrase may still appear for review. No automatic acceptance or change to a running prompt. Automatic conflict resolution, expiry, a dedicated temporary artifact store, per-answer attribution, first answer token timing and automatic classification of ambiguous follow-ups remain future work. The design goals and acceptance scenarios below describe that broader direction.
+Measure live provider latency separately. Extraction runs locally in the worker after successful completion. SQLite queues source IDs in the completion transaction and processes up to 16 per pass. Restart resumes pending work. Dismissal, saving, correction and deletion suppress equivalent suggestions using project- and agent-scoped digests. Comparison ignores case, repeated whitespace and trailing periods or exclamation marks. A paraphrase may still appear for review. No automatic acceptance or change to a running prompt. Automatic conflict resolution, expiry, a dedicated temporary artifact store, per-answer attribution, first answer token timing and broader intent recognition remain future work. The design goals and acceptance scenarios below describe that broader direction.
 
 ## Baseline before this change
 

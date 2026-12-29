@@ -455,3 +455,32 @@ test("background review ignores untrusted text and dismissal survives queued sou
     assert.throws(()=>mutate({action:"acceptMemory",thread,...candidate}));
   } finally { db.close(); }
 });
+
+test("busy conversation routing separates standalone work and keeps uncertain references for review",async ()=>{
+  const {conversationIntent}=await import("./resident-routing.mjs");
+  for (const [prompt,expected] of [
+    ["Fix the docs too","job"],["Also update the README","job"],["Separately, review the parser","job"],
+    ["What did we decide about staging?","question"],["Which version?","question"],
+    ["Use staging for that check instead","correction"],["Actually, skip the docs","correction"],
+    ["Stop","stop"],["Cancel this task please","stop"],["Stop using npm","follow"],
+    ["What about that?","ask"],["Fix that too","ask"],["Can you fix the tests?","ask"],
+    ["continue","follow"],["/remember Fix the docs too","follow"],["What is X? Also edit files.","ask"]
+  ]) assert.equal(conversationIntent(prompt),expected,prompt);
+});
+
+test("a unique saved project decision answers a side question locally and ambiguity falls back",async t=>{
+  const {thread,send,snapshot,mutate,drain}=await fixture(t);
+  send("/remember We decided to use staging for smoke tests.");
+  const source=snapshot(thread).turns[0].id;
+  const ask=()=>mutate({action:"send",thread,taskId:snapshot(thread).tasks[0].id,requestId:randomUUID(),
+    alongside:true,permissions:{files:"read"},prompt:"What did we decide about staging?"});
+  ask();
+  assert.deepEqual(await drain(),[]);
+  const answer=snapshot(thread).turns.at(-1);
+  assert.ok(answer.local);
+  assert.ok(answer.answer.includes(source));
+  assert.match(answer.answer,/smoke tests/);
+  send("/remember We decided to avoid staging during releases.");
+  ask();
+  assert.equal((await drain()).length,1);
+});

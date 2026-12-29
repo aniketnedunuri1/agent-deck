@@ -95,6 +95,7 @@ export type LeadPlan = Omit<Proposal, "steps"> & {
   })[];
 };
 export type Task = Binding & {
+  checkout?: { branch:string; head:string; changed:number; checkedAt:number };
   reconcile?: boolean;
   transfer?: { delivery?:boolean; number?:number; checks?:string[]; tests?:string[]; allowMain?:boolean; ready?:boolean;
     merged?:string; main?:boolean; id:string; stage:string; busy:boolean; interrupted:boolean; target:Execution; repo:Repository;
@@ -174,7 +175,7 @@ export type Delegation = {
   status: Turn["status"];
   activity: string;
 };
-export type SharedProject = { repository?: Repository; projectId?: string; name: string; folder: string };
+export type SharedProject = { group?: string; repository?: Repository; projectId?: string; name: string; folder: string };
 export type Snapshot = Routing & {
   defaultEdits?: boolean;
   projects?: SharedProject[];

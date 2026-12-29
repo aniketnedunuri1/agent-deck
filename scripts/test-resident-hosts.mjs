@@ -229,6 +229,10 @@ test("explicit repository selection, independent claims, disconnect and no impli
   const {work}=remote([],{repositories:true});
   assert.equal(work.length,2);
   assert.ok(work.every(w=>w.turn.repository.id===repo.id));
+  const checkout={branch:"deck/task-"+work[0].turn.taskId,head:"a".repeat(40),changed:2};
+  remote(work.map(w=>report(w,{checkout})),{repositories:true});
+  assert.equal(api.snapshot(work[0].turn.thread,project).tasks[0].checkout.changed,2);
+  assert.equal(api.snapshot(work[1].turn.thread,project).tasks[0].checkout,undefined);
   api.mutate({action:"disconnectRepository",project,repositoryId:repo.id});
   assert.equal(remote(work.map(w=>report(w))).cancel.length,2);
   assert.throws(chat,/disconnected/);
@@ -293,7 +297,10 @@ test("handoff locks the project, survives a lost publication receipt and changes
   change("begin",{execution:"cloud"});
   change("latest");
   const back=run(replacement);
-  run(replacement,{attempt:back.claim.attempt,result:{commit}});
+  const checkout={branch:"deck/task-"+back.id,head:commit,changed:0};
+  run(replacement,{attempt:back.claim.attempt,result:{commit,checkout}});
+  assert.equal(state().checkout.branch,checkout.branch);
+  assert.notEqual(back.id,state().id);
   assert.equal(state().execution,"cloud");
   assert.equal(state().routeRevision,3);
 });
@@ -462,4 +469,98 @@ test("explicit cloud chat delivery stops at each requested GitHub boundary and n
   step("inspect",review);step("commit",{commit});step("push",{error:"lost response"});
   assert.equal(state().tasks[0].transfer.stage,"uncertain");
   assert.equal(poll(),undefined);
+});
+
+test("catalog labels and reversible archive preserve project, task and turn identities across restarts",async t=>{
+  const {api,project,local,send,read}=await setup(t);
+  const repos=["one/agent-deck","two/agent_deck"].map((name,i)=>({name,id:i+1,branch:"master"}));
+  process.env.DECK_REPOSITORIES=JSON.stringify(repos);
+  const folder=api.connectRepository("agent-deck",repos[0]);
+  api.connectRepository("unrelated",repos[1]);
+  const id=api.dashboard().projects.find(p=>p.folder===folder).projectId;
+  const thread=api.mutate({action:"chat",project:folder,execution:"cloud",provider:"codex",prompt:"Hello"});
+  send(local);
+  const original=read(local);
+  const before=api.snapshot(thread,folder);
+  assert.equal(before.projects[0].name,"General Workspace");
+  assert.equal(before.projects.find(p=>p.folder===folder).name,"Agent Deck · one/agent-deck");
+  assert.throws(()=>api.snapshot(thread,project),/access unavailable/);
+  for (const value of [id,""]) {
+    process.env.DECK_ARCHIVED_PROJECT_IDS=value;
+    const reopened=await load();
+    const projects=reopened.dashboard().projects;
+    assert.equal(projects.find(p=>p.projectId===id).group,value?"Archived":"GitHub projects");
+    for (const [owner,path,old] of [[thread,folder,before],[local,project,original]]) {
+      const view=reopened.snapshot(owner,path);
+      assert.equal(view.project,path);
+      assert.deepEqual(view.tasks,old.tasks);
+      assert.deepEqual(view.turns,old.turns);
+    }
+  }
+  process.env.DECK_REPOSITORIES="[]";
+  assert.equal(api.snapshot(thread,folder).projects.find(p=>p.folder===folder).repository.revoked,true);
+});
+
+test("Local to Cloud to Local keeps the same task and unrelated Mac changes",async t=>{
+  const {api,worker,paired,project,local,read,send}=await setup(t);
+  const {runHandoff}=await import("./resident-handoff.mjs");
+  const {trustedGit,checkout}=await import("./resident-git.mjs");
+  const {readFileSync,writeFileSync}=await import("node:fs");
+  const root=process.env.HOME,folder=join(root,"mac"),remote=join(root,"remote.git");
+  const git=(...args)=>trustedGit(root,args,{fixture:true});
+  await git("init","-b","master",folder);
+  const file=join(folder,"work.txt");
+  writeFileSync(file,"original");
+  await git("-C",folder,"add","work.txt");
+  await git("-C",folder,"commit","-m","initial");
+  await git("clone","--bare",folder,remote);
+  await git("-C",folder,"remote","add","origin",remote);
+  const repo={id:707,name:"fixture/round-trip",branch:"master"};
+  process.env.DECK_REPOSITORIES=JSON.stringify([repo]);
+  process.env.DECK_PUBLISH_REPOSITORIES=String(repo.id);
+  const options={env:{...process.env,DECK_GIT_ROOT:join(root,"private")},fixture:true,remote,authorize:async()=>({remote,fixture:true})};
+  const mac=worker(paired),cloud=worker();
+  send(local);
+  const [job]=mac().work;
+  mac([report(job,{result})]);
+  const state=()=>read(local).tasks[0];
+  const taskId=state().id, history=read(local).turns;
+  const decide=(decision,execution,extra={})=>api.mutate({action:"handoff",project,thread:local,taskId,
+    routeRevision:state().routeRevision,operationId:state().transfer?.id,tree:state().transfer?.review?.tree,execution,decision,...extra});
+  async function run(host) {
+    const poll=operation=>host([],{operations:true,repositories:true,operation}).operation;
+    const op=poll();
+    assert.equal(op.taskId,taskId);
+    const result=await runHandoff(op,host===mac ? {...options,local:{folder,files:"write"}} : options);
+    poll({attempt:op.claim.attempt,result});
+    return op;
+  }
+  decide("begin","cloud",{repository:repo,consent:true});
+  await run(mac);
+  decide("latest","cloud");
+  const target=await run(cloud);
+  assert.equal(state().checkout.branch,"deck/task-"+target.id);
+  const work=await checkout(repo,target.id,options);
+  writeFileSync(join(work.folder,"work.txt"),"from cloud");
+  writeFileSync(join(folder,"notes.txt"),"keep");
+  decide("begin","local");
+  await run(cloud);
+  decide("transfer","local");
+  await run(cloud);
+  writeFileSync(file,"conflicting");
+  const pending=mac([],{operations:true}).operation;
+  const prepare=()=>runHandoff(pending,{...options,local:{folder,files:"write"}});
+  await assert.rejects(prepare(),/overlap local/);
+  assert.equal(state().execution,"cloud");
+  assert.equal(readFileSync(file,"utf8"),"conflicting");
+  assert.equal(readFileSync(join(work.folder,"work.txt"),"utf8"),"from cloud");
+  // Simulate resolving the conflict on the disposable Mac before acknowledging.
+  writeFileSync(file,"original");
+  mac([],{operations:true,operation:{attempt:pending.claim.attempt,result:await prepare()}});
+  assert.equal(state().id,taskId);
+  assert.equal(state().execution,"local");
+  assert.equal(state().checkout.branch,"master");
+  assert.equal(readFileSync(file,"utf8"),"from cloud");
+  assert.equal(readFileSync(join(folder,"notes.txt"),"utf8"),"keep");
+  assert.deepEqual(read(local).turns,history);
 });

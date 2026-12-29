@@ -643,7 +643,7 @@ export function Deck({ shared = false, mac = false }: { shared?: boolean; mac?: 
       {missions && <Missions initial={missions} monitor={monitor} close={()=>showMissions("")} installed={meta.installed} folder={current?.cwd??meta.recentDirs[0]} home={meta.home}/>}
       {teamView && <TeamTasks history={teams} selected={teamView} select={showTeam}
         create={()=>{showTeam("");setStartTeam(true);setNewOpen(true);}}/>}
-      {shared ? newOpen && <SharedTask defaultAgent={filter.agent !== "all" ? filter.agent : undefined} current={chat} dashboard={dashboard} refresh={refreshRoster}
+      {shared ? newOpen && <SharedTask defaultAgent={filter.agent !== "all" ? filter.agent : undefined} dashboard={dashboard} refresh={refreshRoster}
         local={mac ? meta : undefined} startTeam={startTeam} onTeam={id => { showTeam(id); void teams.refresh(); }}
         close={() => { setNewOpen(false); setStartTeam(false); }}
         onLaunched={followLaunch}
@@ -778,7 +778,7 @@ function SessionList({
           </span>
           <span className="project" title={shortPath(s.cwd,home)}>
             <strong>{agentInfo(s.agent).label}</strong>
-            <span><Folder size={12}/>{s.cwd?.split("/").pop() || "—"}</span>
+            <span><Folder size={12}/>{(shared ? s.cwd : s.cwd?.split("/").pop()) || "—"}</span>
           </span>
           <span className="condition" data-state={state} title={isUnread ? "Open chat to read and reply" : DISPLAY[state].hint}>
             <span>{isUnread ? "Unread" : DISPLAY[state].label}</span>
@@ -815,7 +815,7 @@ function SessionList({
       else folders.set(path, [session]);
     }
   }
-  const name = (path: string) => path.split("/").pop() || path || "Unknown folder";
+  const name = (path: string) => (folders.get(path)?.[0].sharedTask ? path : path.split("/").pop()) || path || "Unknown folder";
   const groups = [...folders].sort(([a], [b]) => name(a).localeCompare(name(b)) || a.localeCompare(b));
 
   return (

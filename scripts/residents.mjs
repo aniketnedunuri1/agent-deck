@@ -1,4 +1,4 @@
-import { chatDelivery, installTransfers, locked, transferView, changeTransfer, exchangeOperation, workspaceId } from "./resident-transfer.mjs";
+import { recordCheckout, checkoutView, chatDelivery, installTransfers, locked, transferView, changeTransfer, exchangeOperation, workspaceId } from "./resident-transfer.mjs";
 import { approvedRepository, repositories, connection, repositoryFor } from "./resident-repositories.mjs";
 import { createProject } from "./resident-cloud.mjs";
 import { binding, checkBinding, eligibleHost, enabled, enroll, expireMac, installHosts, interrupt, leaseMs, macSession, preference, routingInfo } from "./resident-hosts.mjs";
@@ -6,7 +6,7 @@ import { binding, checkBinding, eligibleHost, enabled, enroll, expireMac, instal
 // Start "node scripts/residents.mjs worker" to run jobs independently.
 import { cardActivity, decodeChatImages, historyBudget } from "./resident-cloud.mjs";
 import { award, companions, installCompanions } from "./resident-companions.mjs";
-import { catalog, cloudFolder, sharedRoot } from "./resident-cloud.mjs";
+import { displayProjects, catalog, cloudFolder, sharedRoot } from "./resident-cloud.mjs";
 import { randomUUID, createHash } from "node:crypto";
 import { mkdirSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
@@ -237,13 +237,16 @@ function hostInfo() {
 function sharedCatalog(db) {
   const projects=catalog(cloud,shared);
   if (enabled()) {
+    const approved=repositories();
     for (const project of projects) {
       db.prepare("INSERT OR IGNORE INTO logical_projects VALUES(?,lower(hex(randomblob(16))))").run(project.folder);
       project.repository=connection(db,project.folder);
+      const repo=project.repository;
+      if (repo && !approved.some(r=>r.id===repo.id && r.name===repo.name && r.branch===repo.branch)) repo.revoked=true;
       project.projectId=db.prepare("SELECT projectId FROM logical_projects WHERE folder=?").get(project.folder).projectId;
     }
   }
-  return projects;
+  return displayProjects(projects);
 }
 
 export function dashboard() {
@@ -307,10 +310,13 @@ export function snapshot(thread,requestedProject,controller) {
       const direct = agents.find(a=>a.id===thread);
       const project = direct ? selectedProject(direct,requestedProject)
         : rooms.some(r=>r.id===thread) ? projectFor(db,thread) : null;
+      if (shared && direct && requestedProject && project!==requestedProject)
+        throw Error("Project access unavailable. The original conversation is retained.");
       const tasks = project ? tasksFor(db,thread,project) : [];
       for (const task of tasks) {
         if (shared) Object.assign(task,binding(db,task.id),{transfer:transferView(db,task.id,now),
           reconcile:!!db.prepare("SELECT 1 FROM turn_routes r JOIN task_routes k USING(projectId) WHERE k.taskId=? AND r.reconcile=1").get(task.id)});
+        if (shared && task.routeRevision) task.checkout=checkoutView(db,task);
         if (direct) task.control = sessionControl(db,task.id,now,controller);
         task.worktree = getWorktree(db,task.id);
         task.native = nativeState(db,task.id);
@@ -1330,7 +1336,14 @@ function claim(db, now, host) {
   if (shared) {
     Object.assign(turn,binding(db,turn.taskId),{attempt});
     if (turn.execution==="local") delete agent.folder;
-    else if (row.repository) {turn.repository=row.repository;turn.workspaceId=workspaceId(db,turn.taskId);}
+    if (row.repository) {
+      turn.repository=row.repository;
+      if (turn.execution==="cloud") {
+        turn.workspaceId=workspaceId(db,turn.taskId);
+        turn.requireExisting=!!db.prepare("SELECT 1 FROM task_checkouts WHERE taskId=?").get(turn.taskId);
+      }
+      db.prepare("DELETE FROM checkout_observations WHERE taskId=?").run(turn.taskId);
+    }
     const images=db.prepare("SELECT payload FROM chat_images WHERE turnId=?").get(turn.id);
     if (images) turn.images=JSON.parse(images.payload);
   }
@@ -1728,6 +1741,8 @@ function exchange(db,poll,host,now) {
       continue;
     }
     reported.delete(turn.id);
+    if (shared && job.checkout) recordCheckout(db,turn.taskId,job.checkout,now);
+    if (shared && job.checkout===null) db.prepare("DELETE FROM checkout_observations WHERE taskId=?").run(turn.taskId);
     if (job.activity && !turn.cancelled)
       db.prepare("UPDATE turns SET activity=? WHERE id=? AND activity<>?").run(job.activity,turn.id,job.activity);
     if (job.result) {

@@ -3,7 +3,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { publish } from "./resident-publish.mjs";
 import { runHandoff } from "./resident-handoff.mjs";
-import { checkout } from "./resident-git.mjs";
+import { checkout, observeCheckout } from "./resident-git.mjs";
 import { verifyPermissions } from "./resident-permissions.mjs";
 // Supervised private-host runner. Only the web service opens the queue.
 import { randomUUID } from "node:crypto";
@@ -62,11 +62,13 @@ export async function runOutbound({
     const {turn,agent,signal}=input;
     if (!turn.repository) return runTurn(input);
     input.onActivity("Checking repository authorization");
-    const task=await checkout(turn.repository,turn.workspaceId ?? turn.taskId,{env,signal});
+    const task=await checkout(turn.repository,turn.workspaceId ?? turn.taskId,{env,signal,requireExisting:turn.requireExisting});
     signal.throwIfAborted();
     input.verifyLaunch();
     input.onActivity(task.branch+" · "+task.base);
-    return runTurn({...input,agent:{...agent,folder:task.folder},isolatedRepository:true});
+    input.onCheckout(await observeCheckout(task,signal));
+    try { return await runTurn({...input,agent:{...agent,folder:task.folder},isolatedRepository:true}); }
+    finally { input.onCheckout(await observeCheckout(task,signal)); }
   }
   async function operation(op,signal,check) {
     if (op.claim.device!=="cloud" || !env.DECK_GIT_ROOT) throw Error("Cloud Git unavailable.");
@@ -103,7 +105,7 @@ export async function pollQueue({config,runTurn,fetch,availableMemory,signal,now
   async function poll() {
     // Activity or results can arrive while fetch is pending. Only retire results
     // included in this exact request, after a matching acknowledgement.
-    const jobs = Array.from(active, ([id,{activity,result,attempt}]) => ({id,activity,result,attempt}));
+    const jobs = Array.from(active, ([id,{activity,result,attempt,checkout}]) => ({id,activity,result,attempt,checkout}));
     const receipt=control && {attempt:control.attempt,result:control.result};
     const body = JSON.stringify({operations:!!operation,operation:receipt,protocol:2,owner,sequence:++sequence,...details(),...memorySample(availableMemory()),jobs});
     const timeout = AbortSignal.timeout(Math.min(4000,timeLeft()));
@@ -138,7 +140,10 @@ export async function pollQueue({config,runTurn,fetch,availableMemory,signal,now
           job.result={error:error.code || error.name!=="Error" ? "Check the selected workspace and worker." : error.message.slice(0,350)};
         });
     }
-    for (const job of jobs) if (job.result) active.delete(job.id);
+    for (const job of jobs) {
+      if (job.result) active.delete(job.id);
+      else if (active.get(job.id)?.checkout===job.checkout) delete active.get(job.id).checkout;
+    }
     for (const id of data.cancel) active.get(id)?.controller.abort(Error("Stopped"));
     for (const work of data.work) {
       check(work);
@@ -150,7 +155,7 @@ export async function pollQueue({config,runTurn,fetch,availableMemory,signal,now
       started.add(id);
       if (started.size > 4096) started.delete(started.values().next().value);
       active.set(id,job);
-      const execute = config.root || config.mac ? input=>runTurn({...input, sharedProject:true,
+      const execute = config.root || config.mac ? input=>runTurn({...input, sharedProject:true,onCheckout:value=>{job.checkout=value;},
         verifyLaunch:()=>{timeLeft();check(work);}}) : runTurn;
       job.done = executeTurn(work,job.controller,execute,now,activity=>{
         job.activity = (job.activity+"\n"+activity).slice(-1500);

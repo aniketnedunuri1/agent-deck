@@ -15,7 +15,7 @@ import { desktop, type ClientSession } from "@/lib/client";
 import type { ChatItem } from "@/lib/types";
 import { GhosttyButton, SessionDetail } from "./session-detail";
 import { SharedDelivery } from "./shared-delivery";
-import { HostChoice, TaskHost, hostStatus } from "./execution-host";
+import { CheckoutStatus, HostChoice, TaskHost, hostStatus } from "./execution-host";
 import type { Execution } from "@/lib/residents";
 import { changeCard } from "./shared-deck";
 import { cn } from "@/lib/utils";
@@ -562,11 +562,15 @@ function Conversation({ card, updated, refreshCard, embedded, history, terminal,
   const waiting=hostStatus(data,task,agent?.provider) || (macReadOnly &&
     active.some(t=>t.taskId===task.id && t.permissions?.files==="write") ? "Waiting for Mac edit access" : undefined);
   const gitCommand=repository && task.execution==="cloud" && /^\/git (merge|pr)$/.test(draft.trim());
-  const hold=task.reconcile ? "Check the interrupted write on its host before resuming this project." :
+  const unavailable=!!data.projects && !!agent && (!projectInfo || repository?.revoked || (localHost &&
+    (task.device!==data.mac?.device || !data.mac?.grants.includes(task.projectId ?? ""))));
+  const empty=!data.turns.some(t=>t.taskId===task.id);
+  const checkoutStatus=data.projects && agent && <CheckoutStatus task={task} project={projectInfo} online={data.online} mac={data.mac} empty={empty}/>;
+  const hold=unavailable ? "Disconnected. Check project and host access to continue here." : task.reconcile ? "Check the interrupted write on its host before resuming this project." :
     task.transfer && task.transfer.stage!=="done" && !(gitCommand && task.transfer.delivery) ? "Project paused for review." : undefined;
   const hostChoice=data.routing && agent && data.project && task.routeRevision ?
     <TaskHost key={task.id} task={task} projectName={sharedName} linked={!!repository} repositories={data.repositories} project={data.project} save={save} busy={busy}
-      empty={!data.turns.some(t=>t.taskId===task.id)} available={!!task.projectId && !!data.mac?.grants.includes(task.projectId)}/> : undefined;
+      empty={empty} available={!!task.projectId && !!data.mac?.grants.includes(task.projectId)}/> : undefined;
   const delivery=repository && data.routing && data.project && agent ?
     <SharedDelivery key={task.id} task={task} project={data.project} repository={repository} save={save} busy={busy}/> : undefined;
   const editsEnabled = !!canEdit && (defaultEdits ? editTask !== task.id : editTask === task.id);
@@ -667,7 +671,7 @@ function Conversation({ card, updated, refreshCard, embedded, history, terminal,
 
   async function send(lookup = false, images?: string[], onSent?: () => void) {
     const prompt = lookup ? "/status" : draft.trim() || (images?.length ? "Describe the attached image(s)." : "");
-    if (busy || !canSend(task) || !prompt || (!lookup && (preview.warning || (blocked && !preview.local)))) return;
+    if (busy || unavailable || !canSend(task) || !prompt || (!lookup && (preview.warning || (blocked && !preview.local)))) return;
     const taskId = task.id;
     const requestId = !lookup && attempt.current?.prompt === prompt && attempt.current.taskId === taskId &&
       attempt.current.images?.length === images?.length && !images?.some((url,i)=>attempt.current?.images?.[i] !== url)
@@ -725,9 +729,9 @@ function Conversation({ card, updated, refreshCard, embedded, history, terminal,
       <SessionDetail key={task.id} session={session} home="" now={updated ?? session.updatedAt}
         onClose={back} onRead={() => {}} onChanged={() => refreshCard?.()}
         shared={{
-          delivery, hostChoice, localHost, messages, draft, changeDraft, send: (images,onSent) => void send(false,images,onSent),
+          checkoutStatus, delivery, hostChoice, localHost, messages, draft, changeDraft, send: (images,onSent) => void send(false,images,onSent),
           closeSession: async () => { await changeCard(task.id,"close"); refreshCard?.(); back(); },
-          resume: async () => { await changeCard(task.id,"restore"); refreshCard?.(); }, busy: busy || !canSend(task) || !!planChild,
+          resume: async () => { await changeCard(task.id,"restore"); refreshCard?.(); }, busy: busy || unavailable || !canSend(task) || !!planChild,
           warning: hold || preview.warning || (!canSend(task) ? "Open the run log to manage control of this chat." : undefined),
           interrupt: running ? () => void save({action:"stop",id:running.id}) : undefined,
           openTools: () => { setTools(true); setTerminal(true); },
@@ -792,6 +796,7 @@ function Conversation({ card, updated, refreshCard, embedded, history, terminal,
         </DropdownMenuContent>
       </DropdownMenu>}
     </header>
+    {checkoutStatus}
     {(!activity || (agent?.provider === "codex" && data.personal && data.project)) &&
       <div className="flex min-w-0 shrink-0 flex-wrap items-center gap-1 border-b px-2 py-1.5 @md/chat:px-4">
         {data.projects && agent && !agent.chat && data.project &&
@@ -816,7 +821,7 @@ function Conversation({ card, updated, refreshCard, embedded, history, terminal,
       No valid team plan in the latest reply. Ask for a revised proposal using Task tools.
     </p>}
     {!activity && agent && <DelegationBar key={"delegate-" + task.id} data={data} task={task} agent={agent}
-      busy={busy || !canSend(task)} save={save} visit={visit} propose={() => {
+      busy={busy || unavailable || !canSend(task)} save={save} visit={visit} propose={() => {
         const prefix = "Propose one scoped assignment to Forge for this task in a fenced forge-brief block. Include limits and expected evidence. Omit private details.";
         const next = draft.startsWith(prefix) ? draft : prefix + "\n\n" + draft;
         if (next.length > 16000) return toast.error("Shorten the draft before adding a request.");
@@ -894,15 +899,15 @@ function Conversation({ card, updated, refreshCard, embedded, history, terminal,
       {!preview.local && !preview.warning && !!held.size && <p role="status" className="mb-2 max-h-[12dvh] overflow-y-auto text-xs text-muted-foreground wrap-anywhere">
         {Array.from(held, ([reason, names]) => names.join(", ") + " (" + reason + ")").join(". ")}. New messages will queue.
       </p>}
-      {runner === "native" && <NativeSession key={task.id} task={task} data={data} busy={busy || !canSend(task)} save={save}
+      {runner === "native" && <NativeSession key={task.id} task={task} data={data} busy={busy || unavailable || !canSend(task)} save={save}
         pending={active.some(turn => turn.taskId === task.id)} />}
       <RouteBar task={task} codex={members.some(member => member.provider === "codex")} preview={preview}
-        save={save} busy={busy || !canSend(task)} lookup={() => void send(true)} />
+        save={save} busy={busy || unavailable || !canSend(task)} lookup={() => void send(true)} />
       <form className="@container rounded-xl border focus-within:border-ring" onSubmit={e => { e.preventDefault(); void send(); }}>
         {personal && runner === "native" && data.project && !busy && canSend(task) && !data.delegations.some(d => d.childTaskId === task.id) &&
           <SkillPicker thread={current.id} taskId={task.id} project={data.project} draft={draft}
             changeDraft={changeDraft} focus={() => message.current?.focus()} />}
-        <Textarea ref={message} aria-label="Message" maxLength={16000} readOnly={busy || !canSend(task)} value={draft}
+        <Textarea ref={message} aria-label="Message" maxLength={16000} readOnly={busy || unavailable || !canSend(task)} value={draft}
           onChange={e => changeDraft(e.target.value)} placeholder={agent && /^forge$/i.test(agent.name) ? "What should Forge do?" : "Message " + current.name + "…"}
           className="max-h-[24dvh] min-h-14 resize-none border-0 shadow-none focus-visible:ring-0 dark:bg-transparent"
           onKeyDown={e => {
@@ -934,7 +939,7 @@ function Conversation({ card, updated, refreshCard, embedded, history, terminal,
               {agent.runsToday}{agent.dailyLimit === null ? (agent.runsToday === 1 ? " run" : " runs") : "/" + agent.dailyLimit} today
             </span>
           </> : <span className="mr-auto flex min-w-0 items-center gap-1 truncate"><ChevronsRight className="size-4" />{members.length} replies per message</span>}
-          <Button type="submit" className="ml-auto @lg:ml-0" aria-label="Send message" title={!preview.local && !writeGrant && !defaultEdits && permissions.files === "write" ? "Review workspace write" : "Send message"} size="icon" disabled={busy || !canSend(task) || !draft.trim() || !!preview.warning || (blocked && !preview.local)}><ArrowUp /></Button>
+          <Button type="submit" className="ml-auto @lg:ml-0" aria-label="Send message" title={!preview.local && !writeGrant && !defaultEdits && permissions.files === "write" ? "Review workspace write" : "Send message"} size="icon" disabled={busy || unavailable || !canSend(task) || !draft.trim() || !!preview.warning || (blocked && !preview.local)}><ArrowUp /></Button>
         </div>
       </form>
       {agent?.provider === "codex" && data.personal && data.project && <div className="mt-1 flex min-w-0 items-center">
@@ -998,8 +1003,8 @@ export function Residents({ cards, updated, embedded, shared, roster = [], refre
   const [selections, setSelections] = useState<Record<string, string>>({});
   const data = snapshot?.data;
   const agents = data?.agents.filter(a => !a.chat) ?? [];
-  const recentProject = roster.find(r => r.updatedAt && !r.archived)?.project;
-  const sharedFolder = selectedFolder || (data?.projects?.some(p => p.folder === recentProject) && recentProject) || data?.projects?.[0]?.folder || "";
+  const sharedFolder = selectedFolder || data?.projects?.find(p=>p.group==="Workspace")?.folder || "";
+  const labeledRoster = roster.map(row=>({...row,projectLabel:data?.projects?.find(p=>p.folder===row.project)?.name}));
   const current = data && [...data.agents, ...data.rooms].find(item => item.id === thread);
   const historyAgent = data?.agents.find(a => a.id === history?.thread);
   const general = data?.tasks[0];
@@ -1112,12 +1117,12 @@ export function Residents({ cards, updated, embedded, shared, roster = [], refre
             <div className="md:hidden">{newAgent}</div>
           </div>}
           {agents.map(agent => {
-            const rows = roster.filter(row => row.thread === agent.id && agent.projects.includes(row.project) && (!shared || row.project === sharedFolder));
+            const rows = labeledRoster.filter(row => row.thread === agent.id && agent.projects.includes(row.project) && (!shared || row.project === sharedFolder));
             const live = rows.filter(working);
             const latest = live[0] ?? rows.find(row => row.updatedAt && !row.archived);
             return <div key={agent.id}><Button variant="ghost" aria-pressed={agent.id === thread}
             className="h-auto w-full justify-start gap-2 px-2 py-1.5 text-left aria-pressed:bg-sidebar-accent [&_.buddy]:size-9"
-            disabled={busy} onClick={async () => {
+            disabled={busy || (shared && !sharedFolder)} onClick={async () => {
               if (shared && !await openProject(agent,sharedFolder,save)) return;
               if (latest) select(agent.id, latest.taskId, latest.project);
               else select(agent.id, undefined, shared ? sharedFolder : undefined);
@@ -1202,7 +1207,7 @@ export function Residents({ cards, updated, embedded, shared, roster = [], refre
       add(false); select(""); selectFolder(folder); reload(n => n+1); refreshRoster?.();
     }} />}
     {historyAgent && <TaskHistory owner={historyAgent.name} project={history?.project}
-      rows={roster.filter(r => r.thread === historyAgent.id && historyAgent.projects.includes(r.project))}
+      rows={labeledRoster.filter(r => r.thread === historyAgent.id && historyAgent.projects.includes(r.project) && (!shared || r.project===sharedFolder))}
       busy={busy} save={save} selected={task?.id} close={() => browse(undefined)}
       open={row => { browse(undefined); setTerminal(false); select(row.thread, row.taskId, row.project); }} />}
     {configuring && data && <Dialog open onOpenChange={open => { if (!busy) configure(open); }}>

@@ -31,7 +31,7 @@ export function CompanionDex({ partners, selected, select, reload, shared }: {
             {sorted.map(p => (
               <button key={p.id} aria-pressed={p.id === current.id} onClick={()=>select(p.id)} title={p.project}>
                 <Companion id={p.id} partner={p}/>
-                <span><strong>{p.project.split("/").pop() || "/"}</strong>
+                <span><strong>{shared ? p.project : p.project.split("/").pop() || "/"}</strong>
                   <small>{agentInfo(p.agent).label} · Lv. {stats(p).level}</small></span>
               </button>
             ))}

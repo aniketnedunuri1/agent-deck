@@ -10,7 +10,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { Input } from "./ui/input";
 import { Label } from "./ui/label";
 
-type Row = SessionSummary;
+type Row = SessionSummary & {projectLabel?:string};
 type Change = Extract<Action, { action: "organizeTask" }>["change"];
 type Links = { rows: Row[]; selected?: string; open: (row: Row) => void };
 
@@ -28,6 +28,7 @@ function state(row: Row) {
 }
 
 function folder(row: Row) {
+  if (row.projectLabel) return row.projectLabel;
   return row.project.endsWith("/" + row.thread) ? "Personal" : row.project.split("/").pop() || "/";
 }
 

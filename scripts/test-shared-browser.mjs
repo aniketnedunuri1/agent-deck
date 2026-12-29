@@ -21,7 +21,7 @@ writeFileSync(join(project,".gitignore"),"private.txt");
 writeFileSync(join(project,"private.txt"),"ignored");
 delete process.env.DECK_LOGIN;
 delete process.env.DECK_HOST;
-Object.assign(process.env,{DECK_WORKSPACE:dir("Main"),DECK_PROJECTS_DIR:dir("projects"),DECK_PREVIEW:"1",DECK_HOST_ROUTING:"1",DECK_PUBLISH_REPOSITORIES:"1234",DECK_REPOSITORIES:JSON.stringify([{id:1234,name:"fixture/sample",branch:"main"}]),DECK_SHARED_EDITS:"1",
+Object.assign(process.env,{DECK_PROJECT_NAME:"General Workspace",DECK_WORKSPACE:dir("Main"),DECK_PROJECTS_DIR:dir("projects"),DECK_PREVIEW:"1",DECK_HOST_ROUTING:"1",DECK_PUBLISH_REPOSITORIES:"1234",DECK_REPOSITORIES:JSON.stringify([{id:1234,name:"fixture/sample",branch:"main"},{id:4321,name:"fixture/agent-deck",branch:"main"},{id:5678,name:"fixture/ambassador-ops",branch:"master"},{id:6789,name:"fixture/return",branch:"main"}]),DECK_SHARED_EDITS:"1",
   DECK_RESIDENTS_DIR:dir("state"),DECK_MANAGED_WORKER:"1",DECK_OUTBOUND_WORKER:"1",
   DECK_WORKER_TOKEN_FILE:join(root,"token")});
 writeFileSync(process.env.DECK_WORKER_TOKEN_FILE,randomBytes(32).toString("base64url"),{mode:0o600});
@@ -41,6 +41,8 @@ async function send(page,text,edit=true) {
 try {
   const api=await import("./residents.mjs");
   const {projectId}=api.dashboard().projects[0];
+  for (const repo of api.dashboard().repositories.filter(r=>[4321,5678].includes(r.id)))
+    api.connectRepository(repo.name.split("/")[1],repo);
   const paired=api.enrollMac([projectId]);
   await app.prepare();
   server.listen(0,"127.0.0.1");
@@ -78,6 +80,18 @@ try {
   await button(laptop,"New task").first().click();
   await laptop.getByLabel("Recent folders").waitFor();
   await button(laptop,"Browse").waitFor();
+  for (const [page,device] of [[laptop,"desktop"],[phone,"phone"]]) {
+    if (page===phone) await button(phone,"New task").click();
+    assert.equal(await page.locator("#cwd").inputValue(),"General Workspace");
+    await page.getByLabel("Recent folders").click();
+    await page.getByText("GitHub projects",{exact:true}).waitFor();
+    const option=page.getByRole("option",{name:/Ambassador Ops/});
+    await option.waitFor();
+    if (process.env.DECK_SCREENSHOTS) await page.screenshot({animations:"disabled",path:"dist/qa/projects-"+device+".png"});
+    await option.click();
+    await page.getByText(/Base master/).waitFor();
+    if (page===phone) await button(phone,"Cancel").click();
+  }
   await laptop.getByLabel("Add Reviewer").check();
   await laptop.getByLabel("Team task",{exact:true}).waitFor();
   await laptop.getByLabel("Add Reviewer").uncheck();
@@ -164,6 +178,9 @@ try {
   await button(phone,"Cancel").click();
   await button(phone,"Navigation").click();
   await button(phone,"Persistent agents").click();
+  const picker=phone.locator("select[aria-label=Project]");
+  await picker.locator("option:checked").filter({hasText:"General Workspace"}).waitFor({state:"attached"});
+  await picker.selectOption(folder);
   await phone.locator("select[aria-label=Project] option:checked").filter({hasText:"Sample app"}).waitFor({state:"attached"});
   await button(phone,"New agent").click();
   await phone.locator("#agent-runner").waitFor();
@@ -177,7 +194,13 @@ try {
   await phone.getByLabel("Task reasoning").waitFor();
   await send(phone,"What color?");
   await phone.getByText("Reply number 3",{exact:false}).first().waitFor();
+  // A new client should find and reopen the same project after display-only archiving.
+  process.env.DECK_ARCHIVED_PROJECT_IDS=api.dashboard().projects.find(p=>p.folder===folder).projectId;
   const second=await client(1280);
+  const search=second.getByLabel("Filter sessions");
+  await search.fill("Sample app");
+  await second.locator(".session-folder .party-row").filter({hasText:"Chat 1"}).waitFor();
+  await search.fill("");
   await second.locator(".party-row").filter({hasText:"Chat 1"}).waitFor();
   await second.locator('section[aria-label="Agent sessions"] .party-row').filter({hasText:"Atlas"}).first().waitFor();
   assert.equal(await second.locator(".session-folder .party-row").count(),1);
@@ -195,6 +218,8 @@ try {
   await second.getByText("Reply number 2",{exact:true}).last().waitFor();
   await button(second,"Close").click();
   await button(second,"Persistent agents").click();
+  await second.locator('optgroup[label="Archived"] option').filter({hasText:"Sample app"}).waitFor({state:"attached"});
+  await second.locator("select[aria-label=Project]").selectOption(folder);
   await second.getByRole("button",{name:/Check colors/}).first().click();
   await second.getByText("Reply number 3",{exact:false}).first().waitFor();
   assert.equal(calls[2].turn.permissions.files,"write");
@@ -204,9 +229,10 @@ try {
   assert.equal(calls[3].task.id,calls[2].task.id);
   assert.equal(calls[3].agent.folder,folder);
   assert.equal(calls[3].history[0].answer,"Reply number 3");
+  delete process.env.DECK_ARCHIVED_PROJECT_IDS;
   const mac=await client(1280);
   await button(mac,"New task").click();
-  await mac.locator("#cwd").fill("Main");
+  assert.equal(await mac.locator("#cwd").inputValue(),"General Workspace");
   await button(mac,"Local").click();
   await mac.getByRole("button",{name:/Start chat/}).click();
   await button(mac,"Run log").waitFor();
@@ -235,13 +261,13 @@ try {
   await button(mobile,"Stay Local").click();
   assert.equal(api.dashboard().projects.find(p=>p.projectId===projectId).repository,undefined);
   await button(mobile,"Cloud").click();
-  await mobile.getByLabel("GitHub repository").selectOption("1234");
+  await mobile.getByLabel("GitHub repository").selectOption("6789");
   assert.ok(await button(mobile,"Connect and review").isDisabled());
   await mobile.getByLabel(/Allow the private server/).check();
   await button(mobile,"Connect and review").click();
   await button(mobile,"Cancel move").click();
   await button(mobile,"Deliver changes").waitFor();
-  assert.equal(api.dashboard().projects.find(p=>p.projectId===projectId).repository.id,1234);
+  assert.equal(api.dashboard().projects.find(p=>p.projectId===projectId).repository.id,6789);
   assert.equal(await button(mobile,"Local").getAttribute("aria-pressed"),"true");
   await button(mac,"Close").click();
   await button(mac,"New task").click();
@@ -252,10 +278,12 @@ try {
   assert.ok(await connect.isDisabled());
   await mac.getByLabel(/Allow the private server/).check();
   await connect.click();
-  await mac.waitForFunction(()=>document.querySelector("#cwd")?.value==="sample");
-  assert.equal(api.dashboard().projects.find(p=>p.name==="sample").repository.id,1234);
+  await mac.waitForFunction(()=>document.querySelector("#cwd")?.value==="Sample");
+  assert.equal(api.dashboard().projects.find(p=>p.name==="Sample").repository.id,1234);
   await button(mac,"Cloud").click();
   await mac.getByRole("button",{name:/Start chat/}).click();
+  await mac.locator("summary").filter({hasText:"Checkout pending"}).click();
+  if (process.env.DECK_SCREENSHOTS) await mac.screenshot({animations:"disabled",path:"dist/qa/checkout.png"});
   await button(mac,"Deliver changes").click();
   await button(mac,"Review diff").click();
   await button(mac,"End review").click();

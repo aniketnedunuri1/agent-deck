@@ -7,6 +7,7 @@ export function installTransfers(db) {
   db.exec(`CREATE TABLE IF NOT EXISTS transfers(
     taskId TEXT PRIMARY KEY,projectId TEXT NOT NULL,active INTEGER NOT NULL,data TEXT NOT NULL);
     CREATE UNIQUE INDEX IF NOT EXISTS transfer_lock ON transfers(projectId) WHERE active=1;
+    CREATE TABLE IF NOT EXISTS checkout_observations(taskId TEXT PRIMARY KEY,revision INTEGER,branch TEXT,head TEXT,changed INTEGER,checkedAt INTEGER);
     CREATE TABLE IF NOT EXISTS task_checkouts(taskId TEXT PRIMARY KEY,workspaceId TEXT NOT NULL,commitId TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS publish_events(id TEXT,taskId TEXT,atMs INTEGER,actor TEXT,worker TEXT,decision TEXT,
       repository INTEGER,destination TEXT,commitId TEXT,result TEXT);
@@ -20,6 +21,23 @@ export function operation(db,id) {
 }
 export function workspaceId(db,id) {
   return db.prepare("SELECT workspaceId FROM task_checkouts WHERE taskId=?").get(id)?.workspaceId ?? id;
+}
+// Accept metadata only from a matched worker attempt. The route revision
+// invalidates the old host's observation on every move, including returns.
+export function recordCheckout(db,id,value,now) {
+  const route=binding(db,id);
+  if (!route || !value) return;
+  const {branch,head,changed}=value;
+  if (!hash(head) || !Number.isSafeInteger(changed) || changed<0 ||
+      typeof branch!=="string" || !/^[^\s\p{C}]{1,255}$/u.test(branch)) return;
+  if (route.execution==="cloud" && branch!=="deck/task-"+workspaceId(db,id)) return;
+  if (route.execution==="cloud") db.prepare("INSERT OR IGNORE INTO task_checkouts VALUES(?,?,?)").run(id,id,head);
+  db.prepare("INSERT OR REPLACE INTO checkout_observations VALUES(?,?,?,?,?,?)")
+    .run(id,route.routeRevision,branch,head,changed,now);
+}
+export function checkoutView(db,task) {
+  return db.prepare("SELECT branch,head,changed,checkedAt FROM checkout_observations WHERE taskId=? AND revision=?")
+    .get(task.id,task.routeRevision);
 }
 // Only authenticated chat sends can start a sequence. Worker replies provide
 // results, never the next action. Stop on errors or indeterminate outcomes.
@@ -130,6 +148,7 @@ export function changeTransfer(db,body,now) {
     const last=db.prepare("SELECT activity FROM turns WHERE taskId=? AND local=0 ORDER BY rowid DESC LIMIT 1").get(taskId);
     const tests=last?.activity.match(/Tests (?:passed|failed) \(exit -?\d+\)/g) ?? [];
     put(db,{id,taskId,delivery,tests,projectId:source.projectId,source,target,repo,stage:"inspect",workspaceId:workspaceId(db,taskId),
+      requireExisting:!!db.prepare("SELECT 1 FROM task_checkouts WHERE taskId=?").get(taskId),
       provider:profile.provider,model:profile.model,checkpoint:task.revision,branch:(delivery ? "deck/review-" : "deck/transfer-")+id},actor);
     return taskId;
   }
@@ -245,6 +264,7 @@ export function exchangeOperation(db,poll,device,now) {
           const folder=db.prepare("SELECT project FROM tasks WHERE id=?").get(op.taskId).project;
           ensure(repositoryFor(db,folder)?.id===op.repo.id,"Connection changed.");
           complete(db,op,reply.result);
+          recordCheckout(db,op.taskId,reply.result.checkout,now);
           if (op.chat) advanceChat(op);
         } catch (error) { op.stage="failed";op.error=error.message; }
         op.claim=undefined;

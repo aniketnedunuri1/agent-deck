@@ -75,7 +75,7 @@ export function SessionDetail({
   onRead,
 }: {
   shared?: {
-    delivery?: React.ReactNode; hostChoice?: React.ReactNode; localHost?: boolean; messages: ChatItem[]; draft: string; changeDraft: (value: string) => void;
+    checkoutStatus?: React.ReactNode; delivery?: React.ReactNode; hostChoice?: React.ReactNode; localHost?: boolean; messages: ChatItem[]; draft: string; changeDraft: (value: string) => void;
     busy: boolean; send: (images?: string[], onSent?: () => void) => void;
     closeSession: () => Promise<void>; resume: () => Promise<void>; interrupt?: () => void; openTools: () => void;
     rename: (name: string) => Promise<void>; warning?: string;
@@ -360,6 +360,7 @@ export function SessionDetail({
           )}
         </div>
       </header>
+      {shared?.checkoutStatus}
 
       {displayState(s, now) === "input" && s.approval && (
         <div role="status" className="shrink-0 border-b bg-chart-3/10 px-6 py-3 text-sm md:px-8">

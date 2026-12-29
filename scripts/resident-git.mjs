@@ -109,7 +109,7 @@ export function taskGit(task,args,options) {
 // Only one worker holds the cloud lease. Serialize cache mutations within
 // that worker. Publish complete directories by rename and retain partials
 // for operator recovery. A continuation never replaces a previous checkout.
-export async function checkout(repo,id,{env=process.env,authorize=github,signal,commit,ref}={}) {
+export async function checkout(repo,id,{env=process.env,authorize=github,signal,commit,ref,requireExisting=false}={}) {
   if (!/^[a-f0-9-]{36}$/.test(id) || !Number.isSafeInteger(repo.id) || !path.isAbsolute(env.DECK_GIT_ROOT || ""))
     throw Error("Configure private repository storage.");
   const root=await directory(env.DECK_GIT_ROOT);
@@ -131,6 +131,7 @@ export async function checkout(repo,id,{env=process.env,authorize=github,signal,
         throw Error("Review the existing workspace.");
       return {...task,base:state.base,reused:true};
     }
+    if (requireExisting) throw Error("Task checkout missing. Restore the original workspace before continuing.");
     const source=ref ?? repo.branch;
     if (!/^[\w][\w./-]*$/.test(source) || source.includes("..")) throw Error("Invalid source branch.");
     const options={...auth,signal};
@@ -154,4 +155,23 @@ export async function checkout(repo,id,{env=process.env,authorize=github,signal,
     await rename(tmp,parent);
     return {...task,base,cached};
   });
+}
+
+// Only worker-observed values cross the broker. Never return filenames or
+// private Mac paths. An unavailable observation must not fail a provider run.
+export async function observeCheckout(task,signal) {
+  try {
+    const git=args=>taskGit(task,["--no-optional-locks",...args],{signal:signal ? AbortSignal.any([signal,AbortSignal.timeout(3000)]) : AbortSignal.timeout(3000)});
+    const branch=await git(["symbolic-ref","--short","HEAD"]);
+    if (task.branch && branch!==task.branch) return null;
+    const head=await git(["rev-parse","HEAD"]);
+    const status=await git(["status","--porcelain=v1","--untracked-files=all","-z"]);
+    const paths=status.split("\0");
+    let changed=0;
+    for (let i=0;i<paths.length && paths[i];i++) {
+      if (/[RC]/.test(paths[i].slice(0,2))) i++;
+      changed++;
+    }
+    return {branch,head,changed};
+  } catch { return null; }
 }

@@ -4,7 +4,8 @@ import { constants, accessSync, lstatSync, readFileSync, realpathSync, writeFile
 import { homedir } from "node:os";
 import path from "node:path";
 import { publish } from "./resident-publish.mjs";
-import { runHandoff } from "./resident-handoff.mjs";
+import { observeCheckout } from "./resident-git.mjs";
+import { runHandoff, sourceGit } from "./resident-handoff.mjs";
 import { pollQueue } from "./resident-outbound.mjs";
 import { runTurn } from "./resident-provider.mjs";
 import { hostMemory } from "./resident-execution.mjs";
@@ -86,13 +87,22 @@ export function runMac(file,{signal=new AbortController().signal,fetch=globalThi
     agent.folder=grant.folder;
   }
   // Never serialize a local path or a raw exception in an activity report.
-  async function execute({agent,turn,history,agentNames,task,facts,signal,onActivity,onUsage,verifyLaunch}) {
+  async function execute({agent,turn,history,agentNames,task,facts,signal,onActivity,onUsage,verifyLaunch,onCheckout}) {
     const redact=value=>String(value).replaceAll(agent.folder,"[project]").replaceAll(homedir(),"[home]");
+    async function observe() {
+      if (!turn.repository) return;
+      try {
+        const task=await sourceGit({repo:turn.repository},{local:{folder:agent.folder}});
+        onCheckout(await observeCheckout(task,signal));
+      } catch { onCheckout(null); }
+    }
     try {
+      await observe();
       verifyLaunch();
       return redact(await provider({agent,turn,history,agentNames,task,facts,signal,onUsage,
         sharedProject:true,verifyLaunch,onActivity:text=>onActivity(redact(text))}));
     } catch { throw Error("Mac provider failed. Check the selected CLI, folder and permissions on the Mac."); }
+    finally { await observe(); }
   }
   function operation(op,signal,guard) {
     const local=grants.find(g=>g.projectId===op.projectId);

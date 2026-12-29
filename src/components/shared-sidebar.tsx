@@ -9,14 +9,29 @@ import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "./ui/dialog";
 
+export function projectGroups(projects: SharedProject[]) {
+  return ["Workspace","GitHub projects","Other folders","Archived"].map(label=>({
+    label, items:projects.filter(p=>(p.group ?? "Other folders")===label),
+  })).filter(group=>group.items.length);
+}
+
+export function ProjectIcon({github}:{github?:boolean}) {
+  return github ? <svg viewBox="0 0 16 16" aria-label="GitHub" className="size-4 shrink-0 fill-current">
+    <path d="M8 0a8 8 0 0 0-2.53 15.59c.4.07.55-.17.55-.38v-1.49c-2.23.49-2.7-.94-2.7-.94-.36-.92-.89-1.17-.89-1.17-.73-.5.06-.49.06-.49.8.06 1.23.83 1.23.83.72 1.23 1.88.88 2.34.67.07-.52.28-.87.51-1.07-1.78-.2-3.65-.89-3.65-3.96 0-.87.31-1.59.83-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.22 2.2.82a7.65 7.65 0 0 1 4 0c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.52.56.83 1.28.83 2.15 0 3.08-1.88 3.75-3.66 3.95.29.25.54.74.54 1.49v2.18c0 .21.15.46.55.38A8 8 0 0 0 8 0Z"/>
+  </svg> : <Folder className="size-4 shrink-0 text-muted-foreground"/>;
+}
+
 export function ProjectSelect({ projects, value, choose, busy }: {
   projects: SharedProject[]; value: string; choose: (folder: string) => void; busy?: boolean;
 }) {
   return <label className="flex h-10 min-w-0 flex-1 items-center gap-2 rounded-lg border bg-background px-3 text-sm">
-    <Folder className="size-4 shrink-0 text-muted-foreground" />
+    <ProjectIcon github={!!projects.find(p=>p.folder===value)?.repository}/>
     <select aria-label="Project" className="min-w-0 flex-1 truncate bg-background" disabled={busy}
       value={value} onChange={e => choose(e.target.value)}>
-      {projects.map(p => <option key={p.folder} value={p.folder}>{p.name}</option>)}
+      {!projects.some(p=>p.folder===value) && <option disabled value={value}>{value ? "Project unavailable" : "Select project"}</option>}
+      {projectGroups(projects).map(({label,items})=><optgroup key={label} label={label}>
+        {items.map(p=><option key={p.folder} value={p.folder}>{p.name}{p.repository?.revoked && " · Disconnected"}</option>)}
+      </optgroup>)}
     </select>
   </label>;
 }

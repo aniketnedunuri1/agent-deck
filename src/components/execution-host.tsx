@@ -4,7 +4,7 @@ import { useState } from "react";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "./ui/dialog";
 import { Button } from "./ui/button";
 import { Cloud, Laptop } from "lucide-react";
-import type { Execution, Repository, Routing, Task, Save } from "@/lib/residents";
+import type { Execution, Repository, Routing, SharedProject, Task, Save } from "@/lib/residents";
 import { cn } from "@/lib/utils";
 
 export function HostChoice({value, change, available, compact, busy}: {
@@ -69,7 +69,7 @@ export function TaskHost({task,project,save,busy,available,empty,projectName,lin
       <DialogContent className="max-h-[90dvh] overflow-auto sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>{op?.stage==="done" && op.target===destination ? "Location updated" : "Move task to "+(target==="local"?"Local":"Cloud")}</DialogTitle>
-          <DialogDescription>Keep this conversation and pause project work during review. Finish or cancel queued turns first. Unpublished changes stay on the source unless you approve a transfer.</DialogDescription>
+          <DialogDescription>You can reopen the same task on another device without moving it. Files do not sync automatically. Pause project work during review. Finish or cancel queued turns first. Unpublished changes stay on the source unless you approve a transfer.</DialogDescription>
         </DialogHeader>
         {connect && <div className="grid gap-3 text-sm">
           <p>Stay Local or connect a GitHub repository to {projectName}. The server project must be empty. No Mac files are uploaded by connecting.</p>
@@ -87,7 +87,7 @@ export function TaskHost({task,project,save,busy,available,empty,projectName,lin
             </label>}
           </> : <p>Ask the operator to approve a repository before connecting.</p>}
         </div>}
-        {target==="local" && <p className="text-sm">Continuing authorizes a fast-forward only on a clean matching Mac checkout. Conflicts stop the move.</p>}
+        {target==="local" && <p className="text-sm">Continuing authorizes a fast-forward only on a matching Mac checkout without overlapping changes. Conflicts stop the move.</p>}
         {active && <div className="grid gap-2 text-sm">
           <strong>{op.repo.name} · {op.repo.branch}</strong>
           {op.review && <>
@@ -119,4 +119,32 @@ export function TaskHost({task,project,save,busy,available,empty,projectName,lin
       </DialogContent>
     </Dialog>
   </>;
+}
+
+export function CheckoutStatus({task,project,online,mac,empty}:{
+  task:Task; project?:SharedProject; online:boolean; mac:Routing["mac"]; empty:boolean;
+}) {
+  const local=task.execution==="local";
+  const repo=project?.repository;
+  const disconnected=!project || repo?.revoked || (local && (mac?.device!==task.device || !mac?.grants.includes(task.projectId ?? "")));
+  const offline=local ? !mac?.online : !online;
+  const check=task.checkout;
+  const state=disconnected ? "Disconnected" : offline ? "Offline" : !repo ? "No repository" :
+    check ? undefined : empty && !local ? "Checkout pending" : "Unknown";
+  return <details className="max-h-[32dvh] shrink-0 overflow-auto border-b bg-muted/25 px-3 py-2 text-xs wrap-anywhere">
+    <summary className="cursor-pointer">
+      <strong>{project?.name ?? "Project unavailable"}</strong> · {local ? "Local" : "Cloud"}
+      {state && <span className="text-muted-foreground"> · {state}</span>}
+      {repo && <span className="block pt-1">{repo.name} · Base <code>{repo.branch}</code>
+        {check && !disconnected && <> · {offline ? "Last branch" : "Working branch"} <code>{check.branch}</code> · {check.changed} changed {check.changed===1?"file":"files"}</>}
+      </span>}
+    </summary>
+    <div className="mt-2 grid gap-1 text-muted-foreground">
+      {project && <div>Server project · <code>{project.folder}</code></div>}
+      {check && !disconnected && <div>Last checked {new Date(check.checkedAt).toLocaleString()} · HEAD <code>{check.head}</code></div>}
+      {check && !disconnected && <p>Changed files include uncommitted edits and untracked files. No comparison with the remote branch.</p>}
+      {disconnected ? <p>Check the original folder, repository and host grants. This conversation stays here.</p> :
+        <p>Open this chat on another device to continue on the same host. Moving work requires review. Files do not sync automatically.</p>}
+    </div>
+  </details>;
 }

@@ -107,6 +107,7 @@ test("an offline Mac import preserves task context without exporting permissions
   const {exportHistory,importHistory}=await import("./shared-history.mjs");
   const {DatabaseSync}=await import("node:sqlite");
   const file=join(dataDir,"state.sqlite");
+  process.env.DECK_PROJECT_NAME="Primary";
   const mapping={[primary]:"Primary",[second]:"Project B"};
   send(agent,primary);
   assert.throws(()=>exportHistory(file,mapping),/pending/);

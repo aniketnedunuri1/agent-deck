@@ -4,7 +4,7 @@ import { mkdtempSync, realpathSync, writeFileSync, readFileSync, existsSync, rmS
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { trustedGit, taskGit, checkout } from "./resident-git.mjs";
+import { observeCheckout, trustedGit, taskGit, checkout } from "./resident-git.mjs";
 
 export async function fixture(t) {
   const root=realpathSync(mkdtempSync(join(tmpdir(),"deck-repo-")));
@@ -296,4 +296,17 @@ test("direct main requires typed consent and rejects a protected or stale destin
   await publish(op,{...data,authorize});
   assert.equal(await git("--git-dir="+remote,"rev-parse","main"),op.commit);
   await assert.rejects(publish(op,{...data,authorize}),/changed/);
+});
+
+test("observations use a real non-main checkout and never replace missing work",async t=>{
+  const data=await fixture(t);
+  const {git,repo,remote}=data;
+  await git("push",remote,"main:master");
+  repo.branch="master";
+  const task=await checkout(repo,randomUUID(),data);
+  await taskGit(task,["mv","test.txt","new.txt"]);
+  writeFileSync(join(task.folder,"another.txt"),"change");
+  assert.deepEqual(await observeCheckout(task),{head:task.base,branch:task.branch,changed:2});
+  assert.equal(await observeCheckout({...task,branch:"master"}),null);
+  await assert.rejects(checkout(repo,randomUUID(),{...data,requireExisting:true}),/missing/);
 });

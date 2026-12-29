@@ -138,3 +138,25 @@ export function cloudWrite(agent,turn) {
   verifyPermissions(agent.permissions,scope);
   verifyPermissions(turn.permissions,scope);
 }
+
+// Presentation only. Imports and agent permissions still use the raw catalog.
+export function displayProjects(projects, env=process.env) {
+  const archived=new Set((env.DECK_ARCHIVED_PROJECT_IDS || "").split(",").map(id=>id.trim()).filter(Boolean));
+  const labels=projects.map(({repository,name},index)=>{
+    if (!index && !repository) return env.DECK_PROJECT_NAME || "General Workspace";
+    if (!repository) return name;
+    return repository.name.split("/")[1].replace(/[-_]+/g," ").replace(/(^| )\w/g,s=>s.toUpperCase());
+  });
+  const used=new Set();
+  return projects.map((project,i)=>{
+    const {repository,projectId}=project;
+    const group=archived.has(projectId) && i ? "Archived" : repository ? "GitHub projects" : i ? "Other folders" : "Workspace";
+    const label=labels[i];
+    let name=label;
+    if (repository && labels.some((other,j)=>j!==i && other.toLowerCase()===label.toLowerCase()))
+      name+=" · "+repository.name;
+    if (used.has(name.toLowerCase())) name+=" · "+project.folder;
+    used.add(name.toLowerCase());
+    return {...project,name,group};
+  });
+}

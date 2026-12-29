@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import { toast } from "sonner";
-import { NewProject } from "./shared-sidebar";
+import { NewProject, projectGroups, ProjectIcon } from "./shared-sidebar";
 import { HostChoice } from "./execution-host";
 import type { Execution, Routing, SharedProject } from "@/lib/residents";
 import { Companion } from "./party";
@@ -11,7 +11,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Select, SelectGroup, SelectLabel, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { PromptInput } from "./prompt-input";
 import { resolveMode, previewUrl } from "../../scripts/qa-plan.mjs";
 import { reviewModes, teamAgents, type ReviewMode, type TeamAgent } from "@/lib/teams";
@@ -89,14 +89,15 @@ export function NewSessionDialog({
   const available = teamAgents.filter(id => installed.includes(id));
   const [choice, setChoice] = React.useState<AgentId | "auto">(defaultAgent ?? "auto");
   // Never treat a catalog name as a Mac path or send a picked path to the catalog.
-  const sharedFolder = React.useState<string>();
+  const [selection, selectProject] = React.useState<{path?:string; query?:string}>();
+  const project = shared?.projects.find(p=>selection ? p.folder===selection.path : p.group==="Workspace");
   const localFolder = React.useState<string>();
-  const [folder, setFolder] = shared ? sharedFolder : localFolder;
+  const [folder, setFolder] = localFolder;
   const [prompt, setPrompt] = React.useState("");
   // Freeze the suggestion while the user types, even if a different chat becomes active.
   const [history] = React.useState(() => [...sessions].sort((a,b) => b.updatedAt - a.updatedAt));
   const suggestedFolder = local ? macRecents?.lastDir : initialFolder ?? history.find(s => s.cwd)?.cwd ?? recentDirs[0];
-  const cwd = folder ?? shortPath(suggestedFolder, home);
+  const cwd = shared ? project?.name ?? selection?.query ?? "" : folder ?? shortPath(suggestedFolder, home);
   const plan = resolveMode(mode, prompt) as Exclude<ReviewMode,"auto">;
   const browser = plan === "browser" || plan === "full";
   const invalidUrl = browser && !!preview.trim() && !previewUrl(preview.trim());
@@ -115,10 +116,10 @@ export function NewSessionDialog({
   const [busy, setBusy] = React.useState(false);
 
   const [adding, add] = React.useState(false);
-  const project = shared?.projects.find(p => p.name === cwd);
+
   const [picking, setPicking] = React.useState(false);
   const paired = !!project?.projectId && !!shared?.mac?.grants.includes(project.projectId);
-  const canLaunch = (!shared?.routing || execution==="cloud" || (execution==="local" && paired)) && (!shared || !!project) && !!agent && !busy && !picking && !!cwd.trim() &&
+  const canLaunch = (!shared?.routing || execution==="cloud" || (execution==="local" && paired)) && (!shared || (!!project && !project.repository?.revoked)) && !!agent && !busy && !picking && !!cwd.trim() &&
     (team ? hasPrompt && !!reviewer && (!!shared || !invalidUrl) : !hasPrompt || takesPrompt);
   const pickMacFolder = async () => {
     setPicking(true);
@@ -196,7 +197,7 @@ export function NewSessionDialog({
           </DialogHeader>
           <div className="min-h-0 space-y-4 overflow-y-auto px-5 py-4">
           {deck?.routing && <HostChoice value={local ? "local" : execution} change={chooseHost}
-            available={paired || !!deck.local} busy={busy || picking}/>}
+            available={paired || (!!deck.local && !project?.repository)} busy={busy || picking}/>}
           <PromptInput agent={agent} shared={!!shared}
             id="prompt"
             aria-label={team ? "Team task" : "First message (optional)"}
@@ -217,26 +218,39 @@ export function NewSessionDialog({
             <div className="flex items-center justify-between">
               <Label htmlFor="cwd">Folder</Label>
               {shared && <button type="button" className="ml-auto mr-2 text-xs font-medium text-primary" onClick={() => add(true)}>New project</button>}
-              {(local || recentDirs.length > 0) && <Select key={local ? "mac" : "catalog"} value="" onValueChange={d=>setFolder(shortPath(d,home))}>
+              {(local || recentDirs.length > 0) && <Select key={local ? "mac" : "catalog"} value="" onValueChange={d=>shared ? selectProject({path:d}) : setFolder(shortPath(d,home))}>
                 <SelectTrigger aria-label="Recent folders" className="task-recent"><History/> Recent</SelectTrigger>
                 <SelectContent className="task-options max-w-[min(420px,85vw)]" position="popper" align="end" collisionPadding={12}>
                   {!recentDirs.length && <SelectItem disabled value="empty">
                     {macRecents === undefined ? "Loading folders…" : macRecents === null ? "Couldn’t load recent folders" : "No recent folders"}
                   </SelectItem>}
-                  {recentDirs.map(d=><SelectItem key={d} value={d}>
+                  {shared ? projectGroups(shared.projects).map(({label,items})=><SelectGroup key={label}>
+                    <SelectLabel>{label}</SelectLabel>
+                    {items.map(p=><SelectItem key={p.folder} value={p.folder}>
+                      <ProjectIcon github={!!p.repository}/><span className="wrap-anywhere">{p.name}</span>
+                    </SelectItem>)}
+                  </SelectGroup>) : recentDirs.map(d=><SelectItem key={d} value={d}>
                     <Folder/><span className="break-all">{shortPath(d,home)}</span>
                   </SelectItem>)}
                 </SelectContent>
               </Select>}
             </div>
             <div className="relative">
-              <Folder className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground"/>
-              <Input id="cwd" list={shared ? "shared-folders" : undefined} autoComplete="off" value={cwd} onChange={e=>setFolder(e.target.value)} placeholder={shared ? "Search connected projects" : "~/Documents/project"} className="h-10 pr-20 pl-9 font-mono md:text-xs"/>
+              <span className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2"><ProjectIcon github={!!project?.repository}/></span>
+              <Input id="cwd" list={shared ? "shared-folders" : undefined} autoComplete="off" value={cwd} onChange={e=>{
+                const query=e.target.value;
+                if (shared) selectProject({query,path:shared.projects.find(p=>p.name===query)?.folder});
+                else setFolder(query);
+              }} placeholder={shared ? "Search connected projects" : "~/Documents/project"} className="h-10 pr-20 pl-9 font-mono md:text-xs"/>
               {shared && <datalist id="shared-folders">{roots.map(name => <option value={name} key={name} />)}</datalist>}
               <button type="button" className="absolute inset-y-1 right-1 rounded-md px-3 text-xs font-medium text-primary hover:bg-accent"
                 onClick={() => shared ? add(true) : void pickMacFolder()} disabled={picking || busy}>Browse</button>
             </div>
+            {project?.repository && <p className="text-xs text-muted-foreground wrap-anywhere">{project.repository.name} · {project.repository.revoked ? "Disconnected" : "Base "+project.repository.branch}</p>}
             {shared && !project && cwd && <p className="text-xs text-muted-foreground">Choose a connected folder or use Browse to add one.</p>}
+            {paired && <p className="text-xs text-muted-foreground">Local · {!shared?.mac?.online ? "Offline" :
+              shared.mac.capabilities.find(c=>c.projectId===project?.projectId && c.provider===agent)?.files==="write" ? "Edits require review" :
+              shared.mac.capabilities.some(c=>c.projectId===project?.projectId && c.provider===agent) ? "Read only" : "Provider unavailable"}</p>}
             {local && <p className="text-xs text-muted-foreground">This session stays on your Mac and won’t appear on your phone.</p>}
           </div>
 
@@ -361,7 +375,7 @@ export function NewSessionDialog({
       </DialogContent>
     </Dialog>
     {shared && adding && <NewProject repositories={shared.repositories} close={() => add(false)} created={path => {
-      setFolder(path.split("/").pop()); shared.refresh(); add(false);
+      selectProject({path}); shared.refresh(); add(false);
     }} />}</>
   );
 }

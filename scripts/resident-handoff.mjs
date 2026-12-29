@@ -1,7 +1,7 @@
 import { mkdtemp, rm, lstat, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { checkout, github, oid, taskGit, trustedGit } from "./resident-git.mjs";
+import { observeCheckout, checkout, github, oid, taskGit, trustedGit } from "./resident-git.mjs";
 
 const privatePath=/(^|\/)(\.git|\.codex|\.claude|\.ssh|\.aws|\.env[^/]*|\.npmrc|\.netrc|auth\.json|credentials[^/]*|secrets?[^/]*|id_(rsa|ed25519)[^/]*|[^/]+\.(?:key|pem|p12|pfx|sqlite|log))($|\/)/i;
 const secret=/-----BEGIN .*PRIVATE KEY-----|\b(?:gh[pousr]_|github_pat_|sk-|AKIA)[a-zA-Z0-9_-]{12,}|(?:secret|token|password|api[_-]?key)\s*[:=]\s*["']?[^\s"']{8,}/i;
@@ -9,7 +9,7 @@ export function ensure(ok,message) { if (!ok) throw Error(message); }
 
 export async function sourceGit(op,options) {
   const {local,env=process.env,authorize=github}=options;
-  if (!local) return checkout(op.repo,op.workspaceId,{...options,env,authorize});
+  if (!local) return checkout(op.repo,op.workspaceId,{...options,env,authorize,requireExisting:op.requireExisting});
   const origin=await trustedGit(local.folder,["config","--get","remote.origin.url"]);
   ensure(origin==="https://github.com/"+op.repo.name+".git" || origin==="git@github.com:"+op.repo.name+".git" ||
     (options.fixture && origin===options.remote),"Mac repository identity changed.");
@@ -108,7 +108,7 @@ export async function runHandoff(op,options={}) {
     const task=await checkout(repo,op.id,{...options,ref:op.ref,commit:op.commit});
     ensure(!op.commit || task.base===op.commit,"Wrong destination.");
     check();
-    return {commit:task.base};
+    return {commit:task.base,checkout:await observeCheckout(task,signal)};
   }
   const task=await sourceGit(op,options);
   const git=(args,opts)=>taskGit(task,args,{...opts,signal});
@@ -116,7 +116,7 @@ export async function runHandoff(op,options={}) {
     const review=await inspectChanges(task,op,auth,signal);
     if (!op.delivery) delete review.diff;
     else ensure(review.diff.length<=120000,"Diff exceeds the review limit. Narrow the change.");
-    return review;
+    return {...review,checkout:await observeCheckout(task,signal)};
   }
   if (stage==="prepare") {
     const commit=await fetchTip(task,repo,auth,op.ref,signal);
@@ -134,7 +134,7 @@ export async function runHandoff(op,options={}) {
       await git(["merge","--ff-only","--no-autostash","--no-overwrite-ignore",commit]);
     }
     ensure((await git(["rev-parse","HEAD"]))===commit,"Mac revision mismatch.");
-    return {commit};
+    return {commit,checkout:await observeCheckout(task,signal)};
   }
   ensure(["publish","recover"].includes(stage) && op.branch==="deck/transfer-"+op.id,"Invalid handoff operation.");
   const existing=await tip(task,repo,auth,op.branch,signal);

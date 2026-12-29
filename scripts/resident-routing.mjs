@@ -3,7 +3,7 @@
 export const teamRequest = "Propose a read-only team plan. Do not start work or delegate.";
 
 export function memoryRequest(text) {
-  return /^(?:\/(?:remember|recall)(?:\s|$)|\/tasks$|(?:please )?remember that [^?\n]+$)/i.test(text.trim());
+  return /^(?:\/(?:remember|recall|correct|forget)(?:\s|$)|\/tasks$|(?:please )?remember that [^?\n]+$)/i.test(text.trim());
 }
 
 export function isContinuation(prompt) {

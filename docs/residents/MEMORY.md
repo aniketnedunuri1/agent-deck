@@ -7,13 +7,15 @@ Implemented on `feature/resident-memory` from `34ae6fa`, December 29, 2026. Rest
 | In a direct chat | Result |
 | --- | --- |
 | `Remember that we use Node 24` or `/remember We use Node 24` | Saves immediately for this agent and project. Use a separate message for work. |
+| `/correct We use Node 24 => We use Node 25` | Replaces one matching owned fact and revokes sharing. Use the full old text. |
+| `/forget We use Node 25` | Removes the matching owned fact from future retrieval. Use /remember to restore it privately. |
 | `/recall Node` | Returns matching saved text locally. Omit the search terms to list up to 128 entries. |
 | `/tasks` or `/status` | Lists pending direct work in this project for this agent, or shows the current task checkpoint. |
 | `I prefer short release notes.` | After a successful reply, check **Agent settings → Memory**. Save or dismiss the suggestion. |
 | **Memory → Audience** | Choose a single other agent in this project, this agent across projects, or all agents across projects. The latter includes future agents and may send the fact to different providers. |
 | **Ask alongside · read only** | Sends the text as a separate, prioritized question with a dated snapshot. It uses isolated Fresh CLI settings for CLI providers and low effort for Codex. It sees the project separately from the active worktree. |
 
-Saving, recall and status commands use local SQLite and make no model call. Suggestions use short first-person preference and decision patterns on new direct messages. They never learn from the model's answer. Sensitive text checks are heuristics. Keep secrets out. Only an explicit save makes a suggestion available to future runs. Review old decisions for conflicts. Edit the original to correct it. An edit clears its sharing grant.
+Saving, recall and status commands use local SQLite and make no model call. Suggestions use short first-person preference and decision patterns on new direct messages. They never learn from the model's answer. Sensitive text checks are heuristics. Keep secrets out. Only an explicit save makes a suggestion available to future runs. Review old decisions for conflicts. Use /correct or edit the original to correct it. An edit clears its sharing grant.
 
 The owner can save 128 facts per project. At launch Deck filters by scope and supplies up to 16 ranked by matching words, using SQLite FTS5 when available. Unmatched entries can fill spare slots. Rooms omit these facts. Inherited facts do not go to routines or helper assignments. Sharing exposes the approved text with an opaque identifier, without linking another task's transcript. Revoking access removes future retrieval while that access is absent. Old replies and already-running calls may retain references.
 
@@ -25,7 +27,7 @@ Run `node scripts/benchmark-resident-memory.mjs` on Node 24. With 10,000 synthet
 
 ### Remaining evaluation and design work
 
-Measure live provider latency separately. Current extraction is rule-based and runs locally at completion. Automatic conflict resolution, expiry, a dedicated temporary artifact store, per-answer attribution, first answer token timing and automatic classification of ambiguous follow-ups remain future work. The design goals and acceptance scenarios below describe that broader direction.
+Measure live provider latency separately. Extraction runs locally in the worker after successful completion. SQLite queues source IDs in the completion transaction and processes up to 16 per pass. Restart resumes pending work. Dismissal, saving, correction and deletion suppress equivalent suggestions using project- and agent-scoped digests. Comparison ignores case, repeated whitespace and trailing periods or exclamation marks. A paraphrase may still appear for review. No automatic acceptance or change to a running prompt. Automatic conflict resolution, expiry, a dedicated temporary artifact store, per-answer attribution, first answer token timing and automatic classification of ambiguous follow-ups remain future work. The design goals and acceptance scenarios below describe that broader direction.
 
 ## Baseline before this change
 

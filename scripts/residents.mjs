@@ -1,4 +1,4 @@
-import { inherited, installMemory, memoryCommand, proposeMemory, suggestions } from "./resident-memory.mjs";
+import { inherited, installMemory, memoryCommand, learnPending, suggestions } from "./resident-memory.mjs";
 import { cloudForgeTarget, installCloudForge, preparePlanner, cloudAssignment, plannerInstructions, completePlanner, checkAssignment, forgeWork } from "./resident-cloud-forge.mjs";
 import { recordCheckout, checkoutView, chatDelivery, installTransfers, locked, transferView, changeTransfer, exchangeOperation, workspaceId } from "./resident-transfer.mjs";
 import { approvedRepository, repositories, connection, repositoryFor } from "./resident-repositories.mjs";
@@ -1733,9 +1733,7 @@ function finish(db,turn,{answer,error,durationMs,inputTokens,outputTokens,retryA
     WHERE id=? AND status='running' RETURNING status`).get(error ? "failed":"completed",answer,error,durationMs,inputTokens,outputTokens,turn.id);
   if (result) db.prepare("UPDATE turn_timing SET finished=? WHERE turn=?").run(now,turn.id);
   if (result?.status==="completed") {
-    // A suggestion cannot roll back a successful attempt or trigger a replay.
-    try { proposeMemory(db,turn.id); }
-    catch { console.warn("Skipped a memory suggestion for a completed turn."); }
+    db.prepare("INSERT OR IGNORE INTO memory_jobs VALUES(?)").run(turn.id);
   }
   if (dispatched && result && result.status!=="completed" && turn.runner==="native") blockNative(db,turn.taskId);
   // Only the first successful request may seed an empty checkpoint.
@@ -1900,6 +1898,8 @@ export function exchangeWorker(poll, now=Date.now()) {
   if (!hostInfo().outbound || projectsRoot !== shared || workspace !== cloud || realpathSync(process.env.DECK_WORKSPACE) !== cloud) return;
   const db = open();
   try {
+    // Process previous completions outside the outbound delivery transaction.
+    processLearning(db);
     return transaction(db,()=>{
       const lease = db.prepare("SELECT * FROM worker").get();
       const previous = db.prepare("SELECT * FROM outbound").get();
@@ -1921,6 +1921,14 @@ function memoryPolicy({availableMemory,pressure},ready) {
   if (pressure==="elevated") return {slots:ready ? 1 : 0,state:2};
   const slots = ready ? Math.min(2,Math.max(0,Math.floor((availableMemory/MiB-512)/256))) : 0;
   return {slots,state:Number(ready && !slots)};
+}
+
+function processLearning(db) {
+  try {
+    if (db.prepare("SELECT 1 FROM memory_jobs LIMIT 1").get()) transaction(db,()=>learnPending(db));
+  } catch {
+    console.warn("Memory extraction deferred until the next worker pass.");
+  }
 }
 
 // Injection points let tests run an actual worker against a temporary DB without paid calls.
@@ -1967,6 +1975,7 @@ export async function runWorker(runTurn, {idleExit=false, signal, tickMs=1000, n
         const task = perform(db,work,controller,runTurn,now,remote,verify).catch(e=>{failure=e;}).finally(()=>active.delete(work.turn.id));
         active.set(work.turn.id,{controller,task});
       }
+      processLearning(db);
       await sleep(tickMs);
     }
     if (failure) throw failure;
@@ -1974,6 +1983,7 @@ export async function runWorker(runTurn, {idleExit=false, signal, tickMs=1000, n
   } finally {
     for (const job of active.values()) job.controller.abort(new Error("Worker stopped. Check the workspace before retrying."));
     await Promise.all([...active.values()].map(job=>job.task));
+    processLearning(db);
     db.prepare("DELETE FROM worker WHERE owner=?").run(owner);
     db.close();
   }

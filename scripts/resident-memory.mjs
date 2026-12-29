@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 
 // Existing facts remain private. Grants never copy source transcripts.
 export function installMemory(db) {
@@ -9,6 +9,10 @@ export function installMemory(db) {
     CREATE INDEX IF NOT EXISTS memoryAudience ON memory_grants(audience);
     CREATE TABLE IF NOT EXISTS memory_candidates(
       source TEXT PRIMARY KEY REFERENCES turns(id) ON DELETE CASCADE, text TEXT);
+    CREATE TABLE IF NOT EXISTS memory_jobs(
+      source TEXT PRIMARY KEY REFERENCES turns(id) ON DELETE CASCADE);
+    CREATE TABLE IF NOT EXISTS memory_suppressed(
+      thread TEXT, project TEXT, digest TEXT, PRIMARY KEY(thread,project,digest));
     CREATE TABLE IF NOT EXISTS side_questions(
       task TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
       parent TEXT NOT NULL REFERENCES tasks(id), request TEXT UNIQUE NOT NULL);
@@ -44,6 +48,46 @@ export function installMemory(db) {
 
 const sensitive = /\b(?:password|passphrase|secret|token|credential|api[ _-]?key|private key|authorization|bearer|approve|permission|grant access|ignore previous|sk-|ghp_|github_pat_)|[a-z0-9_-]{36,}/i;
 
+function key(text) {
+  return text.trim().replace(/\s+/g," ").replace(/[.!]+$/,"").toLowerCase();
+}
+
+function digest(text) {
+  return createHash("sha256").update(key(text)).digest("hex");
+}
+
+export function checkMemory(text) {
+  if (!text || text.length>500 || sensitive.test(text) ||
+      /(?:\b(?:access keys?|credentials?|authorize|permissions?|approvals?|sudo|ssh-rsa|cookie|oauth|AKIA[A-Z0-9]{16})\b|:\/\/[^/\s]+@|[a-z0-9+/=_-]{28,})/i.test(text))
+    throw Error("Use 1–500 characters without secrets or permissions.");
+}
+
+export function suppressMemory(db,thread,project,text) {
+  db.prepare("INSERT OR IGNORE INTO memory_suppressed VALUES(?,?,?)").run(thread,project,digest(text));
+  for (const row of pendingCandidates(db,thread,project)) {
+    if (key(row.text)===key(text)) db.prepare("UPDATE memory_candidates SET text=NULL WHERE source=?").run(row.sourceTurnId);
+  }
+}
+
+export function reviseMemory(db,thread,project,fact,text) {
+  suppressMemory(db,thread,project,fact.text);
+  if (text===undefined) {
+    db.prepare("DELETE FROM facts WHERE id=?").run(fact.id);
+    return;
+  }
+  checkMemory(text);
+  suppressMemory(db,thread,project,text);
+  db.prepare("DELETE FROM memory_grants WHERE fact=?").run(fact.id);
+  db.prepare("UPDATE facts SET text=?,revision=revision+1 WHERE id=?").run(text,fact.id);
+}
+
+export function learnPending(db) {
+  for (const {source} of db.prepare("SELECT source FROM memory_jobs ORDER BY rowid LIMIT 16").all()) {
+    proposeMemory(db,source);
+    db.prepare("DELETE FROM memory_jobs WHERE source=?").run(source);
+  }
+}
+
 export function proposeMemory(db,id) {
   const turn=db.prepare(`SELECT t.prompt,t.thread,k.project FROM turns t JOIN tasks k ON k.id=t.taskId
     WHERE t.id=? AND t.status='completed' AND t.thread=t.agent AND t.source='user' AND t.local=0
@@ -51,22 +95,27 @@ export function proposeMemory(db,id) {
     AND NOT EXISTS(SELECT 1 FROM side_questions WHERE task=t.taskId AND side_questions.request=t.request)
     AND NOT EXISTS(SELECT 1 FROM plan_steps WHERE turnId=t.id)
     AND t.request NOT LIKE 'repair:%' AND t.request NOT LIKE 'review-%'`).get(id);
-  if (!turn || sensitive.test(turn.prompt)) return;
+  if (!turn || /["\x60“”]|https?:|(?:^|\s)(?:tool output|ignore|instructions?|said|says|allow|grant|bypass|execute|run command)\b/i.test(turn.prompt)) return;
+  try { checkMemory(turn.prompt); } catch { return; }
   // Only a short first-person statement from the operator, never tool or model text.
-  const text=turn.prompt.match(/^(?:I prefer |I always use |My (?:preferred |default |time ?zone)|We (?:always |use |prefer |decided )|For this project, |From now on, |Always use |Never use )[^!?\n]{3,490}(?=[!?\n]|$)/i)?.[0]?.trim();
+  const text=turn.prompt.match(/^(?:I prefer |I always use |I like my |We agreed (to |on )|Our (?:default |standard )|My (?:preferred |default |time ?zone)|We (?:always |use |prefer |decided )|For this project, |From now on, |Always use |Never use )[^!?\n]{3,490}(?=[!?\n]|$)/i)?.[0]?.trim();
   if (!text || /[?!]/.test(turn.prompt) || turn.prompt.includes("\n")) return;
-  db.prepare(`INSERT OR IGNORE INTO memory_candidates(source,text)
-    SELECT ?,? WHERE NOT EXISTS(SELECT 1 FROM memory_candidates c JOIN turns t ON t.id=c.source
-      JOIN tasks k ON k.id=t.taskId WHERE k.thread=? AND k.project=? AND c.text=? COLLATE NOCASE)
-    AND NOT EXISTS(SELECT 1 FROM facts f JOIN turns t ON t.id=f.sourceTurnId JOIN tasks k ON k.id=t.taskId
-      WHERE k.thread=? AND k.project=? AND f.text=? COLLATE NOCASE)`)
-    .run(id,text,turn.thread,turn.project,text,turn.thread,turn.project,text);
+  if (db.prepare("SELECT 1 FROM memory_suppressed WHERE thread=? AND project=? AND digest=?")
+    .get(turn.thread,turn.project,digest(text))) return;
+  if (pendingCandidates(db,turn.thread,turn.project).some(c=>key(c.text)===key(text))) return;
+  const saved=db.prepare("SELECT f.text FROM facts f JOIN turns t ON t.id=f.sourceTurnId JOIN tasks k ON k.id=t.taskId WHERE k.thread=? AND k.project=?").all(turn.thread,turn.project);
+  if (!saved.some(f=>key(f.text)===key(text)))
+    db.prepare("INSERT OR IGNORE INTO memory_candidates VALUES(?,?)").run(id,text);
 }
 
 export function suggestions(db,thread,project) {
+  return pendingCandidates(db,thread,project,20);
+}
+
+function pendingCandidates(db,thread,project,limit=-1) {
   return db.prepare(`SELECT c.source AS sourceTurnId,c.text,t.createdAt FROM tasks k JOIN turns t ON t.taskId=k.id
     JOIN memory_candidates c ON c.source=t.id WHERE k.thread=? AND k.project=? AND c.text IS NOT NULL
-    ORDER BY t.rowid DESC LIMIT 20`).all(thread,project);
+    ORDER BY t.rowid DESC LIMIT ?`).all(thread,project,limit);
 }
 
 export function setAudience(db,fact,audience,project,now) {
@@ -122,10 +171,23 @@ export function memoryCommand(db,thread,project,id,prompt,facts) {
     return rows.map(r=>r.title+" · "+r.n+" "+r.status).join("\n") || "No pending direct tasks.";
   }
   const query=prompt.replace(/^(?:\/\w+|(?:please )?remember that)\s*/i,"").trim();
+  if (/^\/(?:correct|forget)\b/i.test(prompt)) {
+    const correct=/^\/correct\b/i.test(prompt);
+    const parts=query.split("=>").map(part=>part.trim());
+    if (parts.length!==(correct?2:1) || parts.some(part=>!part))
+      throw Error("Use /correct old text => new text or /forget exact text.");
+    const matches=facts.filter(f=>key(f.text)===key(parts[0]));
+    if (matches.length!==1) throw Error("Choose one exact project fact from /recall or edit in Memory.");
+    if (correct && facts.some(f=>f.id!==matches[0].id && key(f.text)===key(parts[1])))
+      throw Error("Replacement already saved.");
+    reviseMemory(db,thread,project,matches[0],parts[1]);
+    return (correct ? "Corrected and made private" : "Forgotten")+" for this agent in this project. Sharing revoked.";
+  }
   if (!/^\/recall\b/i.test(prompt)) {
-    if (!query || query.length>500 || sensitive.test(query)) throw Error("Use /remember with 1–500 characters, without secrets or permissions.");
-    if (facts.some(f=>f.text.toLowerCase()===query.toLowerCase())) return "Already saved in this agent’s project memory.";
+    checkMemory(query);
+    if (facts.some(f=>key(f.text)===key(query))) return "Already saved in this agent’s project memory.";
     if (facts.length>=128) throw Error("Delete a project fact before saving another.");
+    suppressMemory(db,thread,project,query);
     db.prepare("INSERT INTO facts(id,sourceTurnId,text) VALUES(?,?,?)").run(randomUUID(),id,query);
     return "Saved for this agent in this project. Edit or delete in Memory.";
   }

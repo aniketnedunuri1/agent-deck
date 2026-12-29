@@ -1,4 +1,4 @@
-import { inherited, recall, setAudience } from "./resident-memory.mjs";
+import { checkMemory, reviseMemory, suppressMemory, inherited, recall, setAudience } from "./resident-memory.mjs";
 import { routingContext } from "./resident-routing.mjs";
 import { randomUUID } from "node:crypto";
 
@@ -191,10 +191,9 @@ export function changeTask(db, body, field) {
   const facts = factsFor(db,thread,project);
   if (body.action==="dismissMemory" || body.action==="acceptMemory") {
     const source=field(body.sourceTurnId,"source",64,true);
-    const row=db.prepare(`UPDATE memory_candidates SET text=NULL WHERE source=? AND text IS NOT NULL
-      AND EXISTS(SELECT 1 FROM turns t JOIN tasks k ON t.taskId=k.id
-        WHERE t.id=memory_candidates.source AND t.thread=? AND t.agent=t.thread AND k.project=?)`).run(source,thread,project);
-    if (!row.changes) throw Error("Suggestion unavailable. Reopen Memory.");
+    const candidate=db.prepare("SELECT c.text FROM memory_candidates c JOIN turns t ON t.id=c.source JOIN tasks k ON t.taskId=k.id WHERE c.source=? AND t.thread=? AND t.agent=t.thread AND k.project=?").get(source,thread,project);
+    if (!candidate?.text) throw Error("Suggestion unavailable. Reopen Memory.");
+    suppressMemory(db,thread,project,candidate.text);
     if (body.action==="dismissMemory") return source;
   }
   if (body.action === "remember" || body.action==="acceptMemory") {
@@ -204,6 +203,8 @@ export function changeTask(db, body, field) {
       AND t.agent=t.thread AND t.status='completed' AND t.local=0 AND k.project=?`).get(source,thread,project)) {
       throw new Error("Select a completed direct reply in this project.");
     }
+    checkMemory(text);
+    suppressMemory(db,thread,project,text);
     db.prepare("UPDATE memory_candidates SET text=NULL WHERE source=?").run(source);
     if (facts.length >= 128) throw new Error("Keep up to 128 facts per agent and project. Delete one first.");
     const id = randomUUID();
@@ -218,11 +219,8 @@ export function changeTask(db, body, field) {
     setAudience(db,facts.find(f=>f.id===id),body.audience,project,Date.now());
     return id;
   }
-  if (body.action === "forget") db.prepare("DELETE FROM facts WHERE id=?").run(id);
-  else if (body.action === "editFact") {
-    // A correction needs separate consent before the new wording is shared.
-    db.prepare("DELETE FROM memory_grants WHERE fact=?").run(id);
-    db.prepare("UPDATE facts SET text=?,revision=revision+1 WHERE id=?").run(field(body.text,"fact",500,true),id);
-  } else throw new Error("Unknown action.");
+  if (!["forget","editFact"].includes(body.action)) throw new Error("Unknown action.");
+  reviseMemory(db,thread,project,facts.find(f=>f.id===id),
+    body.action==="forget" ? undefined : field(body.text,"fact",500,true));
   return id;
 }

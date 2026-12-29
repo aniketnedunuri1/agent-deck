@@ -465,11 +465,14 @@ function ResponseRow({ draftFix, planned, terminal, inspect, turn, agent, helper
         {(terminal || activity || !turn.local) &&
           <Tag className="h-auto min-h-5 whitespace-normal" color={color}>{badge}</Tag>}
         <time className="font-mono text-[11px] text-muted-foreground">{time(turn.createdAt)}</time>
-        {turn.status !== "completed" && (!compact || !check || open) && (!planned || open) && <Button size="xs" variant="outline" disabled={busy} title={!open && check ? "Repeat the entire run with a new Codex turn" : undefined}
+        {turn.status !== "completed" && (!compact || !check || open) && ((!planned && !turn.handoff) || open) && <Button size="xs" variant="outline" disabled={busy} title={!open && check ? "Repeat the entire run with a new Codex turn" : undefined}
           onClick={() => open ? save({ action: "stop", id: turn.id }) : retry(turn)}>
           {open ? <><Square />Stop</> : <><RotateCcw />{check ? "Retry run" : "Retry"}</>}
         </Button>}
       </div>
+      {turn.handoff && !open && turn.status !== "completed" && <p className="text-sm text-muted-foreground">
+        Send a new message to Commando to try again.
+      </p>}
       <PRResult turn={turn} />
       {!compact && <RunDetails turn={turn} activity={activity} helper={helper} />}
       {activity && <p className="line-clamp-3 wrap-anywhere">{turn.prompt}</p>}
@@ -867,7 +870,10 @@ function Conversation({ card, updated, refreshCard, embedded, history, terminal,
               <summary className="cursor-pointer font-medium text-foreground">Automatic fix · one extra Codex turn</summary>
               <p className="mt-1">{turn.prompt}</p>
             </details>}
-            {!activity && !turn.repair && !duplicate && <div className="ml-auto w-fit max-w-[92%] rounded-lg bg-muted px-3.5 py-2.5 leading-relaxed whitespace-pre-wrap wrap-anywhere">
+            {!activity && turn.handoff === "implementation" && <p className="text-xs text-muted-foreground">
+              Commando assigned this request to Forge · Same Cloud workspace
+            </p>}
+            {!activity && turn.handoff !== "implementation" && !turn.repair && !duplicate && <div className="ml-auto w-fit max-w-[92%] rounded-lg bg-muted px-3.5 py-2.5 leading-relaxed whitespace-pre-wrap wrap-anywhere">
               {turn.controllerRevision != null && <div className="mb-1 text-xs text-muted-foreground">Intervention</div>}
               {turn.source === "routine" && <div className="mb-1 flex items-center gap-1 text-xs text-muted-foreground"><CalendarClock className="size-3.5" />Routine</div>}
               {turn.prompt.startsWith(teamRequest) ? <details>
@@ -907,6 +913,12 @@ function Conversation({ card, updated, refreshCard, embedded, history, terminal,
         {personal && runner === "native" && data.project && !busy && canSend(task) && !data.delegations.some(d => d.childTaskId === task.id) &&
           <SkillPicker thread={current.id} taskId={task.id} project={data.project} draft={draft}
             changeDraft={changeDraft} focus={() => message.current?.focus()} />}
+        {editsEnabled && defaultEdits && data.routing && agent && /^commando$/i.test(agent.name) &&
+          <p className="px-3 pt-2 text-xs text-muted-foreground">
+            {data.autoForge && task.control?.state === "agent"
+              ? "Commando can assign implementation to Forge in this chat. Turn off edits for read-only replies."
+              : "Commando will work directly. Automatic assignment needs an active Forge with project access and agent control."}
+          </p>}
         <Textarea ref={message} aria-label="Message" maxLength={16000} readOnly={busy || unavailable || !canSend(task)} value={draft}
           onChange={e => changeDraft(e.target.value)} placeholder={agent && /^forge$/i.test(agent.name) ? "What should Forge do?" : "Message " + current.name + "…"}
           className="max-h-[24dvh] min-h-14 resize-none border-0 shadow-none focus-visible:ring-0 dark:bg-transparent"

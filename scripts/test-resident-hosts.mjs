@@ -8,14 +8,14 @@ import { join } from "node:path";
 const result={answer:"Synthetic reply",error:"",durationMs:1,inputTokens:null,outputTokens:null};
 const report=({turn},extra={})=>({id:turn.id,attempt:turn.attempt,activity:"Testing",...extra});
 const load=()=>import("./residents.mjs?"+randomUUID());
-async function setup(t,reverse=false) {
+async function setup(t,reverse=false,edits=false) {
   const home=realpathSync(mkdtempSync(join(tmpdir(),"deck-hosts-")));
   const before=process.env;
   t.after(()=>{process.env=before;rmSync(home,{recursive:true,force:true});});
   function dir(name) {const d=join(home,name); mkdirSync(d); return d;}
   const project=dir("sample"),projectsRoot=dir("catalog");
   process.env={HOME:home,DECK_WORKSPACE:project,DECK_PROJECTS_DIR:projectsRoot,
-    DECK_RESIDENTS_DIR:dir("state"),DECK_OUTBOUND_WORKER:"1",DECK_MANAGED_WORKER:"1",DECK_HOST_ROUTING:"1"};
+    DECK_RESIDENTS_DIR:dir("state"),DECK_OUTBOUND_WORKER:"1",DECK_MANAGED_WORKER:"1",DECK_HOST_ROUTING:"1",DECK_SHARED_EDITS:edits?"1":"0"};
   const api=await load();
   const projectId=api.dashboard().projects[0].projectId;
   const paired=api.enrollMac([projectId]);
@@ -563,4 +563,85 @@ test("Local to Cloud to Local keeps the same task and unrelated Mac changes",asy
   assert.equal(readFileSync(file,"utf8"),"from cloud");
   assert.equal(readFileSync(join(folder,"notes.txt"),"utf8"),"keep");
   assert.deepEqual(read(local).turns,history);
+});
+
+async function cloudPair(t) {
+  const setupData=await setup(t,false,true);
+  const {project,worker,read}=setupData;
+  const api=await load();
+  const create=name=>api.mutate({action:"create",execution:"cloud",profile:{
+    name,folder:project,provider:"codex",model:"",memory:"private",instructions:"role",routine:"",intervalMinutes:0}});
+  const lead=create("Commando"), forge=create("Forge");
+  const taskId=read(lead).tasks[0].id;
+  const send=(extra={})=>api.mutate({action:"send",thread:lead,taskId,project,execution:"cloud",
+    routeRevision:1,requestId:randomUUID(),prompt:"Edit the file README and add a heading",
+    useDefaultEdits:true,permissions:{files:"write",config:"isolated",mcp:"restricted",servers:[]},
+    expectedRoutes:[{id:lead,provider:"codex",model:""}],reasoning:"auto",...extra});
+  return {lead,forge,api,send,poll:worker(),read:()=>read(lead),taskId,project};
+}
+
+const proposed={...result,answer:"Plan\n```forge-brief\nAdd heading and check formatting.\n```"};
+test("Cloud Commando plans read-only and Forge implements once in the same task",async t=>{
+  const {lead,forge,send,poll,read,taskId,project}=await cloudPair(t);
+  assert.equal(read().autoForge,true);
+  const requestId=randomUUID();
+  send({requestId});send({requestId});
+  const [plan]=poll().work;
+  assert.equal(plan.agent.id,lead);
+  assert.match(plan.agent.instructions,/forge-brief/);
+  assert.equal(plan.turn.permissions.files,"read");
+  const [job]=poll([report(plan,{result:proposed})]).work;
+  assert.equal(job.agent.id,forge);
+  assert.equal(job.agent.folder,project);
+  assert.equal(job.turn.taskId,taskId);
+  assert.equal(job.turn.permissions.files,"write");
+  assert.equal(job.turn.prompt,plan.turn.prompt);
+  assert.match(job.agent.instructions,/Add heading/);
+  assert.equal(job.agent.memory,"");
+  assert.deepEqual(job.history,[]);
+  const {cloudWrite}=await import("./resident-cloud.mjs");
+  cloudWrite(job.agent,job.turn);
+  assert.deepEqual(poll([report(job,{result:proposed})]).work,[]);
+  assert.deepEqual(read().turns.map(x=>[x.agent,x.status]),[[lead,"completed"],[forge,"completed"]]);
+});
+
+for (const reason of ["read","answer","invalid","stop","paused","newer"]) test("Cloud Forge skips "+reason,async t=>{
+  const {forge,api,send,poll,read}=await cloudPair(t);
+  const question={prompt:"Explain",permissions:undefined,useDefaultEdits:false};
+  send(reason==="read"?question:{});
+  const [plan]=poll().work;
+  if (reason==="stop") api.mutate({action:"stop",id:plan.turn.id});
+  if (reason==="paused") api.mutate({action:"pause",id:forge});
+  if (reason==="newer") send(question);
+  const reply=reason==="answer"?result:reason==="invalid"?{...result,answer:proposed.answer+"\n"+proposed.answer}:proposed;
+  const jobs=poll([report(plan,{result:reply})]).work;
+  assert.ok(!jobs.some(j=>j.agent.id===forge));
+  assert.ok(!read().turns.some(j=>j.agent===forge));
+});
+
+test("Forge reuses the exact connected checkout after a Cloud restart and respects revoked access",async t=>{
+  const {lead,forge,api,poll,send}=await cloudPair(t);
+  const repo={name:"fixture/project",id:2026,branch:"main"};
+  process.env.DECK_REPOSITORIES=JSON.stringify([repo]);
+  const project=api.connectRepository("Reviewed",repo);
+  for (const thread of [lead,forge]) api.mutate({action:"addProject",thread,folder:project});
+  const taskId=api.snapshot(lead,project).tasks[0].id;
+  const run=jobs=>poll(jobs,{repositories:true}).work;
+  send({project,taskId});
+  const [plan]=run([]);
+  const checkout={branch:"deck/task-"+taskId,head:"a".repeat(40),changed:0};
+  const [job]=run([report(plan,{result:proposed,checkout})]);
+  assert.equal(job.agent.id,forge);
+  assert.equal(job.agent.folder,project);
+  assert.equal(job.turn.workspaceId,taskId);
+  assert.equal(job.turn.requireExisting,true);
+  assert.deepEqual(job.turn.repository,repo);
+  run([report(job,{result,checkout})]);
+  const reopened=await load();
+  assert.deepEqual(reopened.snapshot(lead,project).turns.map(x=>x.handoff),["planner","implementation"]);
+  send({project,taskId});
+  const [second]=run([]);
+  reopened.mutate({action:"revokeProject",thread:forge,folder:project});
+  assert.deepEqual(run([report(second,{result:proposed,checkout})]),[]);
+  assert.match(reopened.snapshot(lead,project).turns.at(-1).answer,/Forge was not started/);
 });

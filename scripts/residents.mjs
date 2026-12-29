@@ -1,3 +1,4 @@
+import { cloudForgeTarget, installCloudForge, preparePlanner, cloudAssignment, plannerInstructions, completePlanner, checkAssignment, forgeWork } from "./resident-cloud-forge.mjs";
 import { recordCheckout, checkoutView, chatDelivery, installTransfers, locked, transferView, changeTransfer, exchangeOperation, workspaceId } from "./resident-transfer.mjs";
 import { approvedRepository, repositories, connection, repositoryFor } from "./resident-repositories.mjs";
 import { createProject } from "./resident-cloud.mjs";
@@ -166,6 +167,7 @@ function open() {
     PRIMARY KEY(project,repo,branch)
   )`);
   if (shared) {
+    installCloudForge(db);
     installCompanions(db);
     installTransfers(db);
     db.exec("CREATE TABLE IF NOT EXISTS repository_grants(folder TEXT PRIMARY KEY,repository TEXT NOT NULL,revoked INTEGER DEFAULT 0)");
@@ -322,7 +324,9 @@ export function snapshot(thread,requestedProject,controller) {
         task.native = nativeState(db,task.id);
       }
       const facts = direct ? factsFor(db,thread,project) : [];
-      const turns = project ? db.prepare(`SELECT ${turnFields},${shared ? "(SELECT json_array_length(payload) FROM chat_images WHERE turnId=turns.id) AS imageCount," : ""}${!cloud && direct ? "trace,prUpdate,verification,request LIKE 'repair:%' AS repair," : ""}resolvedModel,controllerRevision,coalesce(dispatchOrder,rowid) AS sequence FROM turns WHERE thread=?
+      const turns = project ? db.prepare(`SELECT ${turnFields},${shared ? `(SELECT json_array_length(payload) FROM chat_images WHERE turnId=turns.id) AS imageCount,
+        (SELECT CASE WHEN planner=turns.id THEN 'planner' ELSE 'implementation' END FROM cloud_forge
+          WHERE planner=turns.id OR implementation=turns.id) AS handoff,` : ""}${!cloud && direct ? "trace,prUpdate,verification,request LIKE 'repair:%' AS repair," : ""}resolvedModel,controllerRevision,coalesce(dispatchOrder,rowid) AS sequence FROM turns WHERE thread=?
         AND taskId IN (SELECT id FROM tasks WHERE thread=? AND project=?) ORDER BY rowid`).all(thread,thread,project) : [];
       const seen = db.prepare("SELECT seen FROM worker").get()?.seen;
       const online = seen != null && seen > now - leaseMs;
@@ -334,6 +338,7 @@ export function snapshot(thread,requestedProject,controller) {
       const delegations = direct ? delegationsFor(db,thread,project) : [];
       for (const turn of turns) {
         turn.permissions = savedScope(turn);
+        if (!turn.handoff) delete turn.handoff;
         if (turn.repair) turn.repair=true;
         else delete turn.repair;
         if (turn.verification) turn.verification=JSON.parse(turn.verification);
@@ -343,6 +348,8 @@ export function snapshot(thread,requestedProject,controller) {
           turn.prUpdate={repo,branch,number,head,issue};
         } else delete turn.prUpdate;
       }
+      const autoForge=defaultEdits && enabled() && direct && !direct.chat && direct.provider==="codex" &&
+        /^commando$/i.test(direct.name) && !!cloudForgeTarget(db,thread,project);
       const writeGrant=direct && !cloud ? activeGrant(db,thread,project,accountKey) : null;
       const approvals=direct && online && !cloud ? pendingCommands(db,thread,project,now) : [];
       const folderOnly=!!writeGrant && !!db.prepare("SELECT 1 FROM folder_limits WHERE grantId=?").get(writeGrant);
@@ -358,7 +365,7 @@ export function snapshot(thread,requestedProject,controller) {
         }
         if (tasks.some(task=>task.forgeBrief)) forge=forgeRoute(db,thread,project);
       }
-      return {...(shared && {projects:sharedCatalog(db),defaultEdits,repositories:repositories(),...routingInfo(db,now)}),forge,folderOnly,writeGrant,approvals,project:direct ? project : null,personal:cloud ? null : personalDefaults(), host:hostInfo(), delegations, settings:settings(db), agents, rooms, turns, tasks, facts, online, capacity:{...counts,memoryLimited},
+      return {...(shared && {autoForge,projects:sharedCatalog(db),defaultEdits,repositories:repositories(),...routingInfo(db,now)}),forge,folderOnly,writeGrant,approvals,project:direct ? project : null,personal:cloud ? null : personalDefaults(), host:hostInfo(), delegations, settings:settings(db), agents, rooms, turns, tasks, facts, online, capacity:{...counts,memoryLimited},
         expected: pending(db) || process.env.DECK_MANAGED_WORKER === "1"};
     }, !(shared && enabled()));
   } finally {
@@ -731,6 +738,10 @@ function enqueue(db, thread, members, prompt, source, now, request=randomUUID(),
     insert.run(id,thread,taskId,agent,request,prompt,source,now,profile.provider,model,
       effort,reason,0,route.blocked ? "failed":"queued","",route.blocked || "",JSON.stringify(scope),profile.model,runner,key,controlRevision,grantId,
       version,resolvedModel);
+    if (defaultEdits && enabled() && options.useDefaultEdits===true && !retry && !route.blocked &&
+        !profile.chat && /^commando$/i.test(profile.name)) {
+      preparePlanner(db,id,thread,project,taskId,now);
+    }
     if (options.images) db.prepare("INSERT INTO chat_images VALUES(?,?)").run(id,JSON.stringify(options.images));
     if (shared && retry) db.prepare("INSERT INTO chat_images SELECT ?,payload FROM chat_images WHERE turnId=?").run(id,retry.id);
     if (access?.revision) db.prepare("UPDATE turns SET accessRevision=? WHERE id=?").run(access.revision,id);
@@ -1072,6 +1083,7 @@ function apply(db, body, now) {
     const t = db.prepare("SELECT * FROM turns WHERE id=?").get(field(body.id,"turn",64,true));
     check(t,"Turn not found.");
     if (action === "retry") {
+      check(!shared || !cloudAssignment(db,t.id),"Send a new request to Commando to retry this handoff.");
       check(!planStep(db,t.id),"Plan attempts cannot be retried. Review a new plan in a new task.");
       authorizeSend(db,t.taskId,now,body);
       check(["failed","stopped"].includes(t.status),"Only stopped or failed turns can be retried.");
@@ -1233,7 +1245,7 @@ function candidate(db, now, host={device:"cloud"}) {
 }
 
 function bindProject(db,agent,row) {
-  if (row.thread!==row.agent) return;
+  if (row.thread!==row.agent && !row.implementation) return;
   const task = db.prepare("SELECT project FROM tasks WHERE id=? AND thread=?").get(row.taskId,row.thread);
   check(task,"Task unavailable in this project.");
   row.project = projectFor(db,row.thread,task.project);
@@ -1260,7 +1272,7 @@ function verifyLaunch(db,agent,row) {
       "Task context changed. Review the follow-up before sending.");
   }
   const scope = savedScope(row);
-  const expected = effective(db,agent,row.thread,row.agent,row.source,row.taskId,scope.files==="write");
+  const expected = effective(db,agent,row.implementation ? row.agent : row.thread,row.agent,row.source,row.taskId,scope.files==="write");
   check((expected.access?.revision ?? 0)===row.accessRevision,"Folder permissions changed.");
   if (expected.access?.revision) agent.accessPolicy=expected.access;
   if (expected.assignment) check((row.writeGrant ?? null)===expected.assignment.writeGrant,"Forge approval changed.");
@@ -1295,18 +1307,31 @@ function claim(db, now, host) {
     return;
   }
   try {
+    const assignment=shared && cloudAssignment(db,row.job);
+    if (assignment) {
+      check(defaultEdits && enabled() && host.device==="cloud","Cloud handoff is unavailable.");
+      if (assignment.implementation===row.job) {
+        checkAssignment(db,assignment,row.agent,now);
+        row.implementation=assignment;
+      } else {
+        row.planner=true;
+        agent.instructions+="\n"+plannerInstructions;
+      }
+    }
     agent.permissions = verifyLaunch(db,agent,row);
     if (shared) {
       const repo=repositoryFor(db,agent.folder);
       if (repo) {
-        check(row.thread===row.agent && row.provider!=="compatible","Use a direct CLI task for repository work.");
+        check((row.thread===row.agent || row.implementation) && row.provider!=="compatible","Use a direct CLI task for repository work.");
         row.repository=repo;
       }
     }
     agent.model = row.model;
     agent.runner = row.runner;
     const context = row.source==="user" && isContinuation(row.prompt) ? continuationContext(db,row.taskId) : undefined;
-    const {blocked} = routePrompt(agent,row.prompt,"default",context);
+    // Check the original edit request even though planning runs read-only.
+    const requested=row.planner ? {...agent,permissions:{...restricted,files:"write"}} : agent;
+    const {blocked} = routePrompt(requested,row.prompt,"default",context);
     if (blocked) throw Error(blocked);
   } catch (error) {
     db.prepare("UPDATE turns SET status='failed',error=? WHERE id=?").run(error.message,row.job);
@@ -1349,6 +1374,7 @@ function claim(db, now, host) {
   }
   turn.permissions = agent.permissions;
   db.prepare("UPDATE agents SET runDay=?, attempts=? WHERE id=?").run(day(now),++agent.runsToday,agent.id);
+  if (row.implementation) return forgeWork(db,row.implementation,agent,turn);
   if (planStep(db,turn.id)) {
     // Never forward checkpoint edits, notes, facts, sibling outputs or task history.
     agent.memory="";
@@ -1651,6 +1677,7 @@ function finish(db,turn,{answer,error,durationMs,inputTokens,outputTokens,retryA
         AND NOT EXISTS (SELECT 1 FROM turns WHERE taskId=tasks.id AND id<>? AND status='completed' AND local=0)`).run(turn.prompt.slice(0,2000),turn.taskId,turn.id);
   }
   if (shared && result?.status==="completed") {
+    completePlanner(db,turn,answer,now);
     const review=db.prepare("SELECT project FROM chat_reviews WHERE builder=?").get(turn.id);
     if (review) {
       // Revalidate the original route and access. A skipped review must never

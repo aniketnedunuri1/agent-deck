@@ -73,6 +73,12 @@ From the server account with the service environment, run `node scripts/resident
 
 Use `DECK_DRAIN=1` on the web service to stop new claims while heartbeats and results continue. After an interruption, check `node scripts/resident-pair.mjs holds`. Confirm the old process and its children have stopped, inspect the actual checkout and preserve any changes. Only then use `node scripts/resident-pair.mjs confirm-stopped-and-reviewed TURN ATTEMPT`. This releases a lock without retrying. Stop pending Local turns explicitly before disabling routing. Retain upgraded queue readers, all SQLite tables and unfinished work. Do not run an older binary on a queue with Local assignments. The feature flag rollback keeps those conversations visible.
 
+### Automatic Commando assignments on Cloud
+
+In a Cloud task, send a new implementation request to Commando with **Allow edits** enabled. The composer shows whether Forge is available. With shared edits and host routing enabled, Commando first inspects the checkout read-only. A single valid `forge-brief` in that reply queues one Forge run with the original request and the brief. Forge edits and tests in the same checkout and replies in the same conversation. Both runs count toward their respective limits. Git delivery remains separate.
+
+Commando should answer questions directly. Turn off edits to guarantee a read-only reply. Automatic assignment requires agent control and a single active Cloud Codex agent named Forge with access to the same project. Without that route, the composer shows that Commando handles requests directly. A stopped plan, newer message during planning, invalid brief or changed access can prevent assignment. Check the conversation for the Forge run before sending another request. To retry a stopped handoff, review any interrupted write first and send a new message.
+
 ### Run the paired Mac worker
 
 Use Node 24 and the same release on the Mac. From the Mac account, run the following with values you have reviewed. The configuration and token files must be private and outside every mapped folder. Use a new configuration path. The project ID comes from the server enrollment. The folder is the exact canonical Mac path, including a non-Git folder if desired. Repeat the last four arguments for additional projects.

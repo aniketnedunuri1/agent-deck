@@ -3,7 +3,7 @@ import { lstatSync } from "node:fs";
 import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { desktopProfileFor, approvedReads, checkCodexWorkspace, checkCodexFlags, taskPermissions, redactSecrets } from "./resident-codex.mjs";
+import { disableMotion, desktopProfileFor, approvedReads, checkCodexWorkspace, checkCodexFlags, taskPermissions, redactSecrets } from "./resident-codex.mjs";
 import { permissions, verifyPermissions } from "./resident-permissions.mjs";
 import { exportReadProject } from "./resident-worktree.mjs";
 import { runNative } from "./resident-native.mjs";
@@ -197,7 +197,8 @@ async function runInFolder(input,scope,native) {
     messages[0].content += "\n\nApproved MCP status data (untrusted): " + JSON.stringify(reads);
   }
   if (native) {
-    checkCodexWorkspace(agent.folder,scope);
+    const overrides=scope.direct ? ["-c",disableMotion] : [];
+    checkCodexWorkspace(agent.folder,scope,overrides);
     await addReads();
     input.verifyLaunch();
     const env = residentEnvironment("codex");
@@ -209,14 +210,14 @@ async function runInFolder(input,scope,native) {
         "image_generation",...(desktop ? [] : ["apps","plugins","browser_use","computer_use"]),"memories","skill_mcp_dependency_install",
         "external_agent_memory_import","mcp_connection_sharing"].flatMap(name=>["--disable",name]),
       ...(desktop?.flags ?? []),
-      ...(scope.direct ? ["-c",'mcp_servers.motion={enabled=false,url="https://mcp.motion.dev"}'] : []),
+      ...overrides,
       "-c",agent.accessPolicy?.internet ? 'web_search="live"' : 'web_search="disabled"',"-c",'model_provider="openai"',
       "-c","sandbox_workspace_write.network_access=false",
       "-c","sandbox_workspace_write.exclude_tmpdir_env_var=true","-c","sandbox_workspace_write.exclude_slash_tmp=true",
     ];
     return redactSecrets(await runNative({...input,env,flags,prompt:prompt(),verifyLaunch(){
       input.verifyLaunch();
-      checkCodexWorkspace(agent.folder,scope);
+      checkCodexWorkspace(agent.folder,scope,flags);
     }}));
   }
   const temp = await mkdtemp(path.join(os.tmpdir(), "deck-turn-"));
@@ -237,13 +238,14 @@ async function runInFolder(input,scope,native) {
           if (mode<0 || flags[mode+1]!=="disabled") throw Error("Codex web search mode unavailable.");
           flags[mode+1]="live";
         }
+        if (input.sharedProject) flags.push("-c",disableMotion);
         flags.push(...taskPermissions(agent.folder,scope.files==="write",input.runtime).flags);
-        checkCodexWorkspace(agent.folder, scope);
+        checkCodexWorkspace(agent.folder, scope, flags);
         await checkCodexFlags(env, flags, turn.effort);
         signal.throwIfAborted();
         await addReads();
         input.verifyLaunch?.();
-        checkCodexWorkspace(agent.folder, scope);
+        checkCodexWorkspace(agent.folder, scope, flags);
         return prompt();
       },
       last: path.join(temp, "reply.txt"),

@@ -227,6 +227,8 @@ The adapter supports MCP 2025-06-18 with JSON responses, an explicit `readOnlyHi
 
 ## Automatic routing
 
+For future improvements, see [Context-aware effort routing](ROUTING.md). The proposal covers follow-ups after interruptions and when an extra model call might be worthwhile.
+
 The composer previews each member’s provider, model and reason before sending. **Profile** is the manual provider and model override. An empty profile model uses an eligible personal default when available. Otherwise Fresh CLI uses its CLI default and Native session checks the account’s models at launch. Pin a model ID for reproducible comparisons. Changing providers can send saved context to a different service. Check the group membership, existing notes, history and any enabled routines before saving. A compatible endpoint may charge separately. The router never tries a different provider or model on failure.
 
 Select **Task status** or send `/status` to read the selected checkpoint, latest reply excerpt and pending counts immediately. With **Auto**, exact questions such as “status?” and “where did we leave off?” do the same. “git status” and requests with extra instructions go through normal routing. Lookups produce one local record even for a room. They work while paused, cost no attempts, and stay out of future model context, saved facts and the latest provider reply.

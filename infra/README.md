@@ -94,3 +94,23 @@ launchctl print "gui/$(id -u)/local.agentdeck.mac-worker"
 ```
 
 Verify the paired device and its exact grant list. After sleep a stale worker can exit while the previous lease expires. The login job retries automatically. Check `PairedMac/worker.err` and the Tailscale connection before resending a waiting turn. Use a disposable project to test cancellation and reconnection.
+
+### Automatic Cloud releases
+
+The private host checks the public Agent Deck GitHub repository's `main` branch five minutes after each check finishes. The timer runs independently of the laptop. Protect write access to main because merged application code runs with the web and worker service accounts. The root controller and build wrapper are installed separately and do not update themselves from Git.
+
+On a provisioned host with the two existing services, Node 24, Git, npm, SQLite, curl, Python 3, systemd, a dedicated unprivileged `deck-build` account and its writable npm cache, review the scripts and run from the repo root.
+
+```sh
+python3 infra/linux/test-release.py
+sudo install -m755 infra/linux/agent-deck-build infra/linux/agent-deck-release /usr/local/sbin/
+sudo install -m644 infra/linux/agent-deck-release.{service,timer} /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now agent-deck-release.timer
+```
+
+The controller checks for queued or running turns and active transfers before building and again under a SQLite write lock before stopping services. The build runs as deck-build in a separate directory. A failed build leaves the existing services running. The controller verifies an on-host SQLite snapshot under `/var/backups/agent-deck/release-*/`, switches both services, and checks the HTTP response and worker heartbeat with claims drained and again after reopening. Monitor backup storage separately. Project files and credentials remain outside the release.
+
+Use `systemctl list-timers agent-deck-release.timer` and `journalctl -u agent-deck-release -u deck-release-build` to inspect results. Use `sudo systemctl start agent-deck-release` to check immediately. An unchanged release skips restarts. Disable future checks with `sudo systemctl disable --now agent-deck-release.timer` and let any in-progress release finish.
+
+A failed health check returns both services to their previous paths when safe. An interrupted switch leaves `/var/lib/deck-releases/pending` for recovery on the next check. A rolled-back SHA is recorded in `/var/lib/deck-releases/failed` and skipped until a different commit arrives. Rollback never replaces the live database. Keep migrations backward compatible and handle incompatible schema changes in a planned maintenance window.

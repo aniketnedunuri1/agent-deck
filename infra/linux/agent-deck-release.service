@@ -1,0 +1,8 @@
+[Unit]
+Description=Deploy Agent Deck main when idle
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/agent-deck-release
+TimeoutStartSec=25min

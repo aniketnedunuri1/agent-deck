@@ -1,0 +1,16 @@
+#!/bin/bash
+# Always executed by the host supervisor as deck-build in an empty release.
+set -euo pipefail
+test "$(id -un)" = deck-build
+export NEXT_TELEMETRY_DISABLED=1 GIT_TERMINAL_PROMPT=0
+git init -q
+git fetch --quiet --depth=1 --no-tags "$1" refs/heads/main
+test "$(git rev-parse FETCH_HEAD)" = "$2"
+git checkout -q --detach FETCH_HEAD
+npm ci --prefer-offline --no-audit --no-fund
+npm run build
+test -f .next/standalone/server.js
+test -f scripts/resident-outbound.mjs
+cp -R public .next/standalone/
+cp -R .next/static .next/standalone/.next/
+node --check scripts/resident-outbound.mjs

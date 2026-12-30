@@ -1,0 +1,187 @@
+#!/usr/bin/python3 -I
+"""Host-owned controller. Never run repository code as root."""
+import fcntl, json, os, re, shutil, subprocess as sp, tempfile, time
+from pathlib import Path
+
+URL = "https://github.com/aniketnedunuri1/agent-deck.git"
+ROOT = Path("/srv/deck-releases")
+STATE = Path("/var/lib/deck-releases")
+WEB, WORKER = "agent-deck-web", "agent-deck-worker"
+UNITS = [WEB, WORKER]
+BUSY = """SELECT EXISTS(SELECT 1 FROM turns WHERE status IN ('queued','running'))
+ OR EXISTS(SELECT 1 FROM transfers WHERE active=1)"""
+COUNTS = """SELECT (SELECT count(*) FROM tasks),(SELECT count(*) FROM turns),
+ (SELECT count(*) FROM turn_routes WHERE reconcile=1)"""
+DBUSER = dict(user="deck", group="deck", extra_groups=[])
+def out(*args, **kw):
+    return sp.check_output(args, text=True, **kw).strip()
+
+def ctl(*args):
+    sp.run(["systemctl", *args], check=True)
+
+def paths():
+    return [out("systemctl","show",u,"-p","WorkingDirectory","--value") for u in UNITS]
+
+def sql(query):
+    return out("sqlite3","-readonly","-cmd",".timeout 3000",db,query,**DBUSER)
+
+def head():
+    value = out("git","ls-remote","--exit-code",URL,"refs/heads/main",timeout=40,
+                user="deck-build",group="deck-build",extra_groups=[],env={"HOME":"/nonexistent","PATH":"/usr/bin:/bin"})
+    sha, ref = value.split()
+    if ref != "refs/heads/main" or not re.fullmatch("[0-9a-f]{40}",sha):
+        raise ValueError("Unexpected remote head")
+    return sha
+
+def build(sha):
+    dest = ROOT / sha
+    if dest.is_dir():
+        return
+    if shutil.disk_usage(ROOT).free < 6 * 1024**3:
+        raise RuntimeError("Insufficient build space")
+    stage = Path(tempfile.mkdtemp(dir=ROOT,prefix="build."))
+    shutil.chown(stage,"deck-build","deck-build")
+    try:
+        sp.run(["systemd-run","--unit=deck-release-build","--wait","--collect",
+                *"--uid=deck-build --property=ProtectSystem=strict --property=PrivateTmp=yes --property=NoNewPrivileges=yes --property=MemoryMax=2500M --property=CPUQuota=150% --property=RuntimeMaxSec=15min --property=ReadWritePaths=/home/deck-build/.npm --property=ProtectKernelTunables=yes --property=ProtectControlGroups=yes --property=PrivateDevices=yes --property=KillMode=control-group".split(),
+                "-p","ReadWritePaths="+str(stage),"--working-directory="+str(stage),
+                "/usr/local/sbin/agent-deck-build",URL,sha],check=True)
+        sp.run(["chown","-hR","root:root",stage],check=True)
+        stage.chmod(0o755)
+        stage.rename(dest)
+    finally:
+        if stage.exists():
+            shutil.rmtree(stage)
+
+def atomic(path,text):
+    temp = path.with_suffix(".tmp")
+    temp.write_text(text)
+    temp.replace(path)
+
+def configure(dirs,drained):
+    for unit,directory in zip(UNITS,dirs,strict=True):
+        if not re.fullmatch(r"/srv/[a-zA-Z0-9_/-]+",directory) or not Path(directory).is_dir():
+            raise ValueError("Unexpected service directory")
+        path = Path("/etc/systemd/system")/(unit+".service.d")/"zzzzzzzzzzzzzzzz-release.conf"
+        drain = "Environment=DECK_DRAIN=1\n" if drained and unit == WEB else ""
+        atomic(path,"[Service]\nWorkingDirectory="+directory+"\n"+drain)
+    ctl("daemon-reload")
+    if paths()!=dirs:
+        raise RuntimeError("Unexpected systemd override")
+
+# Keep the SQLite writer lock until the web process exits. A worker cannot
+# claim work between the final idle check and shutdown. Never change queue rows.
+def stop_idle(rollback=False):
+    query = BUSY.replace("status IN ('queued','running')","status='running'") if rollback else BUSY
+    with sp.Popen(["python3","-I","-u","-c", """
+import sqlite3,sys
+db=sqlite3.connect('file:'+sys.argv[1]+'?mode=rw',uri=True)
+db.execute('BEGIN IMMEDIATE')
+print(db.execute(sys.argv[2]).fetchone()[0])
+sys.stdin.readline()
+db.rollback()
+""",db,query],stdin=sp.PIPE,stdout=sp.PIPE,text=True,**DBUSER) as gate:
+        result = gate.stdout.readline().strip()
+        if result=="1":
+            return False
+        if result!="0" or gate.poll() is not None:
+            raise RuntimeError("Cannot confirm idle queue")
+        ctl("stop",WEB)
+    ctl("stop",WORKER)
+    return True
+
+def backup():
+    folder = Path(tempfile.mkdtemp(dir="/var/backups/agent-deck",prefix="release-"))
+    shutil.chown(folder,"deck","deck")
+    snap = folder/"state.sqlite"
+    out("sqlite3","-readonly",db,".backup "+str(snap),**DBUSER)
+    if out("sqlite3","-readonly",snap,"pragma integrity_check;"+COUNTS,**DBUSER)!="ok\n"+sql(COUNTS):
+        raise RuntimeError("Backup verification failed")
+    print("Verified snapshot",snap,sql(COUNTS),flush=True)
+
+def healthy():
+    start = time.time_ns()//1000000
+    for _ in range(45):
+        time.sleep(1)
+        try:
+            out("systemctl","is-active","--quiet",WEB)
+            out("systemctl","is-active","--quiet",WORKER)
+            if int(sql("SELECT coalesce(max(seen),0) FROM worker")) <= start:
+                continue
+            status=out("curl","-sS","-m","3","-o","/dev/null","-w","%{http_code}","http://127.0.0.1:4329/")
+            if status=="200":
+                return
+        except (sp.CalledProcessError,ValueError):
+            continue
+    raise RuntimeError("Missing web response or fresh worker heartbeat")
+
+def activate(dirs):
+    configure(dirs,True)
+    ctl("start",*UNITS)
+    healthy()
+    configure(dirs,False)
+    ctl("restart",WEB)
+    healthy()
+
+def restore(previous):
+    # Never restore a stale database over new messages.
+    if not stop_idle(rollback=True):
+        raise RuntimeError("Work arrived. Deferring rollback until idle")
+    configure(previous,False)
+    ctl("start",*UNITS)
+    healthy()
+
+def release():
+    pending = STATE/"pending"
+    failed = STATE/"failed"
+    if pending.exists():
+        previous,sha = json.loads(pending.read_text())
+        restore(previous)
+        atomic(failed,sha)
+        pending.unlink()
+        print("Restored previous services after interrupted deployment",sha)
+        return
+    sha = head()
+    target = [str(ROOT/sha)]*2
+    previous = paths()
+    if previous==target or (failed.exists() and failed.read_text()==sha):
+        return
+    ctl("is-active","--quiet",WEB)
+    ctl("is-active","--quiet",WORKER)
+    if sql(BUSY)!="0":
+        print("Waiting for queue and transfers")
+        return
+    print("Preparing",sha,flush=True)
+    build(sha)
+    if head()!=sha or paths()!=previous:
+        return
+    atomic(pending,json.dumps([previous,sha]))
+    try:
+        if not stop_idle():
+            pending.unlink()
+            return
+        backup()
+        activate(target)
+    except Exception:
+        print("Deployment failed, reverting service paths",flush=True)
+        restore(previous)
+        atomic(failed,sha)
+        pending.unlink()
+        raise
+    atomic(STATE/"previous",json.dumps(previous))
+    pending.unlink()
+    print("Released",sha,flush=True)
+    # Keep the previous build and two more recent builds. Legacy paths stay intact.
+    builds = sorted((d for d in ROOT.iterdir() if re.fullmatch("[a-f0-9]{40}",d.name)),
+                    key=lambda d:d.stat().st_mtime,reverse=True)
+    for d in builds[3:]:
+        if str(d) not in previous+target:
+            shutil.rmtree(d)
+
+if __name__=="__main__":
+    STATE.mkdir(mode=0o700,exist_ok=True)
+    ROOT.mkdir(mode=0o755,exist_ok=True)
+    lock = (STATE/"lock").open("a")
+    fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+    db, = Path("/var/lib/agent-deck").glob("cloud-*/state.sqlite")
+    release()

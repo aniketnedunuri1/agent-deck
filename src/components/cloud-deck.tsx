@@ -226,7 +226,6 @@ export function CloudDeck({ remote }: { remote: boolean }) {
             <textarea
               aria-label="Message"
               rows={2}
-              maxLength={8000}
               disabled={busy}
               placeholder={"Message " + label(id)}
               className="min-w-0 flex-1 resize-none p-1 text-base outline-none"

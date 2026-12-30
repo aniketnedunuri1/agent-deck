@@ -112,6 +112,13 @@ try {
   for (const name of [".env","private.txt"]) assert.throws(()=>readFileSync(join(folder,name)));
   assert.ok(await laptop.getByRole("button",{name:/Start chat/}).isDisabled());
   await button(laptop,"Cloud").click();
+  const longDraft="Review this requirement. ".repeat(1200)+"Final detail.";
+  async function verifyLongDraft(box) {
+    await box.fill(longDraft);
+    assert.equal(await box.inputValue(),longDraft);
+    await box.fill("");
+  }
+  await verifyLongDraft(laptop.getByLabel("First message (optional)"));
   await laptop.getByLabel("First message (optional)").fill("Check the README");
   assert.ok(await laptop.getByLabel("Allow edits").isChecked());
   await laptop.evaluate(()=>{window.agentDeck={openTerminal:async id=>{window.opened=id;return {local:false};}};});
@@ -127,6 +134,7 @@ try {
   await laptop.getByText("Session ID",{exact:true}).waitFor();
   await laptop.locator(".session-folder .condition meter").waitFor();
   const message=laptop.getByRole("textbox",{name:"Message Codex"});
+  await verifyLongDraft(message);
   await message.fill("/sta");
   await laptop.getByRole("option",{name:/status/}).waitFor();
   await message.fill("Unsent test");
@@ -198,6 +206,7 @@ try {
   await phone.locator("#task-title").fill("Check colors");
   await button(phone,"Create task").click();
   await phone.getByLabel("Task reasoning").waitFor();
+  await verifyLongDraft(phone.getByRole("textbox",{name:"Message",exact:true}));
   await send(phone,"What color?");
   await phone.getByText("Reply number 3",{exact:false}).first().waitFor();
   // A new client should find and reopen the same project after display-only archiving.

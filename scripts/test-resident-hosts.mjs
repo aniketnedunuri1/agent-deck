@@ -801,3 +801,19 @@ test("legacy terminal holds upgrade to manual review without replay or a project
   assert.deepEqual(restarted.holds(),[]);
   assert.deepEqual(read().turns.map(turn=>turn.status),["stopped"]);
 });
+
+for (const size of [8295, 16001, 101000]) test("Cloud preserves a "+size+" character Forge brief and long original request",async t=>{
+  const {forge,send,poll,read}=await cloudPair(t);
+  const prompt="Edit the UI. "+"Keep all requirements. ".repeat(5000)+"End of original request.";
+  const brief="x".repeat(size-4)+" END";
+  send({prompt});
+  const [plan]=poll().work;
+  assert.equal(plan.turn.prompt,prompt);
+  assert.doesNotMatch(plan.agent.instructions,/maximum 8000/);
+  const reply={...result,answer:"\x60\x60\x60forge-brief\n"+brief+"\n\x60\x60\x60"};
+  const [job]=poll([report(plan,{result:reply})]).work;
+  assert.equal(job.agent.id,forge);
+  assert.equal(job.turn.prompt,prompt);
+  assert.ok(job.agent.instructions.endsWith(JSON.stringify(brief)));
+  assert.equal(read().turns.filter(turn=>turn.agent===forge).length,1);
+});

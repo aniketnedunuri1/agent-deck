@@ -160,7 +160,7 @@ test("quota holds, output limits, shutdown and independent jobs survive a transi
   const [a,b]=requests[2].jobs;
   assert.equal(a.result.retryAfterMs,300000);
   assert.equal(a.result.error.length,2000);
-  assert.equal(b.result.answer.length,100000);
+  assert.equal(b.result.answer.length,101000);
   assert.equal(b.activity.length,1500);
   assert.equal(b.result.inputTokens,null);
   assert.ok(aborted);
@@ -196,4 +196,15 @@ test("snapshot workspace never opens the shared project and is removed after rep
   });
   assert.ok(folder);
   assert.equal(existsSync(folder),false);
+});
+
+test("an oversized encoded worker reply fails explicitly instead of sending a partial brief",async t=>{
+  const {work,run,stop,requests}=fixture(t);
+  await run(({sequence})=>{
+    if (sequence===1) return {work:[work("a")]};
+    stop.abort();
+  },async()=>"🙂".repeat(220000));
+  const {answer,error}=requests[1].jobs[0].result;
+  assert.equal(answer,"");
+  assert.match(error,/delivery size/);
 });

@@ -106,7 +106,6 @@ export async function POST(req: Request) {
       action === "send" &&
       typeof text === "string" &&
       text.trim() &&
-      text.length <= 8000 &&
       !/\p{Cc}/u.test(text.replaceAll("\n", ""))
     ) {
       const buffer = randomUUID();

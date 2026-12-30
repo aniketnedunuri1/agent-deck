@@ -202,7 +202,7 @@ export function NewSessionDialog({
             id="prompt"
             aria-label={team ? "Team task" : "First message (optional)"}
             required={team}
-            maxLength={shared ? 16000 : team ? 32000 : undefined}
+            maxLength={!shared && team ? 32000 : undefined}
             value={prompt}
             onChange={e => setPrompt(e.target.value)}
             placeholder={team ? "What should the team work on?" : "Describe a task or leave blank to start a chat"}

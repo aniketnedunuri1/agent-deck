@@ -40,7 +40,7 @@ function validJob(job) {
   if (!uuid(job?.id) || !bounded(job.activity,1500)) return false;
   const r = job.result;
   if (r === undefined) return true;
-  return r && bounded(r.answer,100000) && bounded(r.error,2000) &&
+  return r && typeof r.answer==="string" && bounded(r.error,2000) &&
     ((r.answer.trim() && !r.error) || (r.error.trim() && !r.answer)) && count(r.durationMs) &&
     [r.inputTokens,r.outputTokens].every(n=>n===null || count(n)) &&
     (r.retryAfterMs === undefined || (r.error && count(r.retryAfterMs)));

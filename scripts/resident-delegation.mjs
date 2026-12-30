@@ -82,7 +82,7 @@ export function linkRetry(db, turn, request) {
 export function delegate(db, body, now, {enqueue, field, check}) {
   const thread = field(body.thread,"agent",64,true);
   const taskId = taskForSend(db,thread,field(body.taskId,"task",64,true));
-  const prompt = field(body.prompt,"brief",16_000,true);
+  const prompt = field(body.prompt,"brief",null,true);
   const {requestId,expectedRoutes:routes} = body;
   check(typeof requestId === "string" && /^[\w-]{8,100}$/.test(requestId),"Missing or invalid request ID.");
   check(db.prepare("SELECT 1 FROM agents WHERE id=?").get(thread),"Delegate from a direct task.");
@@ -121,7 +121,7 @@ export function forgeBrief(turn) {
   const blocks=turn.answer.match(/^```forge-brief[ \t]*\r?$/gm);
   if (blocks?.length!==1) return;
   const text=turn.answer.match(/^```forge-brief[ \t]*\r?\n([\s\S]*?)^```[ \t]*\r?$/m)?.[1].trim();
-  if (text && text.length<=16000 && !text.includes("```") && !text.includes("\0")) return text;
+  if (text && !text.includes("```") && !text.includes("\0")) return text;
 }
 
 export function installAssignments(db) {
@@ -145,7 +145,7 @@ export function assignForge(db,body,now,route,{enqueue,field,check}) {
   const thread=field(body.thread,"agent",64,true);
   const project=field(body.project,"project",4096,true);
   const taskId=taskForSend(db,thread,field(body.taskId,"task",64,true),project);
-  const prompt=field(body.prompt,"brief",16000,true);
+  const prompt=field(body.prompt,"brief",null,true);
   const {sourceTurnId,requestId}=body;
   check(typeof requestId==="string" && /^[\w-]{8,100}$/.test(requestId),"Missing or invalid request ID.");
   check(route && isDeepStrictEqual(body.route,route),"Review Forge’s project, model and permissions again.");

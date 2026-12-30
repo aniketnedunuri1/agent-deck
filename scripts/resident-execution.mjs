@@ -31,7 +31,7 @@ export async function executeTurn(work, controller, runTurn, now, report) {
     const text = await runTurn({...work,signal,onActivity,onUsage});
     signal.throwIfAborted();
     if (typeof text !== "string" || !text.trim()) throw Error("The provider returned an empty response.");
-    result.answer = text.trim().slice(0,100000);
+    result.answer = text.trim();
   } catch (error) {
     if (!signal.aborted && error?.code === "PROVIDER_LIMIT") {
       const retry = Number.isSafeInteger(error.retryAfterMs) ? error.retryAfterMs : 300_000;

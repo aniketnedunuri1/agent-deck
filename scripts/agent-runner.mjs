@@ -167,6 +167,7 @@ function quotaFailure(text) {
 // Only fixed messages may leave the CLI boundary. Both stderr and JSON
 // diagnostics can contain private paths, prompt text or credentials.
 const codexFailures = {
+  context:"The request exceeds the Codex context window. Shorten the message or start a new task with a checkpoint.",
   login:"Login required. Check the worker Codex account.",
   model:"Codex rejected the model or reasoning effort. Check support for the selected account.",
   configuration:"Codex rejected CLI options or configuration. Check the worker CLI version and settings.",
@@ -177,6 +178,7 @@ const codexFailures = {
 
 function codexFailure(diagnostics) {
   const matches = pattern => diagnostics.some(value=>typeof value==="string" && pattern.test(value));
+  if (matches(/\b(?:context_length_exceeded|context_window_exceeded|context window (?:exceeded|exhausted)|exceeds? (?:the |your |this model.s )?(?:maximum )?context (?:length|window))\b/i)) return codexFailures.context;
   if (matches(/\b(?:login required|not logged in|401 unauthorized|token_expired)\b/i)) return codexFailures.login;
   if (matches(/\b(?:model_not_found|unsupported_model|unsupported reasoning effort|model .{0,100}is not supported)\b/i)) return codexFailures.model;
   if (matches(/\b(?:unexpected argument|unknown (?:feature|variant|field)|error loading config|invalid configuration)\b/i)) return codexFailures.configuration;
@@ -359,7 +361,7 @@ export async function runAgent({agent,isolatedRepository=false, model="", effort
       reply = readFileSync(last, "utf8");
     }
     if (!reply?.trim()) throw new Error(agent + " returned no report.");
-    return reply.trim().slice(0, 100000);
+    return resident ? reply.trim() : reply.trim().slice(0, 100000);
   } finally {
     clearTimeout(timeout);
     clearInterval(cancel);

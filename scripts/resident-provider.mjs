@@ -73,16 +73,13 @@ function context({ agent, turn, history, agentNames = {}, task, facts = [], shar
   ].filter(Boolean).join("\n\n");
 
   const transcript = [];
-  let remaining = historyBudget.characters;
   for (let i = history.length - 1; i >= 0 && transcript.length < historyBudget.turns * 2; i--) {
     const row = history[i];
     if (row.local || row.thread !== turn.thread || row.status !== "completed" || (row.taskId ?? null) !== (turn.taskId ?? null)) continue;
     const pair = [
-      { role: "user", content: row.prompt.slice(0, historyBudget.prompt) },
-      { role: "assistant", content: (group ? (agentNames[row.agent] || "Teammate") + ": " : "") + row.answer.slice(0, historyBudget.answer) },
+      { role: "user", content: row.prompt },
+      { role: "assistant", content: (group ? (agentNames[row.agent] || "Teammate") + ": " : "") + row.answer },
     ];
-    remaining -= pair[0].content.length + pair[1].content.length;
-    if (remaining < 0) break;
     transcript.unshift(...pair);
   }
   return [
@@ -129,7 +126,7 @@ async function chat(model, messages, signal, onUsage) {
   reportUsage(onUsage, data?.usage?.prompt_tokens, data?.usage?.completion_tokens);
   const answer = data?.choices?.[0]?.message?.content;
   if (typeof answer !== "string" || !answer.trim()) throw new Error("Model returned no text.");
-  return answer.trim().slice(0, 100000);
+  return answer.trim();
 }
 
 export async function runTurn(input) {

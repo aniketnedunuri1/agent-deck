@@ -129,7 +129,7 @@ export function DelegateForm({ agent, task, data, busy, save, close }: Omit<Prop
     </DialogHeader>
     <div className="grid min-w-0 gap-2">
       <Label htmlFor="helper-brief">Brief for all selected helpers</Label>
-      <Textarea id="helper-brief" value={brief} required maxLength={16000} readOnly={busy} className="max-h-48 min-h-20"
+      <Textarea id="helper-brief" value={brief} required readOnly={busy} className="max-h-48 min-h-20"
         onChange={e => setBrief(e.target.value)} placeholder="Which tests cover the proposed change?" />
     </div>
     <fieldset className="min-w-0 space-y-1">
@@ -226,7 +226,7 @@ function ForgeForm({ task, data, save, busy, close }: Pick<Props, "task" | "data
     </DialogHeader>
     <p>{data.project}</p>
     <Label htmlFor="forge-brief">Brief to send</Label>
-    <Textarea id="forge-brief" value={brief} required maxLength={16000} readOnly={busy}
+    <Textarea id="forge-brief" value={brief} required readOnly={busy}
       className="max-h-[32dvh] min-h-28" onChange={e => setBrief(e.target.value)} />
     <div className="space-y-1 text-xs text-muted-foreground">
       {preview && <p>{preview.labels[0]}</p>}

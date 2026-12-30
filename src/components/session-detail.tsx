@@ -498,7 +498,6 @@ export function SessionDetail({
                 else drafts.delete(draftKey);
                 setDraft(value);
               }}
-              maxLength={shared ? 16000 : undefined}
               onPaste={(e) => {
                 if (shared && !canMessage) return;
                 const files = [...e.clipboardData.files].filter((f) => f.type.startsWith("image/"));

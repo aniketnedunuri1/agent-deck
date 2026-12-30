@@ -68,7 +68,6 @@ export function importHistory(db, bundle, projects, pairs={}) {
           "Explicitly pair only agents with the same primary project and provider.");
         if (source.memory && !profile.memory.includes(source.memory)) {
           profile.memory=[profile.memory,source.memory].filter(Boolean).join("\n\n");
-          check(profile.memory.length<=16000,"Review the combined notes before importing.");
           db.prepare("UPDATE agents SET profile=? WHERE id=?").run(JSON.stringify(profile),target);
         }
       } else {

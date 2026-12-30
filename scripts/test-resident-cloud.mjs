@@ -225,7 +225,9 @@ test("shared meters follow the worker history budget and keep saved replies",asy
     const [job]=poll();
     assert.equal(card(chat).lastRole,"user");
     poll([{id:job.turn.id,result:{...result,answer:"x".repeat(9000)}}]);
-    assert.equal(card(chat).context,100-25*n);
+    assert.equal(card(chat).context,Math.round(100*(1-n/30)));
+    assert.equal(job.history.length,n-1);
+    if (n>1) assert.equal(job.history.at(-1).answer.length,9000);
     assert.equal(card(chat).lastMessage.length,140);
     assert.equal(card(chat).lastRole,"assistant");
   }
@@ -315,4 +317,19 @@ test("Ghostty keeps native and shared task links separate, verifies choices and 
   await Promise.all([open(row.taskId),open(row.taskId)]);
   assert.equal(n,2);
   assert.equal(focused.at(-1),"new2");
+});
+
+test("shared chat retains long user messages and history without per-message cuts",async t=>{
+  const {chat,second,send,poll}=await fixture(t);
+  const prompt="Explain this. "+"Long text. ".repeat(10000)+"Last detail.";
+  assert.throws(()=>send(chat,second,{prompt:"bad\0data"}),/Invalid message/);
+  send(chat,second,{prompt});
+  const [first]=poll();
+  assert.equal(first.turn.prompt,prompt);
+  const answer="Long response. ".repeat(3000)+"End.";
+  poll([{id:first.turn.id,result:{...result,answer}}]);
+  send(chat,second);
+  const [next]=poll();
+  assert.equal(next.history[0].prompt,prompt);
+  assert.equal(next.history[0].answer,answer);
 });

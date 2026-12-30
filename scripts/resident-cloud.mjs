@@ -11,10 +11,8 @@ function directory(folder) {
   return folder;
 }
 
-// The worker reconstructs the newest 30 exchanges within a 32k character
-// budget. Report remaining room before history starts rolling off. Neither
-// model-wide tokens nor cumulative API usage measure this window.
-export const historyBudget = { turns:30, characters:32000, prompt:4000, answer:8000 };
+// The meter describes recent history, independent of the model's context window.
+export const historyBudget = { turns:30, bytes:8*1024**2 };
 
 // Only inline raster images explicitly chosen for this turn are accepted.
 // User filenames, paths and URLs never become CLI arguments.
@@ -40,8 +38,8 @@ export function decodeChatImages(images) {
 
 export function cardActivity(db, rows) {
   const b=historyBudget;
-  const sizes=db.prepare(`SELECT count(*) AS turns,coalesce(sum(size),0) AS characters
-    FROM (SELECT length(substr(prompt,1,?))+length(substr(answer,1,?)) AS size
+  const sizes=db.prepare(`SELECT count(*) AS turns,coalesce(sum(size),0) AS bytes
+    FROM (SELECT octet_length(prompt)+octet_length(answer) AS size
       FROM turns WHERE taskId=? AND status='completed' AND local=0
       ORDER BY coalesce(dispatchOrder,rowid) DESC LIMIT ?)`);
   const latest=db.prepare(`SELECT CASE WHEN status='completed' THEN 'assistant' ELSE 'user' END AS role,
@@ -49,8 +47,8 @@ export function cardActivity(db, rows) {
     FROM turns WHERE taskId=? ORDER BY rowid DESC LIMIT 1`);
   for (const row of rows) {
     if (row.archived) continue;
-    const {turns,characters}=sizes.get(b.prompt,b.answer,row.taskId,b.turns);
-    row.context=Math.max(0,Math.round(100*(1-Math.max(turns/b.turns,characters/b.characters))));
+    const {turns,bytes}=sizes.get(row.taskId,b.turns);
+    row.context=Math.max(0,Math.round(100*(1-Math.max(turns/b.turns,bytes/b.bytes))));
     if (!row.partnerId || row.closed) continue;
     const last=latest.get(row.taskId);
     if (last?.preview) {

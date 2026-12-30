@@ -215,7 +215,15 @@ export async function pollQueue({config,runTurn,fetch,availableMemory,signal,now
       } : runTurn;
       job.done = executeTurn(work,job.controller,execute,now,activity=>{
         job.activity = (job.activity+"\n"+activity).slice(-1500);
-      }).then(result=>{job.result=result;});
+      }).then(result=>{
+        // Reserve room for ten job receipts and their metadata in the 8 MiB poll.
+        // A truncated answer could turn an incomplete plan into an approved handoff.
+        if (Buffer.byteLength(JSON.stringify(result)) > Math.floor(8*1024**2/10)-32768) {
+          result.answer="";
+          result.error="Worker reply exceeds the delivery size. Ask for a shorter response.";
+        }
+        job.result=result;
+      });
     }
   }
 

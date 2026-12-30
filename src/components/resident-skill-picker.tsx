@@ -40,7 +40,7 @@ function Suggestions({ url, token, draft, changeDraft, focus }: Pick<Props, "dra
 
   const prefix = draft.slice(0, -token.length);
   const query = token.slice(1).toLowerCase();
-  const matches = skills.filter(name => name.toLowerCase().startsWith(query) && prefix.length + name.length + 2 <= 16000);
+  const matches = skills.filter(name => name.toLowerCase().startsWith(query));
   const visible = !dismissed && matches.length > 0;
   useEffect(() => {
     const form = panel.current?.closest("form");

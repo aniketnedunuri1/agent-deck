@@ -63,7 +63,7 @@ export function matchesSession(row: SessionSummary, status: string) {
 export function ContextMeter({ value, shared }: { value?: number; shared?: boolean }) {
   if (value == null) return null;
   const description = shared
-    ? `${value}% recent chat space left. The worker carries up to 30 exchanges or 32,000 characters. Older messages stay saved.`
+    ? `${value}% recent chat space left. The worker carries up to 30 complete exchanges within 8 MiB. Older messages stay saved.`
     : `Estimated context remaining: ${value}%`;
   return <meter title={description} aria-label="Estimated context remaining" aria-valuetext={description}
     max={100} value={value} low={20} high={50} optimum={100}/>;

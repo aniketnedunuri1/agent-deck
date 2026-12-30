@@ -215,7 +215,7 @@ function AgentForm({ routing, paired, defaultEdits, sharedFolder, personal, agen
             onChange={e => change({ name: e.target.value })} />
         </Field>
         <Field name="agent-role" title="Instructions" hint="These instructions apply across all projects and groups.">
-          <Textarea id="agent-role" className="max-h-48" maxLength={16000}
+          <Textarea id="agent-role" className="max-h-48"
             placeholder="Review changes, flag risks and suggest tests. Keep summaries short."
             value={profile.instructions} onChange={e => change({ instructions: e.target.value })} />
         </Field>
@@ -295,7 +295,7 @@ function AgentForm({ routing, paired, defaultEdits, sharedFolder, personal, agen
       <TabsContent value="memory" className="min-w-0">
         {secondary ? <p className="text-xs text-muted-foreground">Saved notes and routines apply only to the primary project.</p> :
         <Field name="agent-memory" title="Saved notes" hint="These notes apply to direct chats and routines in the primary project. Keep secrets out. Group chats omit notes and facts.">
-          <Textarea id="agent-memory" className="min-h-48 max-h-80" maxLength={16000}
+          <Textarea id="agent-memory" className="min-h-48 max-h-80"
             placeholder="Preferences, project decisions and details to remember across runs…"
             value={profile.memory} onChange={e => change({ memory: e.target.value })} />
         </Field>}
@@ -546,7 +546,6 @@ function Conversation({ card, updated, refreshCard, embedded, history, terminal,
       if (!candidates.length) return toast.error("Add another agent with access to this project first.");
       const prefix = teamRequest + " Available specialists " + JSON.stringify(candidates);
       const next = draft.startsWith(prefix) ? draft : prefix + "\n\nGoal · " + draft;
-      if (next.length > 16000) return toast.error("Shorten the draft before adding a request.");
       changeDraft(next);
       requestAnimationFrame(() => message.current?.focus());
     } : undefined;
@@ -907,7 +906,6 @@ function Conversation({ card, updated, refreshCard, embedded, history, terminal,
       busy={busy || unavailable || !canSend(task)} save={save} visit={visit} propose={() => {
         const prefix = "Propose one scoped assignment to Forge for this task in a fenced forge-brief block. Include limits and expected evidence. Omit private details.";
         const next = draft.startsWith(prefix) ? draft : prefix + "\n\n" + draft;
-        if (next.length > 16000) return toast.error("Shorten the draft before adding a request.");
         changeDraft(next);
         message.current?.focus();
       }} />}
@@ -1000,7 +998,7 @@ function Conversation({ card, updated, refreshCard, embedded, history, terminal,
               ? "Commando can assign implementation to Forge in this chat. Turn off edits for read-only replies."
               : "Commando will work directly. Automatic assignment needs an active Forge with project access and agent control."}
           </p>}
-        <Textarea ref={message} aria-label="Message" maxLength={16000} readOnly={busy || unavailable || !canSend(task)} value={draft}
+        <Textarea ref={message} aria-label="Message" readOnly={busy || unavailable || !canSend(task)} value={draft}
           onChange={e => changeDraft(e.target.value)} placeholder={agent && /^forge$/i.test(agent.name) ? "What should Forge do?" : "Message " + current.name + "…"}
           className="max-h-[24dvh] min-h-14 resize-none border-0 shadow-none focus-visible:ring-0 dark:bg-transparent"
           onKeyDown={e => {

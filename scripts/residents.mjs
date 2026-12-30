@@ -398,8 +398,8 @@ function check(condition, message) {
 }
 
 function field(value, name, limit, required=false) {
-  check(typeof value === "string" && !value.includes("\0") && value.length <= limit && (!required || value.trim()),
-    `Invalid ${name} (maximum ${limit} characters).`);
+  check(typeof value === "string" && !value.includes("\0") && (limit===null || value.length <= limit) && (!required || value.trim()),
+    limit===null ? `Invalid ${name}.` : `Invalid ${name} (maximum ${limit} characters).`);
   return value.trim();
 }
 
@@ -419,8 +419,8 @@ function profile(input, id, previousLimit=null) {
   check(["claude","codex","compatible"].includes(provider),"Unknown provider.");
   const model = modelId(input.model,provider === "compatible");
   const name = field(input.name,"name",64,true);
-  const instructions = field(input.instructions,"instructions",16_000);
-  const memory = field(input.memory,"memory",16_000);
+  const instructions = field(input.instructions,"instructions",null);
+  const memory = field(input.memory,"memory",null);
   const routine = field(input.routine,"routine",4_000,!!intervalMinutes);
   let folder = shared ? cloudFolder(input.folder || cloud,cloud,shared) : cloud || field(input.folder,"folder",4096);
   if (!folder) {
@@ -1093,7 +1093,7 @@ function apply(db, body, now) {
   }
   if (action === "send") {
     const thread = field(body.thread,"thread",64,true);
-    const prompt = field(body.prompt,"message",16_000,true);
+    const prompt = field(body.prompt,"message",null,true);
     check(typeof body.requestId === "string" && /^[\w-]{8,100}$/.test(body.requestId),"Missing or invalid request ID.");
     const room = db.prepare("SELECT members FROM rooms WHERE id=?").get(thread);
     const taskId = body.taskId===undefined ? undefined : field(body.taskId,"task",64,true);
@@ -1527,9 +1527,16 @@ function claim(db, now, host) {
     agent.routine="";
     return {agent,turn,history:[],facts:[],agentNames:{}};
   }
-  const history = db.prepare(`SELECT id,taskId,thread,agent,status,substr(prompt,1,?) AS prompt,
-    substr(answer,1,?) AS answer FROM turns WHERE taskId=? AND status='completed' AND local=0
-    ORDER BY coalesce(dispatchOrder,rowid) DESC LIMIT ?`).all(historyBudget.prompt,historyBudget.answer,turn.taskId,historyBudget.turns).reverse();
+  // Keep whole exchanges. Stop before an unusually large backlog fills a worker payload.
+  const history = [];
+  let remaining = historyBudget.bytes;
+  for (const row of db.prepare(`SELECT id,taskId,thread,agent,status,prompt,answer
+    FROM turns WHERE taskId=? AND status='completed' AND local=0
+    ORDER BY coalesce(dispatchOrder,rowid) DESC LIMIT ?`).iterate(turn.taskId,historyBudget.turns)) {
+    remaining -= Buffer.byteLength(row.prompt) + Buffer.byteLength(row.answer);
+    if (remaining<0) break;
+    history.unshift(row);
+  }
   const agentNames = Object.fromEntries(db.prepare(`SELECT id,json_extract(profile,'$.name') AS name FROM agents
     WHERE id IN (SELECT agent FROM turns WHERE taskId=?)`).all(turn.taskId).map(a=>[a.id,a.name]));
   if (turn.thread !== agent.id) {

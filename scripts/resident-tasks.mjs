@@ -1,4 +1,4 @@
-import { memoryCommand, checkSummary, checkMemory, reviseMemory, suppressMemory, inherited, recall, setAudience } from "./resident-memory.mjs";
+import { sharedFacts, memoryCommand, checkSummary, checkMemory, reviseMemory, suppressMemory, recall, setAudience } from "./resident-memory.mjs";
 import { routingContext } from "./resident-routing.mjs";
 import { randomUUID } from "node:crypto";
 
@@ -108,11 +108,13 @@ export function taskContext(db, turn) {
     ? db.prepare("SELECT substr(answer,1,1500) AS excerpt FROM turns WHERE id=?").get(task.latestTurnId).excerpt : "";
   if (turn.thread!==turn.agent) return {task,facts:[]};
   const facts=factsFor(db,turn.thread,project);
-  if (turn.source!=="user" || db.prepare("SELECT 1 FROM delegations WHERE childTaskId=?").get(turn.taskId))
-    return {task,facts:recall(db,facts.filter(f=>!f.summary),turn.prompt).map(r=>r.fact)};
-  const shared=inherited(db,turn.thread,project).map(f=>({
-    id:f.id,thread:turn.thread,sourceTurnId:(f.summary ? "shared-completion-" : "shared-")+f.id,text:f.text
-  }));
+  if (turn.source!=="user" || db.prepare("SELECT 1 FROM delegations WHERE childTaskId=?").get(turn.taskId)) {
+    const lead=turn.source==="user" && db.prepare(`SELECT k.thread FROM forge_assignments a
+      JOIN tasks k ON k.id=a.parentTaskId WHERE a.childTaskId=? AND k.project=?`).get(turn.taskId,project);
+    const approved=lead ? sharedFacts(db,turn.agent,project,lead.thread) : [];
+    return {task,facts:recall(db,[...facts.filter(f=>!f.summary),...approved],turn.prompt).map(r=>r.fact)};
+  }
+  const shared=sharedFacts(db,turn.thread,project);
   return {task,facts:recall(db,[...facts,...shared],turn.prompt).map(r=>r.fact)};
 }
 

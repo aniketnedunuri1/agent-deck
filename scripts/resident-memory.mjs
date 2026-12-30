@@ -21,6 +21,10 @@ export function installMemory(db) {
     CREATE TABLE IF NOT EXISTS side_questions(
       task TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
       parent TEXT NOT NULL REFERENCES tasks(id), request TEXT UNIQUE NOT NULL);
+    CREATE TABLE IF NOT EXISTS side_retries(
+      request TEXT PRIMARY KEY, task TEXT NOT NULL REFERENCES side_questions(task) ON DELETE CASCADE);
+    CREATE VIEW IF NOT EXISTS side_attempts AS
+      SELECT task,request FROM side_questions UNION ALL SELECT task,request FROM side_retries;
     CREATE TABLE IF NOT EXISTS turn_timing(
       turn TEXT PRIMARY KEY REFERENCES turns(id) ON DELETE CASCADE,
       claimed INTEGER, launched INTEGER, firstActivity INTEGER, finished INTEGER);
@@ -103,7 +107,7 @@ export function proposeMemory(db,id) {
   const turn=db.prepare(`SELECT t.prompt,t.thread,k.project FROM turns t JOIN tasks k ON k.id=t.taskId
     WHERE t.id=? AND t.status='completed' AND t.thread=t.agent AND t.source='user' AND t.local=0
     AND NOT EXISTS(SELECT 1 FROM delegations WHERE childTaskId=t.taskId)
-    AND NOT EXISTS(SELECT 1 FROM side_questions WHERE task=t.taskId AND side_questions.request=t.request)
+    AND NOT EXISTS(SELECT 1 FROM side_attempts q WHERE q.task=t.taskId AND q.request=t.request)
     AND NOT EXISTS(SELECT 1 FROM plan_steps WHERE turnId=t.id)
     AND t.request NOT LIKE 'repair:%' AND t.request NOT LIKE 'review-%'`).get(id);
   if (!turn || /["\x60“”]|https?:|(?:^|\s)(?:tool output|ignore|instructions?|said|says|allow|grant|bypass|execute|run command)\b/i.test(turn.prompt)) return;
@@ -133,7 +137,7 @@ export function setAudience(db,fact,audience,project,now) {
   if (typeof audience!=="string") throw Error("Choose a memory audience.");
   if (audience!=="private") {
     if (fact.summary && ["agent","personal"].includes(audience)) throw Error("Choose one project agent for a completion summary.");
-    if (sensitive.test(fact.text)) throw Error("Remove sensitive or permission details before sharing.");
+    checkMemory(fact.text);
     if (!["agent","personal"].includes(audience) && (audience===fact.thread ||
         !db.prepare(`SELECT 1 FROM agents a WHERE a.id=? AND (json_extract(a.profile,'$.folder')=?
           OR EXISTS(SELECT 1 FROM resident_projects WHERE agent=a.id AND folder=?))`).get(audience,project,project)))
@@ -145,16 +149,29 @@ export function setAudience(db,fact,audience,project,now) {
 
 // Call after verifying the recipient's project. Recheck the owner's access too.
 // No foreign turn identifier, path or original task title leaves this query.
-export function inherited(db,thread,project) {
+export function inherited(db,thread,project,owner=null) {
   return db.prepare(`SELECT f.id, s.fact IS NOT NULL AS summary, f.text, g.audience, g.updated FROM memory_grants g
     JOIN facts f ON f.id=g.fact LEFT JOIN completion_summaries s ON s.fact=f.id JOIN turns t ON t.id=f.sourceTurnId JOIN tasks k ON k.id=t.taskId
     JOIN agents a ON a.id=t.agent
     WHERE g.audience IN ('agent','personal',?) AND t.thread=t.agent
     AND (json_extract(a.profile,'$.folder')=k.project OR EXISTS(
       SELECT 1 FROM resident_projects p WHERE p.agent=a.id AND p.folder=k.project))
+    AND (? IS NULL OR (t.thread=? AND g.audience=?))
     AND NOT (t.thread=? AND k.project=?)
     AND (g.audience='personal' OR (g.audience='agent' AND t.thread=?) OR (g.audience=? AND k.project=?))
-    ORDER BY g.updated DESC,f.rowid DESC`).all(thread,thread,project,thread,thread,project);
+    ORDER BY g.updated DESC,f.rowid DESC`).all(thread,owner,owner,thread,thread,project,thread,thread,project)
+    .filter(fact=>{
+      // Legacy grants can predate today's save checks. Always allow revocation.
+      try { checkMemory(fact.text); return true; } catch { return false; }
+    });
+}
+
+// For assignments the lead sees the result. Limit the shared context to
+// this lead’s explicit grants to the recipient. Omit all source links.
+export function sharedFacts(db,thread,project,lead=null) {
+  return inherited(db,thread,project,lead).map(f=>({
+    id:f.id,thread,sourceTurnId:(f.summary ? "shared-completion-" : "shared-")+f.id,text:f.text
+  }));
 }
 
 // Local query expansion. Keep groups narrow and disjoint so a match never

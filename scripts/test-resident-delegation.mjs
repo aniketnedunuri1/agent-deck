@@ -734,3 +734,13 @@ test("simulated CLI sees the lead format and only the approved specialist input"
   assert.ok(turn.answer.endsWith("user: Inspect rollout risks"));
   assert.doesNotMatch(turn.answer,/Confidential|Personal note|Sensitive question|Lead only|lead-plan|Review item|Task checkpoint/);
 });
+
+test("reviewed local Forge receives only explicitly shared lead facts",async t=>{
+  const {request,mutate,thread,project,forge,drain}=await assignmentFixture(t);
+  const text="Run the queue tests first";
+  const id=mutate({action:"remember",thread,project,sourceTurnId:request.sourceTurnId,text});
+  mutate({action:"shareMemory",thread,project,id,revision:0,audience:forge});
+  mutate(request);
+  const [call]=await drain();
+  assert.deepEqual(call.facts,[{id,thread:forge,sourceTurnId:"shared-"+id,text}]);
+});

@@ -324,7 +324,7 @@ export function ProjectFacts({ data, jump, save, busy }: Controls & Navigation) 
                 <SelectItem key={id} value={id}>{label(id === "private" ? null : id)}</SelectItem>)}
             </SelectContent>
           </Select>
-          <p className="text-xs text-muted-foreground">Only the fact is shared. Recipients’ models can see it in direct chats.</p>
+          <p className="text-xs text-muted-foreground">Only the saved text is shared. A named Forge recipient can also use it on assignments from this agent in this project.</p>
           <div className="flex gap-1">
             <Button type="button" size="xs" disabled={busy} onClick={async () => {
               if (await save({ action: "shareMemory", thread, id: fact.id, revision: sharing.fact.revision, audience: sharing.audience })) share(undefined);

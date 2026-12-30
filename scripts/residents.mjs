@@ -655,7 +655,7 @@ function enqueue(db, thread, members, prompt, source, now, request=randomUUID(),
     if (retry) checkRoute(profile,{...retry,model:retry.profileModel ?? retry.model});
     // The initial delegation link is installed immediately after enqueue.
     const runtime = effective(db,profile,thread,agent,request.startsWith("delegate:") ? "helper" : source,taskId,options.permissions?.files==="write");
-    const side=db.prepare("SELECT 1 FROM side_questions WHERE task=? AND request=?").get(taskId,request);
+    const side=db.prepare("SELECT 1 FROM side_attempts WHERE task=? AND request=?").get(taskId,request);
     const {scope,runner,assignment,access} = side ? {...runtime,scope:restricted,runner:"exec"} : runtime;
     const decision = routePrompt({...profile,permissions:scope},prompt,reasoning,context,source!=="routine");
     if (side && decision.blocked) throw Error(decision.blocked);
@@ -1186,6 +1186,9 @@ function apply(db, body, now) {
       const prefix = "retry:" + t.id + ":";
       if (!db.prepare("SELECT 1 FROM turns WHERE request GLOB ? AND status IN ('queued','running')").get(prefix+"*")) {
         const request = prefix + randomUUID();
+        // Propagate only the server-recorded attempt, never a later follow-up.
+        db.prepare(`INSERT INTO side_retries(request,task)
+          SELECT ?,task FROM side_attempts WHERE task=? AND request=?`).run(request,t.taskId,t.request);
         enqueue(db,t.thread,[t.agent],t.prompt,t.source,now,request,t.taskId,body,t);
         linkRetry(db,t,request);
       }
@@ -1310,17 +1313,32 @@ function schedule(db, now) {
 // Cloud edits lock one project while the turn runs. Local edits use task trees.
 // Keep follow-ups ordered. Classic direct tasks have private histories too,
 // but only overlap writes where the shared workspace lock permits isolation.
+function cloudQuestion(question,other) {
+  if (!shared) return "0";
+  return `(${question}.thread=${question}.agent AND ${question}.taskId<>${other}.taskId
+    AND json_extract(${question}.permissions,'$.files')='read'
+    AND EXISTS (SELECT 1 FROM side_attempts q JOIN turn_routes x ON x.turnId=${question}.id
+      JOIN turn_routes y ON y.turnId=${other}.id
+      WHERE q.task=${question}.taskId AND q.request=${question}.request
+        AND x.execution='cloud' AND y.execution='cloud')
+    AND ${other}.source='user'
+    AND NOT EXISTS (SELECT 1 FROM delegations d WHERE d.childTaskId=${other}.taskId)
+    AND (${other}.thread=${other}.agent OR EXISTS(
+      SELECT 1 FROM cloud_forge f WHERE f.implementation=${other}.id)))`;
+}
+
 function conflicts(other) {
   return `(${other}.taskId=t.taskId OR (
-    (${other}.runner!='native' OR t.runner!='native') AND NOT (
+    (${other}.runner!='native' OR t.runner!='native')
+    AND NOT ${cloudQuestion("t",other)} AND NOT ${cloudQuestion(other,"t")} AND NOT (
       t.thread=t.agent AND ${other}.thread=${other}.agent
       AND t.source='user' AND ${other}.source='user'
       AND NOT EXISTS (SELECT 1 FROM delegations d WHERE d.childTaskId IN (t.taskId,${other}.taskId))
       AND (${Number(!!shared)} OR (json_extract(t.permissions,'$.files')='read'
         AND json_extract(${other}.permissions,'$.files')='read')
-        OR (EXISTS(SELECT 1 FROM side_questions q WHERE q.task=t.taskId AND q.request=t.request)
+        OR (EXISTS(SELECT 1 FROM side_attempts q WHERE q.task=t.taskId AND q.request=t.request)
           AND ${other}.runner='native' AND coalesce(json_extract(${other}.permissions,'$.direct'),0)=0)
-        OR (EXISTS(SELECT 1 FROM side_questions q WHERE q.task=${other}.taskId AND q.request=${other}.request)
+        OR (EXISTS(SELECT 1 FROM side_attempts q WHERE q.task=${other}.taskId AND q.request=${other}.request)
           AND t.runner='native' AND coalesce(json_extract(t.permissions,'$.direct'),0)=0))
     )))`;
 }
@@ -1333,7 +1351,11 @@ function candidate(db, now, host={device:"cloud"}) {
       WHERE r.status='running' AND ? AND (json_extract(r.permissions,'$.files')='write'
         OR json_extract(t.permissions,'$.files')='write')
         AND (live.project=next.project OR r.thread<>r.agent OR t.thread<>t.agent)
-        ${shared ? `AND NOT (r.taskId<>t.taskId AND r.agent=r.thread AND t.agent=t.thread
+        ${shared ? `AND NOT (${cloudQuestion("t","r")} AND (
+          live.project<>next.project OR ${Number(!!host.snapshotQuestions)}
+          OR EXISTS(SELECT 1 FROM repository_grants g WHERE g.folder=next.project)))
+        AND NOT (live.project<>next.project AND ${cloudQuestion("r","t")})
+        AND NOT (r.taskId<>t.taskId AND ((r.agent=r.thread AND t.agent=t.thread) OR ${cloudQuestion("r","t")})
           AND EXISTS (SELECT 1 FROM repository_grants g JOIN turn_routes x ON x.turnId=t.id
             JOIN turn_routes y ON y.turnId=r.id WHERE g.folder=next.project AND x.execution='cloud' AND y.execution='cloud'))` : ""})
     AND (a.runDay IS NOT ? OR json_extract(a.profile,'$.dailyLimit') IS NULL
@@ -1350,7 +1372,7 @@ function candidate(db, now, host={device:"cloud"}) {
                         WHERE prev.turnId=p.id AND prev.device<>curr.device AND prev.projectId<>curr.projectId))` : ""}
                     AND ${conflicts("p")})
     ORDER BY CASE WHEN t.createdAt>? AND EXISTS(
-      SELECT 1 FROM side_questions q WHERE q.task=t.taskId AND q.request=t.request) THEN 0
+      SELECT 1 FROM side_attempts q WHERE q.task=t.taskId AND q.request=t.request) THEN 0
       WHEN t.createdAt<=? THEN -1 ELSE 1 END,t.position LIMIT 1`).get(now,...(shared ? [host.device,JSON.stringify(host.capabilities ?? [])] : []),Number(!!shared),day(now),now,now-30000,now-30000);
 }
 
@@ -1383,7 +1405,7 @@ function verifyLaunch(db,agent,row) {
   }
   const scope = savedScope(row);
   const expected = effective(db,agent,row.implementation ? row.agent : row.thread,row.agent,row.source,row.taskId,scope.files==="write");
-  if (db.prepare(`SELECT 1 FROM side_questions q JOIN turns t ON t.taskId=q.task AND t.request=q.request
+  if (db.prepare(`SELECT 1 FROM side_attempts q JOIN turns t ON t.taskId=q.task AND t.request=q.request
       WHERE t.id=?`).get(row.job ?? row.id)) Object.assign(expected,{scope:restricted,runner:"exec"});
   check((expected.access?.revision ?? 0)===row.accessRevision,"Folder permissions changed.");
   if (expected.access?.revision) agent.accessPolicy=expected.access;
@@ -1482,6 +1504,11 @@ function claim(db, now, host) {
       }
       db.prepare("DELETE FROM checkout_observations WHERE taskId=?").run(turn.taskId);
     }
+    if (!row.repository && host.snapshotQuestions && turn.execution==="cloud" &&
+        db.prepare(`SELECT 1 FROM side_attempts q JOIN turns t ON t.taskId=q.task AND t.request=q.request
+          JOIN tasks k ON k.id=t.taskId JOIN tasks live ON live.project=k.project
+          JOIN turns r ON r.taskId=live.id WHERE t.id=? AND r.status='running'
+          AND json_extract(r.permissions,'$.files')='write'`).get(turn.id)) turn.snapshotOnly=true;
     const images=db.prepare("SELECT payload FROM chat_images WHERE turnId=?").get(turn.id);
     if (images) turn.images=JSON.parse(images.payload);
   }
@@ -1959,7 +1986,7 @@ export function exchangeWorker(poll, now=Date.now()) {
       } else {
         if (jobs.length || !acquire(db,owner,now)) return;
       }
-      return exchange(db,poll,{device:"cloud",repositories:poll.repositories===true,lastBatch:previous?.lastBatch ?? 0},now);
+      return exchange(db,poll,{device:"cloud",snapshotQuestions:poll.snapshotQuestions===true,repositories:poll.repositories===true,lastBatch:previous?.lastBatch ?? 0},now);
     });
   } finally { db.close(); }
 }

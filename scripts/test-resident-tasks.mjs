@@ -544,3 +544,19 @@ test("concept recall stays scoped, prefers literal matches and drops revoked or 
   send("/recall thorough");
   assert.equal(snapshot(thread).turns.at(-1).answer,"No matching memories.");
 });
+
+test("legacy facts must pass current validation on grant and retrieval",async t=>{
+  const {thread,send,mutate,profile,root,snapshot}=await fixture(t);
+  const peer=mutate({action:"create",profile:{...profile,name:"Reader"}});
+  send("/remember Old fact");
+  const {id}=snapshot(thread).facts[0];
+  const {DatabaseSync}=await import("node:sqlite");
+  const db=new DatabaseSync(path.join(root,"local","state.sqlite"));
+  try {
+    db.prepare("UPDATE facts SET text=? WHERE id=?").run("Use cookie values",id);
+    assert.throws(()=>mutate({action:"shareMemory",thread,id,revision:0,audience:peer}),/secrets/);
+    db.prepare("INSERT INTO memory_grants VALUES(?,?,0)").run(id,peer);
+    assert.deepEqual(snapshot(peer).inherited,[]);
+    mutate({action:"shareMemory",thread,id,revision:0,audience:"private"});
+  } finally {db.close();}
+});

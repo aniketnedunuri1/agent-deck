@@ -221,7 +221,7 @@ function ForgeForm({ task, data, save, busy, close }: Pick<Props, "task" | "data
   }}>
     <DialogHeader>
       <DialogTitle>Review Commando’s brief for Forge</DialogTitle>
-      <DialogDescription>Only the edited brief goes to a new session. Forge uses its own project memory.
+      <DialogDescription>Forge receives the edited brief and project facts you shared with it from Commando. Its own project memory also applies.
         Remove private details. One assignment per task consumes provider quota.</DialogDescription>
     </DialogHeader>
     <p>{data.project}</p>

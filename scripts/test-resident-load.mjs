@@ -60,7 +60,9 @@ test("ten read-only Codex processes share a cloud checkout and cancellation free
     return thread;
   });
   const log = path.join(root, "calls");
-  const calls = () => existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").map(line => JSON.parse(line)) : [];
+  // A child can create the log before its first append is visible. During
+  // polling, only parse newline-terminated records. Check the tail at rest.
+  const calls = () => existsSync(log) ? readFileSync(log, "utf8").split("\n").slice(0,-1).map(line => JSON.parse(line)) : [];
   const turns = i => snapshot(threads[i]).turns;
   const stop = new AbortController();
   const worker = runWorker(runTurn, {signal:stop.signal, tickMs:10, availableMemory:() => 16 * 1024 ** 3});
@@ -87,6 +89,7 @@ test("ten read-only Codex processes share a cloud checkout and cancellation free
     await worker;
   }
 
+  assert.ok(readFileSync(log,"utf8").endsWith("\n"));
   const jobs = calls();
   assert.equal(jobs.length, threads.length);
   assert.equal(new Set(jobs.map(job => job.output)).size, jobs.length);

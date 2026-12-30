@@ -848,3 +848,20 @@ test("independent jobs need their own approval and run beside a held Native writ
     await until(()=>!state().capacity.running);
   });
 });
+
+test("stopped Native side questions keep their restricted runner across retries",async t=>{
+  const {a,send,mutate,last,run,state}=await fixture(t,{write:true});
+  send(a,"What is the build command?",{alongside:true,permissions:restricted,writeApproval:undefined});
+  for(let i=0;i<2;i++) {
+    const {id}=last(a);
+    mutate({action:"stop",id});
+    mutate({action:"retry",id,runner:"exec",permissions:restricted,project:a});
+  }
+  await run(undefined,input=>{
+    assert.equal(input.turn.runner,"exec");
+    assert.deepEqual(input.turn.permissions,restricted);
+    return "Isolated retry";
+  });
+  assert.deepEqual(state(a).turns.map(t=>t.status),["stopped","stopped","completed"]);
+  assert.equal(last(a).answer,"Isolated retry");
+});

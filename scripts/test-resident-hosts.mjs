@@ -636,12 +636,54 @@ test("Forge reuses the exact connected checkout after a Cloud restart and respec
   assert.equal(job.turn.workspaceId,taskId);
   assert.equal(job.turn.requireExisting,true);
   assert.deepEqual(job.turn.repository,repo);
-  run([report(job,{result,checkout})]);
+  send({project,taskId,alongside:true,prompt:"What is the format?",useDefaultEdits:false,
+    permissions:{files:"read",config:"isolated",mcp:"restricted",servers:[]}});
+  const [side]=run([report(job)]);
+  assert.ok(side.turn.workspaceId && side.turn.workspaceId!==job.turn.workspaceId);
+  assert.equal(side.turn.permissions.files,"read");
+  run([report(job,{result,checkout}),report(side,{result})]);
   const reopened=await load();
-  assert.deepEqual(reopened.snapshot(lead,project).turns.map(x=>x.handoff),["planner","implementation"]);
+  assert.deepEqual(reopened.snapshot(lead,project).turns.filter(x=>x.taskId===taskId).map(x=>x.handoff),["planner","implementation"]);
   send({project,taskId});
   const [second]=run([]);
   reopened.mutate({action:"revokeProject",thread:forge,folder:project});
   assert.deepEqual(run([report(second,{result:proposed,checkout})]),[]);
   assert.match(reopened.snapshot(lead,project).turns.at(-1).answer,/Forge was not started/);
+});
+
+test("Cloud Forge receives only peer-approved facts and allows a snapshot question during writes",async t=>{
+  const {lead,forge,api,send,poll,read,project}=await cloudPair(t);
+  const readOnly={permissions:{files:"read",config:"isolated",mcp:"restricted",servers:[]},useDefaultEdits:false};
+  send({...readOnly,prompt:"/remember Private context"});
+  send({...readOnly,prompt:"/remember Use sentence case headings"});
+  const share={action:"shareMemory",thread:lead,project,id:read().facts[1].id,revision:0,audience:forge};
+  api.mutate(share);
+  send();
+  const [plan]=poll().work;
+  const [job]=poll([report(plan,{result:proposed})]).work;
+  assert.equal(job.agent.id,forge);
+  assert.deepEqual(job.facts.map(f=>f.text),["Use sentence case headings"]);
+  assert.equal(job.facts[0].thread,forge);
+  assert.ok(!JSON.stringify(job.facts).includes(read().facts[1].sourceTurnId));
+  // An unrelated checkout needs neither a snapshot worker nor a shared lock.
+  const {createProject}=await import("./resident-cloud.mjs");
+  const other=createProject("Second",[]);
+  api.mutate({action:"addProject",thread:lead,folder:other});
+  send({...readOnly,alongside:true,project:other,taskId:api.snapshot(lead,other).tasks[0].id,prompt:"What is in this folder?"});
+  const [separate]=poll([report(job)]).work;
+  assert.equal(separate?.agent.folder,other);
+  assert.ok(!separate.turn.snapshotOnly);
+  poll([report(job),report(separate,{result})]);
+  send({...readOnly,alongside:true,prompt:"What is our heading style?"});
+  assert.deepEqual(poll([report(job)]).work,[],"older worker must respect the shared checkout lock");
+  const [question]=poll([report(job)],{snapshotQuestions:true}).work;
+  assert.equal(question.turn.snapshotOnly,true);
+  assert.equal(question.turn.permissions.files,"read");
+  assert.equal(read().turns.find(t=>t.id===job.turn.id).status,"running");
+  poll([report(job,{result}),report(question,{result})]);
+  send();
+  const [again]=poll().work;
+  api.mutate({...share,audience:"private",revision:1});
+  const [revoked]=poll([report(again,{result:proposed})]).work;
+  assert.deepEqual(revoked.facts,[]);
 });

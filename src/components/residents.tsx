@@ -674,6 +674,8 @@ function Conversation({ card, updated, refreshCard, embedded, history, terminal,
 
   const pendingHere = active.filter(t => t.taskId === task.id);
   const here = pendingHere.length > 0;
+  const runningHere = pendingHere.filter(t => t.status === "running");
+  const stopTarget = runningHere.length === 1 ? runningHere[0] : pendingHere.length === 1 ? pendingHere[0] : undefined;
   const intent = here && agent && !activity && !preview.local && !context &&
     !data.delegations.some(d => d.childTaskId === task.id) && suggestPR(draft) === null
     ? conversationIntent(draft) : "follow";
@@ -696,7 +698,11 @@ function Conversation({ card, updated, refreshCard, embedded, history, terminal,
     if (busy || unavailable || !canSend(task) || !prompt || (!lookup && (preview.warning || (blocked && !preview.local)))) return;
     const route = lookup || images?.length || keepHere ? "follow" : intent;
     if (route === "question") return askAlongside();
-    if (route === "stop") return toast.info("Choose the run to stop below.");
+    if (route === "stop") {
+      if (!stopTarget) return toast.info("Choose the run to stop below.");
+      if (await save({ action: "stop", id: stopTarget.id })) changeDraft("");
+      return;
+    }
     if (route === "ask") return toast.info("Choose this task, a read-only question or a new task.");
     const independent = route === "job";
     const taskId = task.id;
@@ -745,7 +751,7 @@ function Conversation({ card, updated, refreshCard, embedded, history, terminal,
           <Button type="button" size="sm" variant="outline" disabled={busy || unavailable || !canSend(task)}
             title="Send text only in a separate read-only task with a snapshot of this checkpoint. Uses the profile model and isolated settings."
             onClick={() => void askAlongside()}>Ask alongside · read only</Button>}
-        {intent === "stop" && pendingHere.map(turn =>
+        {intent === "stop" && !stopTarget && pendingHere.map(turn =>
           <Button key={turn.id} type="button" variant="outline" size="sm" disabled={busy || !canSend(task)}
             onClick={async () => {
               if (await save({ action: "stop", id: turn.id })) changeDraft("");
@@ -758,7 +764,7 @@ function Conversation({ card, updated, refreshCard, embedded, history, terminal,
           job: "Send starts a separate task when capacity and access allow.",
           correction: "This correction will queue here. The current run will continue unchanged.",
           ask: "Which task should handle this? Choose an option.",
-          stop: "Select a run to stop. Other runs will continue.",
+          stop: stopTarget ? "Send stops the " + (stopTarget.status === "running" ? "active" : "queued") + " run here." : "Select a run to stop. Other runs will continue.",
           follow: "Follow-ups wait here. Separate tasks can run together when capacity and access allow.",
         })[intent]}</span>
         <Button type="button" size="sm" variant="ghost" disabled={busy || unavailable || !canSend(task)}

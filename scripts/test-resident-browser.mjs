@@ -250,11 +250,16 @@ try {
     const running={...turn,status:"running",error:"",answer:"",verification:null,
       activity:"12:00:00 UTC  Reading files",trace:"12:00:00 UTC  Codex  Checking the routing rules."};
     const tasks=[task];
-    let asked=false, independent=false;
+    let asked=false, independent=false, stopped=false;
     await page.route("**/api/residents*",route=>{
       const req=route.request();
       if (req.method()==="POST") {
         const op=req.postDataJSON();
+        if (op.action==="stop") {
+          assert.equal(op.id,running.id);
+          stopped=true;
+          return route.fulfill({json:{id:agent.id}});
+        }
         if (op.action==="send") {
           if (op.independent) {
             assert.equal(op.taskId,task.id);
@@ -300,7 +305,10 @@ try {
     await message.press("Enter");
     assert.equal(await message.inputValue(),"What about that?");
     await message.fill("Stop");
-    await page.getByRole("button",{name:/Stop active run/}).waitFor();
+    await page.getByText("Send stops the active run here.").waitFor();
+    await message.press("Enter");
+    await page.waitForFunction(()=>document.querySelector('textarea[aria-label="Message"]')?.value==="");
+    assert.ok(stopped);
     await message.fill("Use staging instead");
     await page.getByText(/correction will queue/).waitFor();
     await message.fill("Fix the docs too");

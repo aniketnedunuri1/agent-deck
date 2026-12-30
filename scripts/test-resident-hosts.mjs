@@ -687,3 +687,117 @@ test("Cloud Forge receives only peer-approved facts and allows a snapshot questi
   const [revoked]=poll([report(again,{result:proposed})]).work;
   assert.deepEqual(revoked.facts,[]);
 });
+
+async function interruptedFixture(t,repository=true) {
+  const {api,cloud,project:primary,worker,advance}=await setup(t);
+  const repo={name:"fixture/recovery",id:8291,branch:"main"};
+  process.env.DECK_REPOSITORIES=JSON.stringify([repo]);
+  const project=repository ? api.connectRepository("Recovery",repo) : primary;
+  if (repository) api.mutate({action:"addProject",thread:cloud,folder:project});
+  const read=()=>api.snapshot(cloud,project);
+  const taskId=read().tasks[0].id;
+  const sibling=api.mutate({action:"newTask",thread:cloud,project,title:"Independent"});
+  const edit=(id=taskId)=>api.mutate({action:"send",thread:cloud,project,taskId:id,requestId:randomUUID(),
+    permissions:{config:"isolated",mcp:"restricted",servers:[],files:"write"},prompt:"Edit",
+    writeApproval:{taskId:id,cwd:project,prompt:"Edit"}});
+  const remote=worker();
+  const poll=(...jobs)=>remote(jobs,{repositories:true}).work;
+  edit();
+  const [job]=poll();
+  const clean={branch:"deck/task-"+taskId,head:"a".repeat(40),changed:0,clean:true};
+  const stop=()=>api.mutate({action:"stop",id:job.turn.id});
+  const finish=(recovery)=>poll(report(job,{result:{...result,answer:"",error:"Stopped"},checkout:recovery?.after,recovery}));
+  const review=()=>read().tasks.find(t=>t.id===taskId).recovery;
+  const resume={action:"resumeWrite",thread:cloud,taskId,project,routeRevision:1,confirmed:true,
+    turnId:job.turn.id,attempt:job.turn.attempt,queued:0};
+  return {api,edit,sibling,job,poll,clean,stop,finish,review,resume,read,advance,worker};
+}
+
+test("failed preflight and verified clean cancellation do not strand a write lock",async t=>{
+  const {api,job,poll,clean,stop,finish,review,edit}=await interruptedFixture(t);
+  stop();
+  finish({state:"stopped",before:clean,after:clean});
+  assert.equal(review(),undefined);
+  assert.deepEqual(api.holds(),[]);
+  edit();
+  const [next]=poll();
+  assert.notEqual(next.turn.id,job.turn.id);
+  poll(report(next,{recovery:{state:"not-started"},result:{...result,answer:"",error:"Config unavailable"}}));
+  assert.deepEqual(api.holds(),[]);
+});
+
+test("dirty checkout holds only its task, review survives restart and never replays the stopped edit",async t=>{
+  const {api,edit,sibling,clean,stop,finish,review,resume,read,poll}=await interruptedFixture(t);
+  stop();
+  finish({state:"stopped",before:clean,after:{...clean,changed:7,clean:false}});
+  assert.equal(review().changed,7);
+  assert.equal(review().isolated,true);
+  assert.equal(read().tasks.find(t=>t.id===sibling).reconcile,false);
+  assert.throws(()=>edit(),/Reconcile/);
+  edit(sibling);
+  const [other]=poll();
+  assert.equal(other.turn.taskId,sibling);
+  poll(report(other,{result}));
+  for (const stale of [{taskId:sibling},{attempt:randomUUID()},{turnId:randomUUID()},{queued:1},{routeRevision:2},{confirmed:false},{controlRevision:5}])
+    assert.throws(()=>api.mutate({...resume,...stale}));
+  const reopened=await load();
+  reopened.mutate(resume);
+  assert.deepEqual(reopened.holds(),[]);
+  assert.throws(()=>reopened.mutate(resume));
+  assert.deepEqual(poll(),[]);
+  assert.equal(read().turns[0].status,"stopped");
+  edit();
+  const [next]=poll();
+  assert.equal(next.turn.requireExisting,true);
+  assert.equal(next.turn.workspaceId,resume.taskId);
+});
+
+test("shared folder stays blocked until explicit review of the current queue",async t=>{
+  const {api,edit,sibling,stop,finish,review,resume,read,poll}=await interruptedFixture(t,false);
+  edit(sibling);
+  stop();
+  assert.deepEqual(finish({state:"stopped"}),[]);
+  assert.equal(read().tasks.find(t=>t.id===sibling).recovery.other,true);
+  assert.equal(review().queued,1);
+  assert.throws(()=>edit(sibling),/Reconcile/);
+  assert.throws(()=>api.mutate(resume),/queue changed/);
+  api.mutate({...resume,queued:1});
+  assert.equal(poll()[0].turn.taskId,sibling);
+});
+
+test("lost worker delivery cannot be acknowledged in the browser, even with a prior clean poll",async t=>{
+  const {api,job,poll,clean,review,resume}=await interruptedFixture(t);
+  poll(report(job,{checkout:clean}));
+  poll();
+  assert.equal(review().attempt,null);
+  assert.throws(()=>api.mutate(resume));
+  assert.equal(api.holds().length,1);
+});
+
+test("missing or mismatched final evidence cannot auto-clear a failed write",async t=>{
+  const {clean,finish,review}=await interruptedFixture(t);
+  finish({state:"stopped",before:clean,after:{...clean,head:"b".repeat(40)}});
+  assert.ok(review().attempt);
+});
+
+test("legacy terminal holds upgrade to manual review without replay or a project-wide lock",async t=>{
+  const {api,clean,stop,finish,review,resume,read,sibling}=await interruptedFixture(t);
+  stop();
+  finish({state:"stopped",before:clean,after:{...clean,clean:false,changed:7}});
+  const {DatabaseSync}=await import("node:sqlite");
+  const db=new DatabaseSync(join(api.dataDir,"state.sqlite"));
+  db.exec(`DROP TRIGGER require_routed_claim;
+    DROP VIEW write_blocks;
+    DROP TABLE write_attempts;
+    CREATE TRIGGER require_routed_claim BEFORE UPDATE OF status ON turns BEGIN SELECT RAISE(ABORT,'legacy'); END;
+    DELETE FROM checkout_observations;`);
+  db.close();
+  const restarted=await load();
+  assert.equal(restarted.holds().length,1);
+  assert.equal(review().attempt,resume.attempt);
+  assert.equal(review().changed,null);
+  assert.equal(read().tasks.find(t=>t.id===sibling).reconcile,false);
+  restarted.mutate(resume);
+  assert.deepEqual(restarted.holds(),[]);
+  assert.deepEqual(read().turns.map(turn=>turn.status),["stopped"]);
+});

@@ -6,11 +6,11 @@ import { runHandoff } from "./resident-handoff.mjs";
 import { checkout, observeCheckout } from "./resident-git.mjs";
 import { verifyPermissions } from "./resident-permissions.mjs";
 // Supervised private-host runner. Only the web service opens the queue.
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { mkdtempSync, rmSync, realpathSync, statSync } from "node:fs";
-import { isAbsolute } from "node:path";
+import { lstat, opendir } from "node:fs/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 import { runTurn as provider } from "./resident-provider.mjs";
 import { workerToken } from "./resident-broker.mjs";
@@ -73,14 +73,16 @@ export async function runOutbound({
       } finally { rmSync(folder,{recursive:true,force:true}); }
     }
     if (!turn.repository) return runTurn(input);
+    input.onWriterState?.("not-started");
     input.onActivity("Checking repository authorization");
     const task=await checkout(turn.repository,turn.workspaceId ?? turn.taskId,{env,signal,requireExisting:turn.requireExisting});
     signal.throwIfAborted();
     input.verifyLaunch();
     input.onActivity(task.branch+" · "+task.base);
-    input.onCheckout(await observeCheckout(task,signal));
+    input.onCheckout(await observeCheckout(task,signal,!!input.onWriterState));
+    input.onWriterState?.("running");
     try { return await runTurn({...input,agent:{...agent,folder:task.folder},isolatedRepository:true}); }
-    finally { input.onCheckout(await observeCheckout(task,signal)); }
+    finally { input.onCheckout(await observeCheckout(task,undefined,!!input.onWriterState),true); }
   }
   async function operation(op,signal,check) {
     if (op.claim.device!=="cloud" || !env.DECK_GIT_ROOT) throw Error("Cloud Git unavailable.");
@@ -102,6 +104,33 @@ export async function runOutbound({
     check:work=>checkWork(work,config),details:()=>({snapshotQuestions:true,repositories:!!env.DECK_GIT_ROOT,workspace:config.workspace,projectsRoot:config.root})});
 }
 
+// For unversioned shared folders compare metadata locally. Don't read file
+// contents or transmit names. Unsupported, changing or huge trees need review.
+export async function folderStamp(folder) {
+  const hash=createHash("sha256");
+  const deadline=Date.now()+2000;
+  let count=0;
+  async function visit(path) {
+    if (++count>5000 || Date.now()>deadline) throw Error("Scan limit");
+    const stat=await lstat(path,{bigint:true});
+    if (!stat.isDirectory() && !stat.isFile()) throw Error("Unsupported file");
+    hash.update(JSON.stringify([path,String(stat.dev),String(stat.ino),String(stat.size),
+      String(stat.ctimeNs),String(stat.mtimeNs),String(stat.mode)]));
+    if (stat.isDirectory()) {
+      if (realpathSync(path)!==path) throw Error("Folder changed");
+      const entries=[];
+      for await (const entry of await opendir(path)) {
+        if (entries.length>=5000) throw Error("Scan limit");
+        entries.push(entry.name);
+      }
+      for (const name of entries.sort()) await visit(join(path,name));
+      if ((await lstat(path,{bigint:true})).ctimeNs!==stat.ctimeNs) throw Error("Folder changed");
+    }
+  }
+  try { await visit(folder); return hash.digest("hex"); }
+  catch { return null; }
+}
+
 export async function pollQueue({config,runTurn,fetch,availableMemory,signal,now,tickMs,check,details,operation}) {
   const owner = randomUUID();
   const active = new Map();
@@ -117,7 +146,8 @@ export async function pollQueue({config,runTurn,fetch,availableMemory,signal,now
   async function poll() {
     // Activity or results can arrive while fetch is pending. Only retire results
     // included in this exact request, after a matching acknowledgement.
-    const jobs = Array.from(active, ([id,{activity,result,attempt,checkout}]) => ({id,activity,result,attempt,checkout}));
+    const jobs = Array.from(active, ([id,{activity,result,attempt,checkout,recovery}]) =>
+      ({id,activity,result,attempt,checkout,...(result && recovery ? {recovery} : {})}));
     const receipt=control && {attempt:control.attempt,result:control.result};
     const body = JSON.stringify({operations:!!operation,operation:receipt,protocol:2,owner,sequence:++sequence,...details(),...memorySample(availableMemory()),jobs});
     const timeout = AbortSignal.timeout(Math.min(4000,timeLeft()));
@@ -167,8 +197,22 @@ export async function pollQueue({config,runTurn,fetch,availableMemory,signal,now
       started.add(id);
       if (started.size > 4096) started.delete(started.values().next().value);
       active.set(id,job);
-      const execute = config.root || config.mac ? input=>runTurn({...input, sharedProject:true,onCheckout:value=>{job.checkout=value;},
-        verifyLaunch:()=>{timeLeft();check(work);}}) : runTurn;
+      if (work.turn.permissions?.files==="write") job.recovery={state:"unknown"};
+      const execute = config.root || config.mac ? async input=>{
+        const before=job.recovery && !input.turn.repository && await folderStamp(input.agent.folder);
+        try {
+          return await runTurn({...input, sharedProject:true,
+            onWriterState:job.recovery ? state=>{job.recovery.state=state;} : undefined,
+            onCheckout:(value,final=false)=>{
+              job.checkout=value;
+              if (job.recovery) job.recovery[final?"after":"before"]=value;
+            },
+            verifyLaunch:()=>{timeLeft();check(work);}});
+        } finally {
+          if (before && job.recovery.state==="stopped")
+            job.recovery.unchanged=before===await folderStamp(input.agent.folder);
+        }
+      } : runTurn;
       job.done = executeTurn(work,job.controller,execute,now,activity=>{
         job.activity = (job.activity+"\n"+activity).slice(-1500);
       }).then(result=>{job.result=result;});

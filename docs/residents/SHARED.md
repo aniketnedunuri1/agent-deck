@@ -79,6 +79,16 @@ In a Cloud task, send a new implementation request to Commando with **Allow edit
 
 Commando should answer questions directly. Turn off edits to guarantee a read-only reply. Automatic assignment requires agent control and a single active Cloud Codex agent named Forge with access to the same project. Without that route, the composer shows that Commando handles requests directly. A stopped plan, newer message during planning, invalid brief or changed access can prevent assignment. Check the conversation for the Forge run before sending another request. To retry a stopped handoff, review any interrupted write first and send a new message.
 
+### Resume an interrupted edit
+
+Drain active work before upgrading the web service, outbound worker and paired Mac worker together. The web service installs the `write_attempts` table, `write_blocks` view and updated claim trigger on first open.
+
+A failed edit can release automatically when the worker confirms the writer never launched or stopped with an unchanged workspace. A dirty Git checkout stays paused for review. An isolated Cloud checkout pauses tasks using that checkout. Shared folders and Mac edits still pause the project. Transfers and publication still require all project holds to be resolved.
+
+Open the interrupted task on desktop or mobile and select **Review & resume**. Inspect the files on the indicated host, especially for older stopped runs without a final file count. **Keep changes & resume** preserves the files and releases that attempt without replaying the prompt. Queued requests can start immediately. Choose **Keep paused** to review them first.
+
+If a worker disappears or cannot confirm it stopped, use the host operator procedure above. Never assume a lost connection means the process exited.
+
 ### Run the paired Mac worker
 
 Use Node 24 and the same release on the Mac. From the Mac account, run the following with values you have reviewed. The configuration and token files must be private and outside every mapped folder. Use a new configuration path. The project ID comes from the server enrollment. The folder is the exact canonical Mac path, including a non-Git folder if desired. Repeat the last four arguments for additional projects.

@@ -310,3 +310,33 @@ test("observations use a real non-main checkout and never replace missing work",
   assert.equal(await observeCheckout({...task,branch:"master"}),null);
   await assert.rejects(checkout(repo,randomUUID(),{...data,requireExisting:true}),/missing/);
 });
+
+test("clean recovery evidence includes ignored files and never reuses the cancelled signal",async t=>{
+  const data=await fixture(t);
+  const task=await checkout(data.repo,randomUUID(),data);
+  const stopped=AbortSignal.abort();
+  assert.equal(await observeCheckout(task,stopped,true),null);
+  assert.equal((await observeCheckout(task,undefined,true)).clean,true);
+  writeFileSync(join(task.admin,"info/exclude"),"ignored.txt\n");
+  writeFileSync(join(task.folder,"ignored.txt"),"new");
+  const ignored=await observeCheckout(task,undefined,true);
+  assert.equal(ignored.changed,0);
+  assert.equal(ignored.clean,false);
+  writeFileSync(join(task.folder,"test.txt"),"edited");
+  assert.equal((await observeCheckout(task,undefined,true)).changed,1);
+});
+
+test("folder evidence detects same-size edits and refuses symlinks",async t=>{
+  const {folderStamp}=await import("./resident-outbound.mjs");
+  const {symlinkSync}=await import("node:fs");
+  const folder=realpathSync(mkdtempSync(join(tmpdir(),"deck-stamp-")));
+  t.after(()=>rmSync(folder,{recursive:true,force:true}));
+  writeFileSync(join(folder,"a"),"one");
+  const first=await folderStamp(folder);
+  assert.ok(first);
+  assert.equal(await folderStamp(folder),first);
+  writeFileSync(join(folder,"a"),"two");
+  assert.notEqual(await folderStamp(folder),first);
+  symlinkSync("a",join(folder,"b"));
+  assert.equal(await folderStamp(folder),null);
+});

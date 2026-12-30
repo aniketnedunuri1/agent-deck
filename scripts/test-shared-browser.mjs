@@ -54,6 +54,12 @@ try {
   worker=runOutbound({env:{...process.env,DECK_WORKER_URL:origin},tickMs:150,signal:stop.signal,
     availableMemory:()=>2**32,runTurn:async input=>{
       input.verifyLaunch();
+      if (input.turn.prompt==="Simulate an interrupted edit") {
+        input.onWriterState("running");
+        writeFileSync(join(input.agent.folder,"preserved.txt"),"keep this");
+        input.onWriterState("stopped");
+        throw Error("Simulated interruption");
+      }
       calls.push(input);
       await sleep(500);
       return "Reply number "+calls.length;
@@ -229,6 +235,17 @@ try {
   assert.equal(calls[3].task.id,calls[2].task.id);
   assert.equal(calls[3].agent.folder,folder);
   assert.equal(calls[3].history[0].answer,"Reply number 3");
+  await send(second,"Simulate an interrupted edit");
+  await button(second,"Review & resume").click();
+  assert.ok(await button(second,"Keep changes & resume").isDisabled());
+  await button(second,"Keep paused").click();
+  await button(phone,"Review & resume").click();
+  await phone.getByLabel(/checked that the edit stopped/).check();
+  assert.ok(await phone.evaluate(()=>document.body.scrollWidth<=innerWidth));
+  await button(phone,"Keep changes & resume").click();
+  await button(second,"Review & resume").waitFor({state:"detached"});
+  assert.equal(readFileSync(join(folder,"preserved.txt"),"utf8"),"keep this");
+  assert.equal(api.holds().length,0);
   delete process.env.DECK_ARCHIVED_PROJECT_IDS;
   const mac=await client(1280);
   await button(mac,"New task").click();

@@ -159,7 +159,7 @@ export async function checkout(repo,id,{env=process.env,authorize=github,signal,
 
 // Only worker-observed values cross the broker. Never return filenames or
 // private Mac paths. An unavailable observation must not fail a provider run.
-export async function observeCheckout(task,signal) {
+export async function observeCheckout(task,signal,verifyClean=false) {
   try {
     const git=args=>taskGit(task,["--no-optional-locks",...args],{signal:signal ? AbortSignal.any([signal,AbortSignal.timeout(3000)]) : AbortSignal.timeout(3000)});
     const branch=await git(["symbolic-ref","--short","HEAD"]);
@@ -172,6 +172,9 @@ export async function observeCheckout(task,signal) {
       if (/[RC]/.test(paths[i].slice(0,2))) i++;
       changed++;
     }
-    return {branch,head,changed};
+    if (!verifyClean) return {branch,head,changed};
+    // An ignored file or an incomplete scan is not proof of a clean tree.
+    const clean=!changed && !(await git(["status","--porcelain=v1","--ignored=matching","--untracked-files=all","--ignore-submodules=none","-z"]));
+    return {branch,head,changed,clean};
   } catch { return null; }
 }

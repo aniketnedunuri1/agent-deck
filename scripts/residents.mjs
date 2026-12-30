@@ -3,6 +3,7 @@ import { cloudForgeTarget, installCloudForge, preparePlanner, cloudAssignment, p
 import { recordCheckout, checkoutView, chatDelivery, installTransfers, locked, transferView, changeTransfer, exchangeOperation, workspaceId } from "./resident-transfer.mjs";
 import { approvedRepository, repositories, connection, repositoryFor } from "./resident-repositories.mjs";
 import { createProject } from "./resident-cloud.mjs";
+import { installRecovery, trackWrite, holdWrite, reviewFor, resumeWrite } from "./resident-recovery.mjs";
 import { binding, checkBinding, eligibleHost, enabled, enroll, expireMac, installHosts, interrupt, leaseMs, macSession, preference, routingInfo } from "./resident-hosts.mjs";
 // One authoritative queue. Provider execution stays in the worker process.
 // Start "node scripts/residents.mjs worker" to run jobs independently.
@@ -173,6 +174,7 @@ function open() {
     installTransfers(db);
     db.exec("CREATE TABLE IF NOT EXISTS repository_grants(folder TEXT PRIMARY KEY,repository TEXT NOT NULL,revoked INTEGER DEFAULT 0)");
     if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='task_routes'").get()) transaction(db,()=>installHosts(db));
+    if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='write_blocks'").get()) transaction(db,()=>installRecovery(db));
     db.exec(`CREATE TABLE IF NOT EXISTS chat_images(
       turnId TEXT PRIMARY KEY REFERENCES turns(id) ON DELETE CASCADE, payload TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS chat_reviews(
@@ -323,8 +325,10 @@ export function snapshot(thread,requestedProject,controller) {
         throw Error("Project access unavailable. The original conversation is retained.");
       const tasks = project ? tasksFor(db,thread,project) : [];
       for (const task of tasks) {
-        if (shared) Object.assign(task,binding(db,task.id),{transfer:transferView(db,task.id,now),
-          reconcile:!!db.prepare("SELECT 1 FROM turn_routes r JOIN task_routes k USING(projectId) WHERE k.taskId=? AND r.reconcile=1").get(task.id)});
+        if (shared) {
+          const recovery=reviewFor(db,task.id);
+          Object.assign(task,binding(db,task.id),{transfer:transferView(db,task.id,now),recovery,reconcile:!!recovery});
+        }
         if (shared && task.routeRevision) task.checkout=checkoutView(db,task);
         if (direct) task.control = sessionControl(db,task.id,now,controller);
         task.worktree = getWorktree(db,task.id);
@@ -946,6 +950,7 @@ function apply(db, body, now) {
     }
     return id;
   }
+  if (shared && enabled() && action==="resumeWrite") return resumeWrite(db,body,now);
   if (shared && action==="handoff") {
     taskForSend(db,body.thread,body.taskId,body.project);
     authorizeSend(db,body.taskId,now,body);
@@ -1509,6 +1514,7 @@ function claim(db, now, host) {
           JOIN tasks k ON k.id=t.taskId JOIN tasks live ON live.project=k.project
           JOIN turns r ON r.taskId=live.id WHERE t.id=? AND r.status='running'
           AND json_extract(r.permissions,'$.files')='write'`).get(turn.id)) turn.snapshotOnly=true;
+    if (agent.permissions.files==="write") trackWrite(db,turn);
     const images=db.prepare("SELECT payload FROM chat_images WHERE turnId=?").get(turn.id);
     if (images) turn.images=JSON.parse(images.payload);
   }
@@ -1929,7 +1935,7 @@ function exchange(db,poll,host,now) {
       db.prepare("UPDATE turns SET activity=? WHERE id=? AND activity<>?").run(job.activity,turn.id,job.activity);
     if (job.result) {
       if (shared && enabled() && (turn.cancelled || job.result.error) && savedScope(turn).files==="write")
-        db.prepare("UPDATE turn_routes SET reconcile=1 WHERE turnId=?").run(turn.id);
+        holdWrite(db,turn,job);
       finish(db,turn,job.result,now);
     }
     else {

@@ -87,22 +87,22 @@ export function runMac(file,{signal=new AbortController().signal,fetch=globalThi
     agent.folder=grant.folder;
   }
   // Never serialize a local path or a raw exception in an activity report.
-  async function execute({agent,turn,history,agentNames,task,facts,signal,onActivity,onUsage,verifyLaunch,onCheckout}) {
+  async function execute({agent,turn,history,agentNames,task,facts,signal,onActivity,onUsage,verifyLaunch,onCheckout,onWriterState}) {
     const redact=value=>String(value).replaceAll(agent.folder,"[project]").replaceAll(homedir(),"[home]");
-    async function observe() {
+    async function observe(final=false) {
       if (!turn.repository) return;
       try {
         const task=await sourceGit({repo:turn.repository},{local:{folder:agent.folder}});
-        onCheckout(await observeCheckout(task,signal));
-      } catch { onCheckout(null); }
+        onCheckout(await observeCheckout(task,final?undefined:signal,!!onWriterState),final);
+      } catch { onCheckout(null,final); }
     }
     try {
       await observe();
       verifyLaunch();
       return redact(await provider({agent,turn,history,agentNames,task,facts,signal,onUsage,
-        sharedProject:true,verifyLaunch,onActivity:text=>onActivity(redact(text))}));
+        sharedProject:true,verifyLaunch,onWriterState,onActivity:text=>onActivity(redact(text))}));
     } catch { throw Error("Mac provider failed. Check the selected CLI, folder and permissions on the Mac."); }
-    finally { await observe(); }
+    finally { await observe(true); }
   }
   function operation(op,signal,guard) {
     const local=grants.find(g=>g.projectId===op.projectId);

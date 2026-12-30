@@ -133,6 +133,7 @@ async function chat(model, messages, signal, onUsage) {
 }
 
 export async function runTurn(input) {
+  input.onWriterState?.("not-started");
   const { turn, agent, signal, onActivity } = input;
   signal.throwIfAborted();
   if (turn.local) throw new Error("Local lookups do not use a provider.");
@@ -252,6 +253,7 @@ async function runInFolder(input,scope,native) {
       last: path.join(temp, "reply.txt"),
       input: prompt(),
       stopped: () => signal.aborted,
+      onWriterState: input.onWriterState,
       onUsage: usage => reportUsage(onUsage, usage.input_tokens, usage.output_tokens),
       onCheck: code => onActivity(`Tests ${code === 0 ? "passed" : "failed"} (exit ${code})`),
       onActivity: (kind, operation) => onActivity(workLabel(kind, operation)),

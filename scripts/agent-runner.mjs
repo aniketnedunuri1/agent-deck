@@ -1,5 +1,5 @@
 import path from "node:path";
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { existsSync, lstatSync, readFileSync, rmSync } from "node:fs";
 
 // Only unwrap a single quoted shell program. Inside it, quoted arguments
@@ -243,7 +243,7 @@ export function sandboxArgs(agent,args,cwd,last,env,review,image,network) {
   return [...mounts,"--entrypoint",agent,image,...args];
 }
 
-export async function runAgent({agent,isolatedRepository=false, model="", effort="", resident=false, review, prepare, input, cwd, last, stopped, onUsage, onLimit, onActivity, onCheck}) {
+export async function runAgent({agent,isolatedRepository=false, model="", effort="", resident=false, review, prepare, input, cwd, last, stopped, onWriterState, onUsage, onLimit, onActivity, onCheck}) {
   if (resident && !review && (agent !== "codex" || !prepare)) throw new Error("Workspace writes require an approved Codex task.");
   if (stopped()) throw new Error("Stopped");
   const env = resident ? residentEnvironment(agent) : {...process.env};
@@ -265,8 +265,10 @@ export async function runAgent({agent,isolatedRepository=false, model="", effort
        "--tools", review ? "Read,Glob,Grep" : "Read,Glob,Grep,Edit,Write,Bash"];
   if (isolatedRepository && (process.platform!=="linux" || !resident || !existsSync("/usr/bin/docker")))
     throw Error("Repository sandbox unavailable on this worker.");
+  const dockerArgs=isolatedRepository && sandboxArgs(agent,args,cwd,last,env,review,process.env.DECK_RUNNER_IMAGE,process.env.DECK_RUNNER_NETWORK);
+  onWriterState?.("running");
   const child = isolatedRepository
-    ? spawn("/usr/bin/docker",sandboxArgs(agent,args,cwd,last,env,review,process.env.DECK_RUNNER_IMAGE,process.env.DECK_RUNNER_NETWORK),{cwd:"/",env:{PATH:"/usr/bin:/bin",...(agent==="claude" && {CLAUDE_CODE_OAUTH_TOKEN:env.CLAUDE_CODE_OAUTH_TOKEN})},detached:true,stdio:"pipe"})
+    ? spawn("/usr/bin/docker",dockerArgs,{cwd:"/",env:{PATH:"/usr/bin:/bin",...(agent==="claude" && {CLAUDE_CODE_OAUTH_TOKEN:env.CLAUDE_CODE_OAUTH_TOKEN})},detached:true,stdio:"pipe"})
     : spawn(agent, args, {cwd, env, detached: true, stdio: "pipe"});
   let output = "", errors = "", timedOut = false;
   child.stdout.setEncoding("utf8");
@@ -292,7 +294,7 @@ export async function runAgent({agent,isolatedRepository=false, model="", effort
   child.stderr.on("data", text => { errors = (errors + text).slice(-2000); });
   child.stdin.on("error", () => {}); // An early CLI failure can close stdin before the prompt.
   child.stdin.end(input);
-  let escalation;
+  let escalation, containerStopped;
   function signal(name) {
     if (!child.pid) return;
     try { process.kill(-child.pid, name); } catch (e) { if (e.code !== "ESRCH") throw e; }
@@ -301,7 +303,10 @@ export async function runAgent({agent,isolatedRepository=false, model="", effort
     if (escalation) return;
     if (isolatedRepository) {
       const name="deck-"+path.basename(path.dirname(cwd));
-      spawn("/usr/bin/docker",["stop","--time=2",name],{env:{PATH:"/usr/bin:/bin"},stdio:"ignore"}).on("error",()=>{});
+      // Closing the CLI does not prove the container has stopped. Await
+      // Docker before collecting the final observation, even on cancellation.
+      containerStopped=new Promise(resolve=>execFile("/usr/bin/docker",["stop","--time=2",name],
+        {env:{PATH:"/usr/bin:/bin"},timeout:8000},error=>resolve(!error)));
     }
     signal("SIGTERM");
     escalation = setTimeout(() => signal("SIGKILL"), 4000);
@@ -310,9 +315,25 @@ export async function runAgent({agent,isolatedRepository=false, model="", effort
   const timeout = setTimeout(() => { timedOut = true; stop(); }, 30 * 60_000);
   try {
     const code = await new Promise((resolve, reject) => {
-      child.once("error", reject);
+      child.once("error", error=>{
+        if (!child.pid) onWriterState?.("not-started");
+        reject(error);
+      });
       child.once("close", resolve);
     });
+    clearInterval(cancel);
+    clearTimeout(timeout);
+    clearTimeout(escalation);
+    if (onWriterState) {
+      let settled=code!==null;
+      if (isolatedRepository && containerStopped) settled=await containerStopped;
+      if (!isolatedRepository && child.pid) {
+        // A surviving process group can still modify a shared folder.
+        try { process.kill(-child.pid,0); settled=false; }
+        catch (error) { settled=error.code==="ESRCH"; }
+      }
+      if (settled) onWriterState("stopped");
+    }
     decode?.("\n");
     if (resident && streamed?.usage) onUsage?.(streamed.usage, streamed.total_cost_usd);
     if (timedOut) throw new Error("The agent reached its 30-minute limit.");

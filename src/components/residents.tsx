@@ -14,6 +14,7 @@ import type { Action, Profile, Provider, Resident, Room, RuntimeSettings, Save, 
 import { desktop, type ClientSession } from "@/lib/client";
 import type { ChatItem } from "@/lib/types";
 import { GhosttyButton, SessionDetail } from "./session-detail";
+import { InterruptedWrite } from "./interrupted-write";
 import { SharedDelivery } from "./shared-delivery";
 import { CheckoutStatus, HostChoice, TaskHost, hostStatus } from "./execution-host";
 import type { Execution } from "@/lib/residents";
@@ -568,8 +569,13 @@ function Conversation({ card, updated, refreshCard, embedded, history, terminal,
   const unavailable=!!data.projects && !!agent && (!projectInfo || repository?.revoked || (localHost &&
     (task.device!==data.mac?.device || !data.mac?.grants.includes(task.projectId ?? ""))));
   const empty=!data.turns.some(t=>t.taskId===task.id);
-  const checkoutStatus=data.projects && agent && <CheckoutStatus task={task} project={projectInfo} online={data.online} mac={data.mac} empty={empty}/>;
-  const hold=unavailable ? "Disconnected. Check project and host access to continue here." : task.reconcile ? "Check the interrupted write on its host before resuming this project." :
+  const checkoutStatus=data.projects && agent && <>
+    <CheckoutStatus task={task} project={projectInfo} online={data.online} mac={data.mac} empty={empty}/>
+    {task.recovery && data.project && <InterruptedWrite task={task} project={data.project}
+      key={task.recovery.other ? task.id : [task.recovery.turnId,task.recovery.attempt,task.recovery.queued,task.control?.revision].join("/")}
+      turns={data.turns} busy={busy || unavailable} save={save} />}
+  </>;
+  const hold=unavailable ? "Disconnected. Check project and host access to continue here." : task.reconcile ? "Resolve the interrupted edit before sending." :
     task.transfer && task.transfer.stage!=="done" && !(gitCommand && task.transfer.delivery) ? "Project paused for review." : undefined;
   const hostChoice=data.routing && agent && data.project && task.routeRevision ?
     <TaskHost key={task.id} task={task} projectName={sharedName} linked={!!repository} repositories={data.repositories} project={data.project} save={save} busy={busy}
@@ -598,6 +604,7 @@ function Conversation({ card, updated, refreshCard, embedded, history, terminal,
   if (canEdit && preview.warning?.startsWith("Read-only agent.")) {
     preview.warning = "Select Allow edits to review a change to this project.";
   }
+  if (task.reconcile) preview.warning = "Resolve the interrupted edit before sending.";
   const held = new Map<string, string[]>();
   for (const member of members) {
     const reason = holdReason(member);
@@ -904,7 +911,7 @@ function Conversation({ card, updated, refreshCard, embedded, history, terminal,
         changeDraft(next);
         message.current?.focus();
       }} />}
-    {hold && <p role="status" className="px-4 pt-2 text-center text-xs text-muted-foreground">{hold}</p>}
+    {hold && !task.recovery && <p role="status" className="px-4 pt-2 text-center text-xs text-muted-foreground">{hold}</p>}
     {waiting && active.some(t=>t.taskId===task.id) && <p role="status" className="px-4 pt-2 text-center text-xs text-muted-foreground">{waiting}</p>}
     {!localHost && !data.online && data.expected && active.length > 0 && <p role="status" className="px-4 pt-3 text-center text-xs text-muted-foreground">
       Waiting for the worker. If this continues, check the worker on your host.

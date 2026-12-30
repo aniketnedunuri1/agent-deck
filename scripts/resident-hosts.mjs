@@ -22,12 +22,6 @@ export function installHosts(db) {
       attempt TEXT, owner TEXT, protocol INTEGER, reconcile INTEGER NOT NULL DEFAULT 0);
     CREATE INDEX held_projects ON turn_routes(projectId) WHERE reconcile=1;
     CREATE TABLE creation_requests(request TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, thread TEXT NOT NULL);
-    CREATE TRIGGER require_routed_claim BEFORE UPDATE OF status ON turns
-      WHEN new.status='running' AND old.status='queued' AND EXISTS (
-        SELECT 1 FROM turn_routes r WHERE r.turnId=new.id AND
-          ((r.execution='local' AND r.attempt IS NULL) OR
-           EXISTS (SELECT 1 FROM turn_routes h WHERE h.projectId=r.projectId AND h.reconcile=1)))
-      BEGIN SELECT RAISE(ABORT,'Requires the routed worker or reconciliation'); END;
     CREATE TRIGGER project_binding AFTER INSERT ON tasks BEGIN
       INSERT OR IGNORE INTO logical_projects VALUES(new.project,lower(hex(randomblob(16))));
       INSERT INTO task_routes SELECT new.id,projectId,
@@ -58,7 +52,7 @@ export function binding(db,id) {
   return db.prepare("SELECT execution,device,projectId,revision AS routeRevision FROM task_routes WHERE taskId=?").get(id);
 }
 
-export function checkBinding(db,id,options,retry) {
+export function checkLocation(db,id,options,retry) {
   const route=binding(db,id);
   if (!route || (route.routeRevision>1 && options.action==="send" && options.routeRevision===undefined) ||
       (options.routeRevision!==undefined && options.routeRevision!==route.routeRevision) ||
@@ -76,7 +70,11 @@ export function checkBinding(db,id,options,retry) {
     }
     if (options.useDefaultEdits) throw Error("Review edits on the Mac separately.");
   }
-  if (db.prepare("SELECT 1 FROM turn_routes WHERE projectId=? AND reconcile=1").get(route.projectId))
+}
+
+export function checkBinding(db,id,options,retry) {
+  checkLocation(db,id,options,retry);
+  if (db.prepare("SELECT 1 FROM write_blocks WHERE blocked=?").get(id))
     throw Error("Reconcile the interrupted write before sending.");
 }
 
@@ -136,7 +134,7 @@ export const eligibleHost=`
   AND EXISTS (SELECT 1 FROM turn_routes r JOIN task_routes k ON k.taskId=t.taskId
     WHERE r.turnId=t.id AND r.device=? AND r.revision=k.revision AND k.device=r.device AND k.projectId=r.projectId
     AND NOT EXISTS (SELECT 1 FROM transfers tr WHERE tr.projectId=r.projectId AND tr.active=1)
-    AND NOT EXISTS (SELECT 1 FROM turn_routes h WHERE h.projectId=r.projectId AND h.reconcile=1)
+    AND NOT EXISTS (SELECT 1 FROM write_blocks h WHERE h.blocked=t.taskId)
     AND (r.execution='cloud' OR EXISTS (SELECT 1 FROM json_each(?) c
       WHERE json_extract(c.value,'$.projectId')=r.projectId AND json_extract(c.value,'$.provider')=t.provider
       AND (json_extract(t.permissions,'$.files')='read' OR json_extract(c.value,'$.files')='write'))))`;

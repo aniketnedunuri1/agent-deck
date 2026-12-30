@@ -516,3 +516,31 @@ test("reviewed completion summaries follow one project peer and revoke before di
   mutate({...grant,revision:1,audience:"private"});
   assert.deepEqual((await drain())[0].facts,[]);
 });
+
+test("concept recall stays scoped, prefers literal matches and drops revoked or edited entries",async t=>{
+  const {thread,profile,send,mutate,snapshot,drain}=await fixture(t);
+  const peer=mutate({action:"create",profile:{...profile,name:"Peer"}});
+  const lookup=()=>{
+    send("/recall concise",undefined,peer);
+    return snapshot(peer).turns.at(-1).answer;
+  };
+  send("/remember Keep replies brief");
+  const {id}=snapshot(thread).facts[0];
+  assert.equal(lookup(),"No matching memories.");
+  mutate({action:"shareMemory",thread,id,revision:0,audience:peer});
+  assert.equal(lookup(),"Shared · Keep replies brief");
+  for (let i=0;i<20;i++) send("/remember Release rule "+i,undefined,peer);
+  send("Concise responses please",undefined,peer);
+  assert.equal((await drain())[0].facts[0].text,"Keep replies brief");
+  send("/remember Concise",undefined,peer);
+  assert.match(lookup(),/^Project · Concise\nShared/);
+  send("/correct Keep replies brief => Use detailed explanations");
+  assert.equal(lookup(),"Project · Concise");
+  send("/recall concise");
+  assert.equal(snapshot(thread).turns.at(-1).answer,"No matching memories.");
+  send("/recall thorough");
+  assert.match(snapshot(thread).turns.at(-1).answer,/detailed/);
+  send("/forget Use detailed explanations");
+  send("/recall thorough");
+  assert.equal(snapshot(thread).turns.at(-1).answer,"No matching memories.");
+});

@@ -1,7 +1,7 @@
 // Synthetic SQLite fixture only. No live histories, CLI workers or network.
 import { DatabaseSync } from "node:sqlite";
 import { strict as assert } from "node:assert";
-import { installMemory, memoryCommand } from "./resident-memory.mjs";
+import { installMemory, memoryCommand, recall } from "./resident-memory.mjs";
 import { factsFor } from "./resident-tasks.mjs";
 
 const db=new DatabaseSync(":memory:");
@@ -41,3 +41,35 @@ for (const query of ["/tasks","/recall item96"]) {
   console.log(query,"p50",samples[99].toFixed(2),"ms, p95",samples[189].toFixed(2),"ms");
 }
 db.close();
+
+// Fixed contrast cases with a literal distractor and an unrelated query.
+// Exercise the no-FTS path too, independently of SQLite compile options.
+const fallback=new DatabaseSync(":memory:");
+const examples=[
+  ["concise responses","Keep replies brief"],
+  ["production deployment","Deploy to prod on Fridays"],
+  ["db latency","Track database delay"],
+  ["repo documentation","Update repository docs"],
+  ["bug notifications","Send alerts for defects"],
+  ["postgresql dependencies","Pin postgres deps"],
+  ["detailed summaries","Write comprehensive recaps"],
+  ["authentication","Use authn checks"],
+  ["release","Release checklist"],
+  ["lunch",null],
+  ["colour behaviour","Color behavior follows the theme"],
+  ["failing tests","Investigate test failures"],
+  ["billing",null],
+  ["specifications",null],
+];
+const corpus=["Use detailed responses","Production alerts","Avoid db migrations",
+  ...examples.map(([,expected])=>expected).filter(Boolean)].map((text,id)=>({text,id}));
+for (const expand of [false,true]) {
+  let correct=0;
+  for (const [query,expected] of examples) {
+    const [hit]=recall(fallback,corpus,query,1,expand);
+    if ((hit.score ? hit.fact.text : null)===expected) correct++;
+  }
+  console.log(expand ? "Expanded" : "Literal","top result or abstention",correct,"of",examples.length);
+  if (expand) assert.equal(correct,examples.length);
+}
+fallback.close();

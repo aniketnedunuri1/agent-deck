@@ -21,6 +21,8 @@ Steps 1–5 are the scope of [PR #11](https://github.com/aniketnedunuri1/agent-d
 
 ## Memory and side questions · 2026-12-29
 
+**Concept recall** — After b2298ec, added offline English concept expansion to scoped retrieval. Literal 4/14 and expanded 14/14 on tuning cases. No embeddings or provider calls. Node 24 passed 278 agent tests and 73 others, lint, typecheck, build and both browser suites. Next optimize response time and distinguish answers from activity.
+
 **Reviewed completion summaries** — Write an outcome under Remember and select a single project peer in Memory. Direct chats receive reviewed text only. Revocation before claim, project changes and broad audience rejection are covered. Node 24 passed 277 agent tests plus 73 others, targeted lint, types, build (16 tracing warnings) and both browser suites. The final opaque completion ID format passed the task suite and lint again. Next evaluate semantic retrieval.
 
 **Routing follow-up** — Busy direct chats route standalone questions to read-only tasks, offer a choice for unclear references and start independent jobs with fresh approval checks. Corrections wait in the current task. Stop requires a run selection. A unique saved decision can answer locally. Node 24 passed 276 simulated agent tests plus 73 other tests, targeted lint, typecheck, production build and both desktop/mobile browser suites. The build reported 16 tracing warnings. See [memory and routing](MEMORY.md) for examples and scope limits.

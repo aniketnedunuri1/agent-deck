@@ -157,12 +157,32 @@ export function inherited(db,thread,project) {
     ORDER BY g.updated DESC,f.rowid DESC`).all(thread,thread,project,thread,thread,project);
 }
 
-export function recall(db,facts,query,limit=16) {
+// Local query expansion. Keep groups narrow and disjoint so a match never
+// expands transitively. Never use this vocabulary for mutations or routing.
+const concepts=new Map();
+for (const group of [
+  "concise succinct brief terse", "thorough detailed comprehensive",
+  "reply replies response responses answer answers", "summary summaries recap recaps",
+  "documentation docs", "repository repositories repo repos", "dependencies dependency deps",
+  "database databases db", "postgres postgresql", "authentication authn", "authorization authz",
+  "login signin", "latency delay", "performance speed", "production prod",
+  "deployment deployments deploy deploys deployed deploying", "rollback revert",
+  "tests test testing", "bug bugs defect defects", "failure failures failed failing",
+  "notification notifications alert alerts", "frontend clientside", "backend serverside",
+  "timezone timezones", "colour color", "behaviour behavior", "optimise optimize",
+]) {
+  const words=group.split(" ");
+  for (const word of words) concepts.set(word,words);
+}
+const filler=new Set("a an and are do does for how in is it of on our please the to we what which with".split(" "));
+
+export function recall(db,facts,query,limit=16,expand=true) {
   const terms=[...new Set(query.toLowerCase().match(/[\p{L}\p{N}]{1,64}/gu) ?? [])].slice(0,32);
   if (!facts.length) return [];
+  const variants=terms.map(term=>(expand && concepts.get(term)) || [term]);
   // Supply only authorized IDs. Avoid corpus-wide relevance statistics.
   if (terms.length && db.prepare("SELECT 1 FROM sqlite_schema WHERE name='memory_search'").get()) {
-    const match=terms.map(term=>'"'+term+'"').join(" OR ");
+    const match=[...new Set(variants.flat())].map(term=>'"'+term+'"').join(" OR ");
     const hits=new Set(db.prepare(`SELECT fact AS id FROM memory_search
       WHERE memory_search MATCH ? AND fact IN (SELECT value FROM json_each(?))`)
       .all(match,JSON.stringify(facts.map(f=>f.id))).map(r=>r.id));
@@ -170,7 +190,12 @@ export function recall(db,facts,query,limit=16) {
   }
   return facts.map(fact=>{
     const words=new Set(fact.text.toLowerCase().match(/[\p{L}\p{N}]+/gu));
-    return {fact,score:terms.filter(term=>words.has(term)).length};
+    let score=0;
+    for (const [i,term] of terms.entries()) {
+      if (words.has(term)) score+=filler.has(term) ? 0.01 : 1;
+      else if (variants[i].some(word=>words.has(word))) score+=0.65;
+    }
+    return {fact,score};
   }).sort((a,b)=>b.score-a.score).slice(0,limit);
 }
 

@@ -20,7 +20,7 @@ Completion summaries count toward the 128-entry limit. Only direct chats receive
 
 Saving, recall and status commands use local SQLite and make no model call. Suggestions use short first-person preference and decision patterns on new direct messages. They never learn from the model's answer. Sensitive text checks are heuristics. Keep secrets out. Only an explicit save makes a suggestion available to future runs. Review old decisions for conflicts. Use /correct or edit the original to correct it. An edit clears its sharing grant.
 
-The owner can save 128 facts per project. At launch Deck filters by scope and supplies up to 16 ranked by matching words, using SQLite FTS5 when available. Unmatched entries can fill spare slots. Rooms omit these facts. Inherited facts do not go to routines or helper assignments. Sharing exposes the approved text with an opaque identifier, without linking another task's transcript. Revoking access removes future retrieval while that access is absent. Old replies and already-running calls may retain references.
+The owner can save 128 facts per project. At launch Deck filters by scope and supplies up to 16 ranked by matching words, using SQLite FTS5 when available. For prompts and /recall, a small local English vocabulary also matches related words such as “concise” and “brief” or “repository” and “repo”. Each literal content word scores 1, a related term 0.65 and a common filler word 0.01. Two related terms can outrank one literal match. This is bounded query expansion with no embeddings, downloads or external calls. It cannot infer arbitrary paraphrases or resolve ambiguity. Corrections, deletion, routing and local decision answers keep their exact rules. Unmatched entries can fill spare slots. Rooms omit these facts. Inherited facts do not go to routines or helper assignments. Sharing exposes the approved text with an opaque identifier, without linking another task's transcript. Revoking access removes future retrieval while that access is absent. Old replies and already-running calls may retain references.
 
 Side questions preserve daily caps, host capacity, account limits, and checkout locks. Eligible work waiting at least 30 seconds takes precedence over new questions. Ordinary follow-ups stay on the current task. The composer uses the following rules for text sent while a direct task has pending work. Groups, helper assignments and messages with attachments keep their existing routing.
 
@@ -39,6 +39,8 @@ Queue, setup, first activity and total timing appear in Run details where the wo
 ### Verification
 
 Run `node scripts/benchmark-resident-memory.mjs` on Node 24. With 10,000 synthetic facts across 100 projects and 200 measured calls per query, the development Mac measured 2.52 ms p95 for recall and 2.31 ms for task listing. These are warm in-memory database operations excluding HTTP, UI and provider time. The automated tests cover scope changes, suggestion review, correction, deletion, restart, bounded retrieval and a question during a simulated Native write.
+
+The benchmark also compares the top result or no match on 14 hand-written queries, including three unrelated searches and literal distractors. Literal scoring passed 4/14 and expanded scoring passed 14/14. These are development fixtures used for tuning. They exercise the SQLite fallback. The task suite checks real indexed recall, project scope, revocation, correction and deletion.
 
 ### Remaining evaluation and design work
 

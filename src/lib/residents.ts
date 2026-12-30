@@ -165,6 +165,8 @@ export type Turn = {
   totalMs?: number | null;
   queueMs?: number | null;
   setupMs?: number | null;
+  answerReadyMs?: number | null;
+  firstAnswerMs?: number | null;
   firstActivityMs?: number | null;
   durationMs: number | null;
   inputTokens: number | null;

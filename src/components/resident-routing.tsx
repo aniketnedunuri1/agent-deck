@@ -98,6 +98,8 @@ export function RunDetails({ turn, activity, helper }: { turn: Turn; activity: b
     turn.totalMs != null && "Total " + (turn.totalMs / 1000).toFixed(1) + " s",
     turn.queueMs != null && "Queue " + turn.queueMs + " ms",
     turn.setupMs != null && "Setup " + turn.setupMs + " ms",
+    turn.answerReadyMs != null && "Provider reply ready " + turn.answerReadyMs + " ms",
+    turn.firstAnswerMs != null && "First answer text " + turn.firstAnswerMs + " ms",
     turn.firstActivityMs != null && "First activity " + turn.firstActivityMs + " ms",
     !turn.local && turn.durationMs != null && (turn.durationMs < 1000 ? turn.durationMs + "\u00a0ms" : (turn.durationMs / 1000).toFixed(1) + "\u00a0s"),
     turn.inputTokens != null && turn.inputTokens.toLocaleString() + " input tokens",

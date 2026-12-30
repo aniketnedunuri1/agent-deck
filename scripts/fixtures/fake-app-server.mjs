@@ -142,6 +142,21 @@ for await (const line of createInterface({input:process.stdin})) {
         event("item/started",{threadId,turnId,item:{type:"commandExecution",command:"git status",id:"progress"}});
         break;
       }
+      if (mode==="answerTiming") {
+        const delta=(itemId,delta)=>event("item/agentMessage/delta",{threadId,turnId,itemId,delta});
+        event("item/started",{threadId,turnId,item:{type:"agentMessage",phase:"commentary",id:"note"}});
+        delta("note","PRIVATE_FIXTURE_DATA");
+        event("item/started",{threadId,turnId,item:{type:"agentMessage",phase:"final_answer",id:"answer"}});
+        delta("note","PRIVATE_FIXTURE_DATA");
+        delta("answer"," ");
+        event("item/started",{threadId,turnId,item:{type:"commandExecution",command:"git status",id:"progress"}});
+        while (!existsSync(join(bin,"release-delta"))) await new Promise(resolve=>setTimeout(resolve,10));
+        delta("answer","Simulated");
+        while (!existsSync(join(bin,"release-completion"))) await new Promise(resolve=>setTimeout(resolve,10));
+        delta("answer"," response");
+        complete();
+        break;
+      }
       if (mode==="trace") {
         const message={type:"agentMessage",phase:"commentary",text:"Checking the routing rules."};
         const stale={...message,text:"Stale update"};

@@ -21,6 +21,8 @@ Steps 1–5 are the scope of [PR #11](https://github.com/aniketnedunuri1/agent-d
 
 ## Memory and side questions · 2026-12-29
 
+**Local latency and Native answer timing** — After a856585, indexed project-first retrieval and skipping facts for /tasks reduced synthetic 10,000-fact p95 from 2.74 to 0.27 ms for recall and 2.52 to 0.02 ms for task listing. Native final text and provider return are timed separately. Node 24 passed 279 agent tests plus 73 others, targeted lint, typecheck, build (16 tracing warnings) and both browser suites. No paid calls. See MEMORY.md for measurement limits.
+
 **Concept recall** — After b2298ec, added offline English concept expansion to scoped retrieval. Literal 4/14 and expanded 14/14 on tuning cases. No embeddings or provider calls. Node 24 passed 278 agent tests and 73 others, lint, typecheck, build and both browser suites. Next optimize response time and distinguish answers from activity.
 
 **Reviewed completion summaries** — Write an outcome under Remember and select a single project peer in Memory. Direct chats receive reviewed text only. Revocation before claim, project changes and broad audience rejection are covered. Node 24 passed 277 agent tests plus 73 others, targeted lint, types, build (16 tracing warnings) and both browser suites. The final opaque completion ID format passed the task suite and lint again. Next evaluate semantic retrieval.

@@ -1,8 +1,8 @@
 // Synthetic SQLite fixture only. No live histories, CLI workers or network.
 import { DatabaseSync } from "node:sqlite";
 import { strict as assert } from "node:assert";
-import { installMemory, memoryCommand, recall } from "./resident-memory.mjs";
-import { factsFor } from "./resident-tasks.mjs";
+import { installMemory, recall } from "./resident-memory.mjs";
+import { localMemoryAnswer } from "./resident-tasks.mjs";
 
 const db=new DatabaseSync(":memory:");
 db.exec(`
@@ -32,7 +32,7 @@ for (const query of ["/tasks","/recall item96"]) {
   const samples=[];
   for (let i=0;i<205;i++) {
     const start=performance.now();
-    const result=memoryCommand(db,"owner","p0","fixture",query,factsFor(db,"owner","p0"));
+    const result=localMemoryAnswer(db,"owner","p0","fixture",query);
     const duration=performance.now()-start;
     assert.equal(result,query==="/tasks" ? "General · 1 running" : "Project · release item96 project0");
     if (i>=5) samples.push(duration);

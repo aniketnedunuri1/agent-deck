@@ -1,4 +1,4 @@
-import { checkSummary, checkMemory, reviseMemory, suppressMemory, inherited, recall, setAudience } from "./resident-memory.mjs";
+import { memoryCommand, checkSummary, checkMemory, reviseMemory, suppressMemory, inherited, recall, setAudience } from "./resident-memory.mjs";
 import { routingContext } from "./resident-routing.mjs";
 import { randomUUID } from "node:crypto";
 
@@ -67,9 +67,17 @@ export function tasksFor(db, thread, project) {
 
 // The source turn is immutable, so a correction cannot change a fact's scope.
 export function factsFor(db, thread, project) {
+  // Start with indexed project tasks. A facts-first scan for rowid order
+  // otherwise visits every other project on each chat refresh.
   return db.prepare(`SELECT f.id,s.fact IS NOT NULL AS summary,t.thread,f.sourceTurnId,f.text,f.revision,g.audience,t.createdAt,g.updated
-    FROM facts f LEFT JOIN completion_summaries s ON s.fact=f.id LEFT JOIN memory_grants g ON g.fact=f.id JOIN turns t ON t.id=f.sourceTurnId JOIN tasks k ON k.id=t.taskId
-    WHERE t.thread=? AND t.agent=t.thread AND k.project=? ORDER BY f.rowid`).all(thread,project);
+    FROM tasks k CROSS JOIN turns t ON t.taskId=k.id CROSS JOIN facts f ON f.sourceTurnId=t.id
+    LEFT JOIN completion_summaries s ON s.fact=f.id LEFT JOIN memory_grants g ON g.fact=f.id
+    WHERE k.thread=? AND t.thread=k.thread AND t.agent=t.thread AND k.project=? ORDER BY f.rowid`).all(thread,project);
+}
+
+export function localMemoryAnswer(db,thread,project,id,prompt) {
+  const facts=/^\/tasks$/i.test(prompt) ? [] : factsFor(db,thread,project);
+  return memoryCommand(db,thread,project,id,prompt,facts);
 }
 
 export function taskForSend(db, thread, taskId, requested) {

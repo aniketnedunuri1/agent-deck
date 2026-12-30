@@ -34,17 +34,24 @@ Side questions preserve daily caps, host capacity, account limits, and checkout 
 
 These are English wording patterns. Check the destination before sending. **Queue here** overrides an automatic split. **Move draft to new task** keeps the draft for review before sending.
 
-Queue, setup, first activity and total timing appear in Run details where the worker reports them. First activity can include preparation.
+Queue, setup, first activity and total timing appear in Run details where the worker reports them. First activity can include preparation. **First answer text** measures acceptance to the first nonblank Native delta explicitly identified as part of the final answer. It stays blank when the adapter cannot distinguish final text from commentary. **Provider reply ready** measures acceptance to a nonempty provider return, before post-run checks. These worker timings exclude browser delivery. Outbound workers do not report the new fields.
 
 ### Verification
 
-Run `node scripts/benchmark-resident-memory.mjs` on Node 24. With 10,000 synthetic facts across 100 projects and 200 measured calls per query, the development Mac measured 2.52 ms p95 for recall and 2.31 ms for task listing. These are warm in-memory database operations excluding HTTP, UI and provider time. The automated tests cover scope changes, suggestion review, correction, deletion, restart, bounded retrieval and a question during a simulated Native write.
+Run `node scripts/benchmark-resident-memory.mjs` on Node 24. With 10,000 synthetic facts across 100 projects and 200 measured calls per query, the development Mac measured the following warm query timings. Recall now starts with the selected project’s tasks and /tasks skips fact loading.
+
+| Command | Before p50 / p95 | After p50 / p95 |
+| --- | --- | --- |
+| /recall item96 | 2.46 / 2.74 ms | 0.19 / 0.27 ms |
+| /tasks | 2.34 / 2.52 ms | 0.01 / 0.02 ms |
+
+These are warm in-memory database operations excluding HTTP, UI and provider time. The automated tests cover scope changes, suggestion review, correction, deletion, restart, bounded retrieval and a question during a simulated Native write.
 
 The benchmark also compares the top result or no match on 14 hand-written queries, including three unrelated searches and literal distractors. Literal scoring passed 4/14 and expanded scoring passed 14/14. These are development fixtures used for tuning. They exercise the SQLite fallback. The task suite checks real indexed recall, project scope, revocation, correction and deletion.
 
 ### Remaining evaluation and design work
 
-Measure live provider latency separately. Extraction runs locally in the worker after successful completion. SQLite queues source IDs in the completion transaction and processes up to 16 per pass. Restart resumes pending work. Dismissal, saving, correction and deletion suppress equivalent suggestions using project- and agent-scoped digests. Comparison ignores case, repeated whitespace and trailing periods or exclamation marks. A paraphrase may still appear for review. No automatic acceptance or change to a running prompt. Automatic conflict resolution, expiry, a dedicated temporary artifact store, per-answer attribution, first answer token timing and broader intent recognition remain future work. The design goals and acceptance scenarios below describe that broader direction.
+Measure live provider latency separately. Extraction runs locally in the worker after successful completion. SQLite queues source IDs in the completion transaction and processes up to 16 per pass. Restart resumes pending work. Dismissal, saving, correction and deletion suppress equivalent suggestions using project- and agent-scoped digests. Comparison ignores case, repeated whitespace and trailing periods or exclamation marks. A paraphrase may still appear for review. No automatic acceptance or change to a running prompt. Automatic conflict resolution, expiry, a dedicated temporary artifact store, per-answer attribution, stream timing for additional providers and broader intent recognition remain future work. The design goals and acceptance scenarios below describe that broader direction.
 
 ## Baseline before this change
 

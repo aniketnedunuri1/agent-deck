@@ -1,4 +1,4 @@
-import { decisionAnswer, inherited, installMemory, memoryCommand, learnPending, suggestions } from "./resident-memory.mjs";
+import { decisionAnswer, inherited, installMemory, learnPending, suggestions } from "./resident-memory.mjs";
 import { cloudForgeTarget, installCloudForge, preparePlanner, cloudAssignment, plannerInstructions, completePlanner, checkAssignment, forgeWork } from "./resident-cloud-forge.mjs";
 import { recordCheckout, checkoutView, chatDelivery, installTransfers, locked, transferView, changeTransfer, exchangeOperation, workspaceId } from "./resident-transfer.mjs";
 import { approvedRepository, repositories, connection, repositoryFor } from "./resident-repositories.mjs";
@@ -31,7 +31,7 @@ import { capture, finishCleanup, prTarget, updateExistingPR, workspaceAction } f
 import { localLocation, lookupPull } from "./resident-location.mjs";
 import { personalSkillNames } from "./resident-skills.mjs";
 import { isContinuation, memoryRequest, routePrompt, suggestPR, teamRequest } from "./resident-routing.mjs";
-import { changeTask, continuationContext, ensureGeneral, factsFor, installTasks, projectFor, taskContext, taskForSend, tasksFor } from "./resident-tasks.mjs";
+import { localMemoryAnswer, changeTask, continuationContext, ensureGeneral, factsFor, installTasks, projectFor, taskContext, taskForSend, tasksFor } from "./resident-tasks.mjs";
 import { authorizeSend, changeControl, dispatchable, installSessions, invalidateSessions, sessionControl, sessionRows } from "./resident-sessions.mjs";
 import { activeGrant, checkWrite, decideCommand, installApprovals, pendingCommands, rememberWrites, requestCommand, revokeWrites } from "./resident-approvals.mjs";
 export { ControlConflict } from "./resident-sessions.mjs";
@@ -189,6 +189,11 @@ function open() {
       WHERE json_extract(a.profile,'$.chat')=1 AND t.status='completed' GROUP BY t.taskId`);
   });
   installMemory(db);
+  if (missing("turn_timing","answerReady")) transaction(db,()=>{
+    if (missing("turn_timing","answerReady")) db.exec(`
+      ALTER TABLE turn_timing ADD COLUMN firstAnswer INTEGER;
+      ALTER TABLE turn_timing ADD COLUMN answerReady INTEGER;`);
+  });
   return db;
 }
 
@@ -332,6 +337,8 @@ export function snapshot(thread,requestedProject,controller) {
         (SELECT claimed-createdAt FROM turn_timing WHERE turn=turns.id) AS queueMs,
         (SELECT launched-claimed FROM turn_timing WHERE turn=turns.id) AS setupMs,
         (SELECT firstActivity-createdAt FROM turn_timing WHERE turn=turns.id) AS firstActivityMs,
+        (SELECT firstAnswer-createdAt FROM turn_timing WHERE turn=turns.id) AS firstAnswerMs,
+        (SELECT answerReady-createdAt FROM turn_timing WHERE turn=turns.id) AS answerReadyMs,
         (SELECT finished-createdAt FROM turn_timing WHERE turn=turns.id) AS totalMs,${shared ? `(SELECT json_array_length(payload) FROM chat_images WHERE turnId=turns.id) AS imageCount,
         (SELECT CASE WHEN planner=turns.id THEN 'planner' ELSE 'implementation' END FROM cloud_forge
           WHERE planner=turns.id OR implementation=turns.id) AS handoff,` : ""}${!cloud && direct ? "trace,prUpdate,verification,request LIKE 'repair:%' AS repair," : ""}resolvedModel,controllerRevision,coalesce(dispatchOrder,rowid) AS sequence FROM turns WHERE thread=?
@@ -675,7 +682,7 @@ function enqueue(db, thread, members, prompt, source, now, request=randomUUID(),
         const id=randomUUID(), project=projectFor(db,thread,options.project);
         insert.run(id,thread,taskId,agent,request,prompt,source,now,profile.provider,"",
           "",route.reason,1,"completed","","",null,profile.model,"exec",null,controlRevision,null,null,null);
-        const answer=memoryCommand(db,thread,project,id,prompt,factsFor(db,thread,project));
+        const answer=localMemoryAnswer(db,thread,project,id,prompt);
         db.prepare("UPDATE turns SET answer=? WHERE id=?").run(answer,id);
         return;
       }
@@ -1688,7 +1695,16 @@ async function perform(db, work, controller, runTurn, now, remote, verify) {
     }
     db.prepare("UPDATE turn_timing SET launched=? WHERE turn=?").run(now(),turn.id);
     dispatched=true;
-    return runTurn(input);
+    let observed=false;
+    input.onAnswer=()=>{
+      if (observed || controller.signal.aborted) return;
+      observed=true;
+      db.prepare("UPDATE turn_timing SET firstAnswer=? WHERE turn=? AND finished IS NULL").run(now(),turn.id);
+    };
+    const text=await runTurn(input);
+    if (!controller.signal.aborted && typeof text==="string" && text.trim())
+      db.prepare("UPDATE turn_timing SET answerReady=? WHERE turn=? AND finished IS NULL").run(now(),turn.id);
+    return text;
   };
   const outcome = await executeTurn(work,controller,launch,now,activity=>{
     if (!activity.includes("UTC  Still running ·")) db.prepare("UPDATE turn_timing SET firstActivity=? WHERE turn=? AND firstActivity IS NULL").run(now(),work.turn.id);

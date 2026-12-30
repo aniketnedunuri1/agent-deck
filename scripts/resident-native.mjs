@@ -228,7 +228,7 @@ export async function runNative(input) {
   finally { skills.clear(); }
 }
 
-async function runSession({agent,turn,signal,onActivity,onTrace,onUsage,onTest,onCheckpoint,requestCommand,requestTool,folderOnly,runtime,verifyLaunch,native,env,flags,prompt},skills) {
+async function runSession({agent,turn,signal,onActivity,onAnswer,onTrace,onUsage,onTest,onCheckpoint,requestCommand,requestTool,folderOnly,runtime,verifyLaunch,native,env,flags,prompt},skills) {
   signal.throwIfAborted();
   verifyLaunch();
   const cwd = agent.folder;
@@ -415,19 +415,27 @@ async function runSession({agent,turn,signal,onActivity,onTrace,onUsage,onTest,o
     if (typeof turnId!=="string" || !turnId) throw Error(malformed);
     clearTimeout(startup);
 
-    let answer="", writing=false, baseline;
+    let answer="", writing=false, baseline, finalItem;
     for (;;) {
       const {method,params}=early.shift() ?? await receive();
       if (params?.threadId!==threadId || (params.turnId ?? params.turn?.id)!==turnId) continue;
       switch (method) {
         case "thread/compacted": update("Context compacted"); break;
         case "item/agentMessage/delta":
+          // Commentary uses the same delta event. Only time an explicitly
+          // identified final answer. Never retain or log streamed text.
+          if (finalItem && params.itemId===finalItem && typeof params.delta==="string" && params.delta.trim()) {
+            onAnswer?.();
+            finalItem=undefined;
+          }
           if (!writing) onActivity("Writing response");
           writing=true;
           break;
         case "item/started":
         case "item/completed": {
           const {item}=params;
+          if (method==="item/started" && item?.type==="agentMessage" && item.phase==="final_answer")
+            finalItem=item.id;
           if (onTrace) {
             const line=traceItem(item,method==="item/completed",cwd,credentials);
             if (line) onTrace(line);

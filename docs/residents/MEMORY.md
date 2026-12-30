@@ -12,8 +12,11 @@ Implemented on `feature/resident-memory` from `34ae6fa`, December 29, 2026. Rest
 | `/recall Node` | Returns matching saved text locally. Omit the search terms to list up to 128 entries. |
 | `/tasks` or `/status` | Lists pending direct work in this project for this agent, or shows the current task checkpoint. |
 | `I prefer short release notes.` | After a successful reply, check **Agent settings → Memory**. Save or dismiss the suggestion. |
+| **Remember → Write a completion summary** | Write a one-line outcome under a completed direct user turn. Save privately, then choose one agent in this project under **Memory → Audience**. |
 | **Memory → Audience** | Choose a single other agent in this project, this agent across projects, or all agents across projects. The latter includes future agents and may send the fact to different providers. |
 | **Ask alongside · read only** | Sends the text as a separate, prioritized question with a dated snapshot. It uses isolated Fresh CLI settings for CLI providers and low effort for Codex. It sees the project separately from the active worktree. |
+
+Completion summaries count toward the 128-entry limit. Only direct chats receive them. Deck shares the reviewed text with an opaque completion ID. It never copies the source conversation, tool output, paths or title into the summary. Remove private details yourself. The one-line, path and secret checks cannot recognize every disclosure. Edits revoke sharing. Changing Audience to private also removes the summary from queued work that has yet to be claimed.
 
 Saving, recall and status commands use local SQLite and make no model call. Suggestions use short first-person preference and decision patterns on new direct messages. They never learn from the model's answer. Sensitive text checks are heuristics. Keep secrets out. Only an explicit save makes a suggestion available to future runs. Review old decisions for conflicts. Use /correct or edit the original to correct it. An edit clears its sharing grant.
 

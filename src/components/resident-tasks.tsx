@@ -234,33 +234,40 @@ export function TaskBar({ data, task, choose, jump, busy, save, history, draftPl
 }
 
 export function Remember({ turn, busy, save }: Controls & { turn: Turn }) {
+  const [summary, setSummary] = useState(false);
   const [text, setText] = useState<string>();
   return <>
-    <Button variant="ghost" size="xs" disabled={busy} onClick={() => setText(turn.answer.slice(0, 500))}>
+    <Button variant="ghost" size="xs" disabled={busy} onClick={() => { setSummary(false); setText(turn.answer.slice(0, 500)); }}>
       <BookPlus />Remember
     </Button>
     {text !== undefined && <Dialog open onOpenChange={open => { if (!open && !busy) setText(undefined); }}>
       <DialogContent className="max-h-[94dvh] overflow-y-auto sm:max-w-md">
         <form className="grid min-w-0 gap-4" onSubmit={async e => {
           e.preventDefault();
-          if (await save({ action: "remember", thread: turn.thread, sourceTurnId: turn.id, text })) {
+          if (await save({ action: "remember", summary, thread: turn.thread, sourceTurnId: turn.id, text })) {
             setText(undefined);
-            toast.success("Project fact saved in Memory", { position: "top-center", duration: 1800 });
+            toast.success(summary ? "Summary saved privately. Choose Audience in Memory to share." : "Project fact saved in Memory", { position: "top-center", duration: 1800 });
           }
         }}>
           <DialogHeader>
             <DialogTitle>Remember a project fact</DialogTitle>
             <DialogDescription>
-              Edit the excerpt before saving. Only this agent’s direct chats in this project and any routines here use it.
+              {summary ? "Write only the result. Leave out paths, titles, tool output and private details. Save privately, then choose one agent in Memory." : "Edit the excerpt before saving. Only this agent’s direct chats in this project and any routines here use it."}
             </DialogDescription>
           </DialogHeader>
           <div className="grid min-w-0 gap-1.5">
-            <Label htmlFor="project-fact">Fact</Label>
+            {turn.source === "user" && <label className="flex items-center gap-2 text-sm">
+              <input type="checkbox" checked={summary} onChange={e => {
+                setSummary(e.target.checked);
+                setText(e.target.checked ? "" : turn.answer.slice(0, 500));
+              }} />Write a completion summary
+            </label>}
+            <Label htmlFor="project-fact">{summary ? "Summary" : "Fact"}</Label>
             <Textarea id="project-fact" className="min-h-32 max-h-60" required maxLength={500} value={text}
               onChange={e => setText(e.target.value)} />
             <p className="text-right text-xs text-muted-foreground">{text.length}/500</p>
           </div>
-          <DialogFooter><Button disabled={busy || !text.trim()}>Save fact</Button></DialogFooter>
+          <DialogFooter><Button disabled={busy || !text.trim()}>{summary ? "Save summary" : "Save fact"}</Button></DialogFooter>
         </form>
       </DialogContent>
     </Dialog>}
@@ -301,19 +308,19 @@ export function ProjectFacts({ data, jump, save, busy }: Controls & Navigation) 
     {!!data.inherited?.length && <h4 className="text-sm font-medium">Available from other conversations</h4>}
     {data.inherited?.map(f => <article key={f.id} className="rounded-lg border p-3">
       <p className="wrap-anywhere">{f.text}</p>
-      <p className="text-xs text-muted-foreground">{f.audience === thread ? "Shared with this agent" : label(f.audience)} · {new Date(f.updated).toLocaleDateString()}</p>
+      <p className="text-xs text-muted-foreground">{f.summary ? "Completed work · " : ""}{f.audience === thread ? "Shared with this agent" : label(f.audience)} · {new Date(f.updated).toLocaleDateString()}</p>
     </article>)}
     {!!data.facts.length && <h4 className="text-sm font-medium">Saved here</h4>}
     {data.facts.map(fact => {
       const source = data.turns.find(t => t.id === fact.sourceTurnId);
       const task = data.tasks.find(t => t.id === source?.taskId);
       return <article key={fact.id} className="min-w-0 space-y-2 rounded-lg border p-3">
-        <p className="text-xs text-muted-foreground">{label(fact.audience)}{fact.createdAt && " · " + new Date(fact.createdAt).toLocaleDateString()}</p>
+        <p className="text-xs text-muted-foreground">{fact.summary ? "Completed work · " : ""}{label(fact.audience)}{fact.createdAt && " · " + new Date(fact.createdAt).toLocaleDateString()}</p>
         {sharing?.fact.id === fact.id && <div className="grid gap-2">
           <Select value={sharing.audience} onValueChange={audience => share({ ...sharing, audience })}>
             <SelectTrigger aria-label="Memory audience" className="w-full"><SelectValue /></SelectTrigger>
             <SelectContent>
-              {["private", "agent", "personal", ...recipients.map(a => a.id)].map(id =>
+              {["private", ...(fact.summary ? [] : ["agent", "personal"]), ...recipients.map(a => a.id)].map(id =>
                 <SelectItem key={id} value={id}>{label(id === "private" ? null : id)}</SelectItem>)}
             </SelectContent>
           </Select>

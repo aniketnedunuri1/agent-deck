@@ -484,3 +484,35 @@ test("a unique saved project decision answers a side question locally and ambigu
   ask();
   assert.equal((await drain()).length,1);
 });
+
+test("reviewed completion summaries follow one project peer and revoke before dispatch",async t=>{
+  const {thread,profile,send,newTask,drain,mutate,snapshot,root}=await fixture(t);
+  const peer=mutate({action:"create",profile:{...profile,name:"Reader"}});
+  const other=mutate({action:"create",profile:{...profile,name:"Other"}});
+  const folder=mkdtempSync(path.join(root,"elsewhere-"));
+  const outside=mutate({action:"create",profile:{...profile,name:"Outside",folder}});
+  send("confidential transcript and tool output",newTask("private title"));
+  await drain();
+  const sourceTurnId=snapshot(thread).turns.at(-1).id;
+  const text="Verified the release build.";
+  const save={action:"remember",summary:true,thread,sourceTurnId,text};
+  assert.throws(()=>mutate({...save,text:"Checked "+profile.folder}));
+  const id=mutate(save);
+  assert.deepEqual(snapshot(peer).inherited,[]);
+  const grant={action:"shareMemory",thread,id,revision:0,audience:peer};
+  for (const audience of ["personal","agent",outside]) assert.throws(()=>mutate({...grant,audience}));
+  mutate(grant);
+  assert.deepEqual(snapshot(other).inherited,[]);
+  assert.deepEqual(snapshot(outside).inherited,[]);
+  const task=newTask("Read",peer);
+  send("release",task,peer);
+  const [call]=await drain();
+  assert.deepEqual(call.facts,[{thread:peer,id,sourceTurnId:"shared-completion-"+id,text}]);
+  assert.deepEqual(call.history,[]);
+  mutate({action:"edit",id:peer,profile:{...profile,name:"Reader",folder}});
+  assert.deepEqual(snapshot(peer).inherited,[]);
+  mutate({action:"edit",id:peer,profile:{...profile,name:"Reader"}});
+  mutate({action:"send",thread:peer,prompt:"release again",taskId:task,project:profile.folder,requestId:randomUUID(),accessRevision:snapshot(peer).agents.find(a=>a.id===peer).access.find(a=>a.folder===profile.folder).revision});
+  mutate({...grant,revision:1,audience:"private"});
+  assert.deepEqual((await drain())[0].facts,[]);
+});

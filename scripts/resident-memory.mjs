@@ -3,6 +3,8 @@ import { createHash, randomUUID } from "node:crypto";
 // Existing facts remain private. Grants never copy source transcripts.
 export function installMemory(db) {
   db.exec(`
+    CREATE TABLE IF NOT EXISTS completion_summaries(
+      fact TEXT PRIMARY KEY REFERENCES facts(id) ON DELETE CASCADE);
     CREATE TABLE IF NOT EXISTS memory_grants(
       fact TEXT PRIMARY KEY REFERENCES facts(id) ON DELETE CASCADE,
       audience TEXT NOT NULL, updated INTEGER NOT NULL);
@@ -72,13 +74,19 @@ export function suppressMemory(db,thread,project,text) {
   }
 }
 
+export function checkSummary(text) {
+  checkMemory(text);
+  if (/[/\\\r\n`]/.test(text)) throw Error("Write a single line without paths or code.");
+}
+
 export function reviseMemory(db,thread,project,fact,text) {
   suppressMemory(db,thread,project,fact.text);
   if (text===undefined) {
     db.prepare("DELETE FROM facts WHERE id=?").run(fact.id);
     return;
   }
-  checkMemory(text);
+  if (fact.summary) checkSummary(text);
+  else checkMemory(text);
   suppressMemory(db,thread,project,text);
   db.prepare("DELETE FROM memory_grants WHERE fact=?").run(fact.id);
   db.prepare("UPDATE facts SET text=?,revision=revision+1 WHERE id=?").run(text,fact.id);
@@ -124,6 +132,7 @@ function pendingCandidates(db,thread,project,limit=-1) {
 export function setAudience(db,fact,audience,project,now) {
   if (typeof audience!=="string") throw Error("Choose a memory audience.");
   if (audience!=="private") {
+    if (fact.summary && ["agent","personal"].includes(audience)) throw Error("Choose one project agent for a completion summary.");
     if (sensitive.test(fact.text)) throw Error("Remove sensitive or permission details before sharing.");
     if (!["agent","personal"].includes(audience) && (audience===fact.thread ||
         !db.prepare(`SELECT 1 FROM agents a WHERE a.id=? AND (json_extract(a.profile,'$.folder')=?
@@ -137,8 +146,8 @@ export function setAudience(db,fact,audience,project,now) {
 // Call after verifying the recipient's project. Recheck the owner's access too.
 // No foreign turn identifier, path or original task title leaves this query.
 export function inherited(db,thread,project) {
-  return db.prepare(`SELECT f.id, f.text, g.audience, g.updated FROM memory_grants g
-    JOIN facts f ON f.id=g.fact JOIN turns t ON t.id=f.sourceTurnId JOIN tasks k ON k.id=t.taskId
+  return db.prepare(`SELECT f.id, s.fact IS NOT NULL AS summary, f.text, g.audience, g.updated FROM memory_grants g
+    JOIN facts f ON f.id=g.fact LEFT JOIN completion_summaries s ON s.fact=f.id JOIN turns t ON t.id=f.sourceTurnId JOIN tasks k ON k.id=t.taskId
     JOIN agents a ON a.id=t.agent
     WHERE g.audience IN ('agent','personal',?) AND t.thread=t.agent
     AND (json_extract(a.profile,'$.folder')=k.project OR EXISTS(
@@ -195,14 +204,14 @@ export function memoryCommand(db,thread,project,id,prompt,facts) {
     return "Saved for this agent in this project. Edit or delete in Memory.";
   }
   return recall(db,[...facts,...inherited(db,thread,project)],query,128).filter(r=>!query || r.score)
-    .map(({fact})=>(fact.sourceTurnId ? "Project" : "Shared")+" · "+fact.text).join("\n") || "No matching memories.";
+    .map(({fact})=>(fact.summary ? "Completed work" : fact.sourceTurnId ? "Project" : "Shared")+" · "+fact.text).join("\n") || "No matching memories.";
 }
 
 // A narrow exact-topic shortcut. Ambiguous matches need the normal reader.
 export function decisionAnswer(facts,prompt) {
   const topic=prompt.match(/^what did we decide about ([\p{L}\p{N} -]{3,64})\?$/iu)?.[1]?.trim().toLowerCase();
   if (!topic) return;
-  const matches=facts.filter(f=>(" "+f.text.toLowerCase().replace(/[^\p{L}\p{N}-]+/gu," ")+" ").includes(" "+topic+" "));
+  const matches=facts.filter(f=>!f.summary && (" "+f.text.toLowerCase().replace(/[^\p{L}\p{N}-]+/gu," ")+" ").includes(" "+topic+" "));
   if (matches.length!==1 || !/^(?:we decided|we agreed (?:on|to)|decision:)\s/i.test(matches[0].text)) return;
   const fact=matches[0];
   return "Project memory · source "+new Date(fact.createdAt).toISOString()+" · "+fact.sourceTurnId+"\n"+fact.text;

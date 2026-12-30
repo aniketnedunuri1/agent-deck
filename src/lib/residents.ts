@@ -122,6 +122,7 @@ export type Task = Binding & {
   latestTurnId: string | null;
 };
 export type Fact = {
+  summary?: number;
   audience?: string | null;
   createdAt?: number;
   id: string;
@@ -203,7 +204,7 @@ export type Snapshot = Routing & {
   tasks: Task[];
   facts: Fact[];
   suggestions?: { sourceTurnId: string; text: string; createdAt: number }[];
-  inherited?: { id: string; text: string; audience: string; updated: number }[];
+  inherited?: { summary?: number; id: string; text: string; audience: string; updated: number }[];
   turns: Turn[];
   online: boolean;
   expected: boolean;
@@ -239,7 +240,7 @@ export type Action =
   | ({ action: "rate" } & Pick<Turn, "id" | "rating">)
   | ({ action: "shareMemory"; audience: string } & Pick<Fact, "thread" | "id" | "revision">)
   | ({ action: "dismissMemory" } & Pick<Fact, "thread" | "sourceTurnId">)
-  | ({ action: "remember" | "acceptMemory" } & Pick<Fact, "thread" | "sourceTurnId" | "text">)
+  | ({ action: "remember" | "acceptMemory"; summary?: boolean } & Pick<Fact, "thread" | "sourceTurnId" | "text">)
   | ({ action: "editFact" } & Omit<Fact, "sourceTurnId">)
   | ({ action: "forget" } & Pick<Fact, "thread" | "id" | "revision">)
   | { action: "assignForge"; controlRevision?: number; thread: string; taskId: string; project: string;

@@ -1,4 +1,4 @@
-import { checkMemory, reviseMemory, suppressMemory, inherited, recall, setAudience } from "./resident-memory.mjs";
+import { checkSummary, checkMemory, reviseMemory, suppressMemory, inherited, recall, setAudience } from "./resident-memory.mjs";
 import { routingContext } from "./resident-routing.mjs";
 import { randomUUID } from "node:crypto";
 
@@ -67,8 +67,8 @@ export function tasksFor(db, thread, project) {
 
 // The source turn is immutable, so a correction cannot change a fact's scope.
 export function factsFor(db, thread, project) {
-  return db.prepare(`SELECT f.id,t.thread,f.sourceTurnId,f.text,f.revision,g.audience,t.createdAt,g.updated
-    FROM facts f LEFT JOIN memory_grants g ON g.fact=f.id JOIN turns t ON t.id=f.sourceTurnId JOIN tasks k ON k.id=t.taskId
+  return db.prepare(`SELECT f.id,s.fact IS NOT NULL AS summary,t.thread,f.sourceTurnId,f.text,f.revision,g.audience,t.createdAt,g.updated
+    FROM facts f LEFT JOIN completion_summaries s ON s.fact=f.id LEFT JOIN memory_grants g ON g.fact=f.id JOIN turns t ON t.id=f.sourceTurnId JOIN tasks k ON k.id=t.taskId
     WHERE t.thread=? AND t.agent=t.thread AND k.project=? ORDER BY f.rowid`).all(thread,project);
 }
 
@@ -101,9 +101,9 @@ export function taskContext(db, turn) {
   if (turn.thread!==turn.agent) return {task,facts:[]};
   const facts=factsFor(db,turn.thread,project);
   if (turn.source!=="user" || db.prepare("SELECT 1 FROM delegations WHERE childTaskId=?").get(turn.taskId))
-    return {task,facts:recall(db,facts,turn.prompt).map(r=>r.fact)};
+    return {task,facts:recall(db,facts.filter(f=>!f.summary),turn.prompt).map(r=>r.fact)};
   const shared=inherited(db,turn.thread,project).map(f=>({
-    id:f.id,thread:turn.thread,sourceTurnId:"shared-"+f.id,text:f.text
+    id:f.id,thread:turn.thread,sourceTurnId:(f.summary ? "shared-completion-" : "shared-")+f.id,text:f.text
   }));
   return {task,facts:recall(db,[...facts,...shared],turn.prompt).map(r=>r.fact)};
 }
@@ -202,6 +202,17 @@ export function changeTask(db, body, field, newId) {
     if (!db.prepare(`SELECT 1 FROM turns t JOIN tasks k ON k.id=t.taskId WHERE t.id=? AND t.thread=?
       AND t.agent=t.thread AND t.status='completed' AND t.local=0 AND k.project=?`).get(source,thread,project)) {
       throw new Error("Select a completed direct reply in this project.");
+    }
+    if (body.action==="remember" && body.summary===true) {
+      checkSummary(text);
+      if (!db.prepare(`SELECT 1 FROM turns WHERE id=? AND source='user'
+          AND NOT EXISTS(SELECT 1 FROM delegations WHERE childTaskId=turns.taskId)`).get(source))
+        throw Error("Select a direct user conversation.");
+      if (facts.length>=128) throw Error("Delete a project fact before saving another.");
+      const id=randomUUID();
+      db.prepare("INSERT INTO facts(id,sourceTurnId,text) VALUES(?,?,?)").run(id,source,text);
+      db.prepare("INSERT INTO completion_summaries VALUES(?)").run(id);
+      return id;
     }
     checkMemory(text);
     suppressMemory(db,thread,project,text);

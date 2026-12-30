@@ -1,0 +1,10 @@
+[Unit]
+Description=Check Agent Deck main every five minutes
+
+[Timer]
+OnBootSec=2min
+OnUnitInactiveSec=5min
+Unit=agent-deck-release.service
+
+[Install]
+WantedBy=timers.target

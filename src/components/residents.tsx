@@ -31,7 +31,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSepara
 import { CommandInbox, PermissionFields, ProjectTrust, restricted, WriteReview, type Review } from "./resident-permissions";
 import { SkillPicker } from "./resident-skill-picker";
 import { PRReview, PRResult, type PRRequest } from "./resident-pr";
-import { isContinuation, routingContext, suggestPR, teamRequest } from "../../scripts/resident-routing.mjs";
+import { conversationIntent, isContinuation, routingContext, suggestPR, teamRequest } from "../../scripts/resident-routing.mjs";
 import { describeRoute, previewRoutes, providers, RateReply, RouteBar, RunDetails } from "./resident-routing";
 import { NativeSession, ProjectFacts, Remember, TaskBar } from "./resident-tasks";
 import { Tag } from "./tag";
@@ -461,7 +461,7 @@ function ResponseRow({ draftFix, planned, terminal, inspect, turn, agent, helper
       ? <ListChecks className="m-2 size-5 text-muted-foreground" /> : <Companion id={agent.id} active={running} />}</div>
     <div className="min-w-0 flex-1 space-y-2">
       <div className="flex min-h-7 flex-wrap items-center gap-2">
-        <span className="max-w-full truncate font-medium">{turn.local ? "Task status" : agent.name}</span>
+        <span className="max-w-full truncate font-medium">{turn.local ? (turn.reason.startsWith("Local memory") ? "Memory and tasks" : "Task status") : agent.name}</span>
         {(terminal || activity || !turn.local) &&
           <Tag className="h-auto min-h-5 whitespace-normal" color={color}>{badge}</Tag>}
         <time className="font-mono text-[11px] text-muted-foreground">{time(turn.createdAt)}</time>
@@ -529,7 +529,7 @@ function Conversation({ card, updated, refreshCard, embedded, history, terminal,
   const body = useRef<HTMLDivElement>(null);
   const follow = useRef(!linkedTurn);
   const sentImages = useRef<(() => void) | undefined>(undefined);
-  const attempt = useRef<{ taskId: string; prompt: string; requestId: string; images?: string[] } | null>(null);
+  const attempt = useRef<{ taskId: string; prompt: string; requestId: string; alongside?: boolean; independent?: boolean; images?: string[] } | null>(null);
   const byId = new Map(data.agents.map(a => [a.id, a]));
   const room = "members" in current ? current : undefined;
   const agent = "provider" in current ? current : undefined;
@@ -672,46 +672,101 @@ function Conversation({ card, updated, refreshCard, embedded, history, terminal,
     }
   }
 
-  async function send(lookup = false, images?: string[], onSent?: () => void) {
+  const pendingHere = active.filter(t => t.taskId === task.id);
+  const here = pendingHere.length > 0;
+  const runningHere = pendingHere.filter(t => t.status === "running");
+  const stopTarget = runningHere.length === 1 ? runningHere[0] : pendingHere.length === 1 ? pendingHere[0] : undefined;
+  const intent = here && agent && !activity && !preview.local && !context &&
+    !data.delegations.some(d => d.childTaskId === task.id) && suggestPR(draft) === null
+    ? conversationIntent(draft) : "follow";
+
+  function askAlongside() {
+    if (!agent || busy || unavailable || !canSend(task)) return;
+    const prompt = draft.trim();
+    const requestId = attempt.current?.taskId === task.id && attempt.current.prompt === prompt &&
+      attempt.current.alongside ? attempt.current.requestId : crypto.randomUUID();
+    attempt.current = { taskId: task.id, prompt, requestId, alongside: true };
+    return submit({ action: "send", alongside: true, thread: agent.id, taskId: task.id,
+      prompt, requestId, runner: "exec", permissions: restricted, reasoning: "auto",
+      execution: task.execution, routeRevision: task.routeRevision, accessRevision: access?.revision,
+      controlRevision: task.control?.revision,
+      expectedRoutes: [{ id: agent.id, provider: agent.provider, model: agent.model }] });
+  }
+
+  async function send(lookup = false, images?: string[], onSent?: () => void, keepHere = false) {
     const prompt = lookup ? "/status" : draft.trim() || (images?.length ? "Describe the attached image(s)." : "");
     if (busy || unavailable || !canSend(task) || !prompt || (!lookup && (preview.warning || (blocked && !preview.local)))) return;
+    const route = lookup || images?.length || keepHere ? "follow" : intent;
+    if (route === "question") return askAlongside();
+    if (route === "stop") {
+      if (!stopTarget) return toast.info("Choose the run to stop below.");
+      if (await save({ action: "stop", id: stopTarget.id })) changeDraft("");
+      return;
+    }
+    if (route === "ask") return toast.info("Choose this task, a read-only question or a new task.");
+    const independent = route === "job";
     const taskId = task.id;
-    const requestId = !lookup && attempt.current?.prompt === prompt && attempt.current.taskId === taskId &&
+    const requestId = !lookup && attempt.current?.independent === independent && !attempt.current?.alongside && attempt.current?.prompt === prompt && attempt.current.taskId === taskId &&
       attempt.current.images?.length === images?.length && !images?.some((url,i)=>attempt.current?.images?.[i] !== url)
       ? attempt.current.requestId : crypto.randomUUID();
     if (!lookup) {
-      attempt.current = { taskId, prompt, requestId, images };
+      attempt.current = { taskId, prompt, requestId, images, independent };
       sentImages.current = onSent;
     }
     const expectedRoutes = members.map(({ id, provider, model }) => ({ id, provider, model }));
     const local = lookup || preview.local;
-    const operation = { action: "send" as const, execution:task.execution, routeRevision:task.routeRevision, images, accessRevision: local ? undefined : access?.revision, controlRevision: task.control?.revision, thread: current.id, taskId, prompt, requestId, expectedRoutes,
+    const operation = { action: "send" as const, independent: independent || undefined, execution:task.execution, routeRevision:task.routeRevision, images, accessRevision: local ? undefined : access?.revision, controlRevision: task.control?.revision, thread: current.id, taskId, prompt, requestId, expectedRoutes,
       runner, reasoning: task.reasoning, permissions: local ? restricted : { ...permissions, mac },
       expectedContext: local ? undefined : context?.version,
       expectedPersonal: !local && personal ? { model: personal.model, effort: personal.effort } : undefined };
     if (!local && agent && permissions.files === "write") {
       if (editsEnabled && defaultEdits) return submit({...operation,useDefaultEdits:true});
-      const writeApproval = { mac, taskId, cwd: data.project ?? agent.folder, prompt };
+      const destination = independent ? { ...task, id: requestId, title: "Task · " + requestId.slice(0, 8),
+        native: null, worktree: null } : task;
+      const writeApproval = { mac, taskId: destination.id, cwd: data.project ?? agent.folder, prompt };
       const number = suggestPR(prompt);
       if (!mac && number !== null && data.project && runner === "native" && !data.delegations.some(d => d.childTaskId === taskId)) {
         reviewPR({ project: data.project, number, operation: { ...operation, ...(writeGrant ? { writeGrant } : { writeApproval }) } });
         return;
       }
       if (writeGrant) return submit({ ...operation, writeGrant });
-      return setReview({ desktopId: data.personal?.desktop, operation: { ...operation, writeApproval }, task, route: preview.labels[0] });
+      return setReview({ desktopId: data.personal?.desktop, operation: { ...operation, writeApproval }, task: destination,
+        route: independent ? previewRoutes(members, prompt, "auto", data.settings.cliOnly, permissions,
+          personal ?? undefined, runner).labels[0] : preview.labels[0] });
     }
     await submit(operation, lookup);
   }
-  const here = active.some(t => t.taskId === task.id);
+  const parent = data.turns.find(t => t.taskId === task.id)?.parentTask;
   const others = active.filter(t => t.status === "running" && t.taskId !== task.id && data.tasks.some(k => k.id === t.taskId));
-  const parallel = agent && !helpers.has(task.id) && !activity && (here || others.length > 0) &&
+  const parallel = agent && !helpers.has(task.id) && !activity && (here || parent || others.length > 0) &&
     <div className="flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
+      {parent && !others.some(t => t.taskId === parent) && data.tasks.some(k => k.id === parent && !k.archived) &&
+        <Button type="button" variant="link" size="xs" onClick={() => choose(parent)}>Return to original task</Button>}
       {others.map(t => <button key={t.id} type="button" disabled={busy} onClick={() => choose(t.taskId)}
         className="block w-full truncate py-1 text-left hover:underline">
         Running · {data.tasks.find(k => k.id === t.taskId)?.title} · {t.activity.trim().split("\n").at(-1)?.replace(/^\d\d:\d\d:\d\d UTC\s+/, "") || "Starting…"}
       </button>)}
       {here && <>
-        <span>Follow-ups wait here. Separate tasks can run together when capacity and access allow.</span>
+        {draft.trim() && !preview.local && !context && !data.delegations.some(d => d.childTaskId === task.id) &&
+          <Button type="button" size="sm" variant="outline" disabled={busy || unavailable || !canSend(task)}
+            title="Send text only in a separate read-only task with a snapshot of this checkpoint. Uses the profile model and isolated settings."
+            onClick={() => void askAlongside()}>Ask alongside · read only</Button>}
+        {intent === "stop" && !stopTarget && pendingHere.map(turn =>
+          <Button key={turn.id} type="button" variant="outline" size="sm" disabled={busy || !canSend(task)}
+            onClick={async () => {
+              if (await save({ action: "stop", id: turn.id })) changeDraft("");
+            }}>Stop {turn.status === "running" ? "active" : "queued"} run · {turn.prompt.slice(0, 28)}</Button>)}
+        {["ask", "job", "question"].includes(intent) &&
+          <Button type="button" variant="outline" size="sm" disabled={busy || unavailable || !canSend(task)}
+            onClick={() => void send(false, undefined, undefined, true)}>Queue here</Button>}
+        <span>{({
+          question: "Send asks separately with read-only access.",
+          job: "Send starts a separate task when capacity and access allow.",
+          correction: "This correction will queue here. The current run will continue unchanged.",
+          ask: "Which task should handle this? Choose an option.",
+          stop: stopTarget ? "Send stops the " + (stopTarget.status === "running" ? "active" : "queued") + " run here." : "Select a run to stop. Other runs will continue.",
+          follow: "Follow-ups wait here. Separate tasks can run together when capacity and access allow.",
+        })[intent]}</span>
         <Button type="button" size="sm" variant="ghost" disabled={busy || unavailable || !canSend(task)}
           onClick={() => {
             const title = "Task " + (data.tasks.length + 1) + " · " + new Date().toLocaleTimeString();
@@ -805,7 +860,7 @@ function Conversation({ card, updated, refreshCard, embedded, history, terminal,
               void save({action:"disconnectRepository",project:data.project!,repositoryId:repository.id});
           }}>{repository.revoked ? "Disconnected" : "Disconnect"} {repository.name}</DropdownMenuItem>}
           <DropdownMenuItem onSelect={() => edit("profile", jump)}><Settings2 />Profile</DropdownMenuItem>
-          <DropdownMenuItem onSelect={() => edit("memory", jump)}><BookOpen />Memory</DropdownMenuItem>
+          <DropdownMenuItem onSelect={() => edit("memory", jump)}><BookOpen />Memory{data.suggestions?.length ? " · " + data.suggestions.length + " to review" : ""}</DropdownMenuItem>
           {!secondary && <DropdownMenuItem onSelect={() => edit("routine", jump)}>
             <CalendarClock />Routine{agent.nextRun && <span className="size-1.5 rounded-full bg-chart-2" />}
           </DropdownMenuItem>}
@@ -1101,12 +1156,13 @@ export function Residents({ cards, updated, embedded, shared, roster = [], refre
     setBusy(true);
     try {
       const scoped = data?.project && [
-        "send", "retry", "newTask", "checkpoint", "reasoning", "resetNative", "remember", "editFact", "forget", "rate",
+        "send", "retry", "newTask", "checkpoint", "reasoning", "resetNative", "remember", "editFact", "forget", "acceptMemory", "dismissMemory", "shareMemory", "rate",
       ].includes(operation.action) ? { ...operation, project: data.project } : operation;
       const result = await request<{ id: string }>(thread, scoped);
       if (operation.action === "chat") { select(result.id, undefined, operation.project); refreshRoster?.(); }
       if (operation.action === "create" || operation.action === "group") select(result.id, undefined, operation.action==="create" && shared ? operation.profile.folder : undefined);
       if (["organizeTask", "newTask", "checkpoint", "send", "retry", "coordinate", "chooseHost", "handoff", "disconnectRepository"].includes(operation.action)) refreshRoster?.();
+      if (operation.action === "send" && (operation.alongside || operation.independent) && data) choose(data.tasks[0].id, result.id);
       if (operation.action === "newTask") { onCreated?.(result.id); choose(operation.generalId, result.id); }
       if (operation.action === "settings") {
         configure(false);

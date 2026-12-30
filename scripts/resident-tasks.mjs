@@ -1,3 +1,4 @@
+import { sharedFacts, memoryCommand, checkSummary, checkMemory, reviseMemory, suppressMemory, recall, setAudience } from "./resident-memory.mjs";
 import { routingContext } from "./resident-routing.mjs";
 import { randomUUID } from "node:crypto";
 
@@ -66,9 +67,17 @@ export function tasksFor(db, thread, project) {
 
 // The source turn is immutable, so a correction cannot change a fact's scope.
 export function factsFor(db, thread, project) {
-  return db.prepare(`SELECT f.id,t.thread,f.sourceTurnId,f.text,f.revision
-    FROM facts f JOIN turns t ON t.id=f.sourceTurnId JOIN tasks k ON k.id=t.taskId
-    WHERE t.thread=? AND t.agent=t.thread AND k.project=? ORDER BY f.rowid`).all(thread,project);
+  // Start with indexed project tasks. A facts-first scan for rowid order
+  // otherwise visits every other project on each chat refresh.
+  return db.prepare(`SELECT f.id,s.fact IS NOT NULL AS summary,t.thread,f.sourceTurnId,f.text,f.revision,g.audience,t.createdAt,g.updated
+    FROM tasks k CROSS JOIN turns t ON t.taskId=k.id CROSS JOIN facts f ON f.sourceTurnId=t.id
+    LEFT JOIN completion_summaries s ON s.fact=f.id LEFT JOIN memory_grants g ON g.fact=f.id
+    WHERE k.thread=? AND t.thread=k.thread AND t.agent=t.thread AND k.project=? ORDER BY f.rowid`).all(thread,project);
+}
+
+export function localMemoryAnswer(db,thread,project,id,prompt) {
+  const facts=/^\/tasks$/i.test(prompt) ? [] : factsFor(db,thread,project);
+  return memoryCommand(db,thread,project,id,prompt,facts);
 }
 
 export function taskForSend(db, thread, taskId, requested) {
@@ -97,7 +106,16 @@ export function taskContext(db, turn) {
   if (!task) return;
   task.latestAnswer = task.latestTurnId
     ? db.prepare("SELECT substr(answer,1,1500) AS excerpt FROM turns WHERE id=?").get(task.latestTurnId).excerpt : "";
-  return {task, facts:turn.thread===turn.agent ? factsFor(db,turn.thread,project) : []};
+  if (turn.thread!==turn.agent) return {task,facts:[]};
+  const facts=factsFor(db,turn.thread,project);
+  if (turn.source!=="user" || db.prepare("SELECT 1 FROM delegations WHERE childTaskId=?").get(turn.taskId)) {
+    const lead=turn.source==="user" && db.prepare(`SELECT k.thread FROM forge_assignments a
+      JOIN tasks k ON k.id=a.parentTaskId WHERE a.childTaskId=? AND k.project=?`).get(turn.taskId,project);
+    const approved=lead ? sharedFacts(db,turn.agent,project,lead.thread) : [];
+    return {task,facts:recall(db,[...facts.filter(f=>!f.summary),...approved],turn.prompt).map(r=>r.fact)};
+  }
+  const shared=sharedFacts(db,turn.thread,project);
+  return {task,facts:recall(db,[...facts,...shared],turn.prompt).map(r=>r.fact)};
 }
 
 // A generated helper name can contain a private brief. Only a deliberately
@@ -144,7 +162,7 @@ function organizeTask(db,body,field,thread,project) {
   return id;
 }
 
-export function changeTask(db, body, field) {
+export function changeTask(db, body, field, newId) {
   const thread = field(body.thread,"thread",64,true);
   const project = projectFor(db,thread,body.project);
   if (body.action === "organizeTask") return organizeTask(db,body,field,thread,project);
@@ -161,7 +179,7 @@ export function changeTask(db, body, field) {
     const title = field(body.title,"title",80,true);
     const objective = field(body.objective ?? "","objective",2000);
     const creating = body.action === "newTask";
-    const id = creating ? randomUUID() : field(body.id,"task",64,true);
+    const id = creating ? (newId ?? randomUUID()) : field(body.id,"task",64,true);
     uniqueTitle(db,thread,project,title,id);
     if (creating) {
       if (body.generalId !== undefined && body.generalId !== taskForSend(db,thread,undefined,body.project)) {
@@ -181,14 +199,35 @@ export function changeTask(db, body, field) {
   }
 
   const facts = factsFor(db,thread,project);
-  if (body.action === "remember") {
+  if (body.action==="dismissMemory" || body.action==="acceptMemory") {
+    const source=field(body.sourceTurnId,"source",64,true);
+    const candidate=db.prepare("SELECT c.text FROM memory_candidates c JOIN turns t ON t.id=c.source JOIN tasks k ON t.taskId=k.id WHERE c.source=? AND t.thread=? AND t.agent=t.thread AND k.project=?").get(source,thread,project);
+    if (!candidate?.text) throw Error("Suggestion unavailable. Reopen Memory.");
+    suppressMemory(db,thread,project,candidate.text);
+    if (body.action==="dismissMemory") return source;
+  }
+  if (body.action === "remember" || body.action==="acceptMemory") {
     const source = field(body.sourceTurnId,"source",64,true);
     const text = field(body.text,"fact",500,true);
     if (!db.prepare(`SELECT 1 FROM turns t JOIN tasks k ON k.id=t.taskId WHERE t.id=? AND t.thread=?
       AND t.agent=t.thread AND t.status='completed' AND t.local=0 AND k.project=?`).get(source,thread,project)) {
       throw new Error("Select a completed direct reply in this project.");
     }
-    if (facts.length >= 16) throw new Error("Keep up to 16 facts per agent and project. Delete one first.");
+    if (body.action==="remember" && body.summary===true) {
+      checkSummary(text);
+      if (!db.prepare(`SELECT 1 FROM turns WHERE id=? AND source='user'
+          AND NOT EXISTS(SELECT 1 FROM delegations WHERE childTaskId=turns.taskId)`).get(source))
+        throw Error("Select a direct user conversation.");
+      if (facts.length>=128) throw Error("Delete a project fact before saving another.");
+      const id=randomUUID();
+      db.prepare("INSERT INTO facts(id,sourceTurnId,text) VALUES(?,?,?)").run(id,source,text);
+      db.prepare("INSERT INTO completion_summaries VALUES(?)").run(id);
+      return id;
+    }
+    checkMemory(text);
+    suppressMemory(db,thread,project,text);
+    db.prepare("UPDATE memory_candidates SET text=NULL WHERE source=?").run(source);
+    if (facts.length >= 128) throw new Error("Keep up to 128 facts per agent and project. Delete one first.");
     const id = randomUUID();
     db.prepare("INSERT INTO facts(id,sourceTurnId,text) VALUES(?,?,?)").run(id,source,text);
     return id;
@@ -197,9 +236,12 @@ export function changeTask(db, body, field) {
   if (!facts.some(f=>f.id===id && f.revision===body.revision)) {
     throw new Error("Fact changed or unavailable. Reopen Memory and try again.");
   }
-  if (body.action === "forget") db.prepare("DELETE FROM facts WHERE id=?").run(id);
-  else if (body.action === "editFact") {
-    db.prepare("UPDATE facts SET text=?,revision=revision+1 WHERE id=?").run(field(body.text,"fact",500,true),id);
-  } else throw new Error("Unknown action.");
+  if (body.action==="shareMemory") {
+    setAudience(db,facts.find(f=>f.id===id),body.audience,project,Date.now());
+    return id;
+  }
+  if (!["forget","editFact"].includes(body.action)) throw new Error("Unknown action.");
+  reviseMemory(db,thread,project,facts.find(f=>f.id===id),
+    body.action==="forget" ? undefined : field(body.text,"fact",500,true));
   return id;
 }

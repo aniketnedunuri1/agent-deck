@@ -52,7 +52,7 @@ On local **Native session** tasks, Codex can use `update_task_checkpoint` after 
 
 The worker accepts one update to progress, evidence, pending decisions or next actions for the current task. Only nonempty fields supplied by the agent change. The agent cannot choose another task, rewrite the objective, grant permission or save a project fact this way. A failed, canceled or interrupted run saves no update. A concurrent manual edit or reasoning change takes priority. Treat checkpoint content as unverified context.
 
-Choose **Remember** under a direct reply to save a project fact. Review or replace the suggested excerpt first. Open **Memory → Project facts** to correct a fact, delete it or visit its original reply, even in another task. Each agent can keep 16 facts of up to 500 characters each per project. A correction retains the original source. Deleting the fact removes it from future saved context. It leaves the original messages, earlier answers and already running calls intact. The same text may still appear in recent history or a checkpoint.
+Choose **Remember** under a direct reply to save a project fact. Review or replace the suggested excerpt first. Open **Memory → Project facts** to correct a fact, delete it or visit its original reply, even in another task. Each agent can keep 128 facts of up to 500 characters each per project. Up to 16 ranked facts enter a run. See [memory and side questions](MEMORY.md) for sharing and retrieval. A correction retains the original source. Deleting the fact removes it from future saved context. It leaves the original messages, earlier answers and already running calls intact. The same text may still appear in recent history or a checkpoint.
 
 ## Folder access and automatic verification
 
@@ -285,14 +285,14 @@ The compatible endpoint is a host setting shared by all agents that use this ada
 | --- | --- | --- |
 | Agent instructions | Included | Included |
 | Saved memory notes | Primary project only | Omitted |
-| Saved facts with source IDs | This agent and project, across tasks | Omitted |
+| Saved facts with source IDs | This agent and project, plus explicitly shared facts on eligible direct turns | Omitted |
 | Checkpoint | Selected task, or General for routines | Shared room task only |
 | Conversation history | Recent completed turns from this task | Recent completed turns from this room task, including other members’ replies |
 | Workspace access | Depends on provider and task. Routines remain read-only. | Read-only CLI or chat only |
 
 Each Fresh CLI invocation receives the checkpoint and up to 30 completed turns from the same task. The adapter fits them into 32,000 characters of history, trimming individual past prompts to 4,000 characters and replies to 8,000. The full conversation remains on disk. Checkpoints and facts have separate limits and remain available when the original messages fall outside the history window. Switching models keeps this context. Native session history is handled separately as described above.
 
-Review instructions, workspaces and the providers used by every member before creating a group. Information already in a room can reach the next member’s model. Editing notes does not erase prior answers. The worker reads saved context at launch. Project facts are saved only when you choose **Remember**.
+Review instructions, workspaces and the providers used by every member before creating a group. Information already in a room can reach the next member’s model. Editing notes does not erase prior answers. The worker reads saved context at launch. Use **Remember**, **Save privately**, `/remember`, or a standalone “Remember that …” message. Review inferred suggestions in **Agent settings → Memory**.
 
 ## Automatic startup
 
@@ -335,7 +335,7 @@ On the local host, use a direct task owned by **Commando**. Select the same appr
 If **Set up Forge** appears, choose an existing shared project or use **Add project** to approve the exact folder for the other agent. No access is granted by the setup dialog.
 
 1. Choose **Draft Forge request** in Chat. This adds text to the composer. Describe the scope and send when ready. Commando proposes one fenced `forge-brief` block. If the reply lacks a single complete block, ask for a revised proposal.
-2. Choose **Review Forge brief** on the latest completed reply. Remove sensitive details and check the project, exact text, runtime, model, effort and access. Cancel to leave the proposal unsent. **Approve and assign to Forge** creates one new session and consumes provider quota when it runs. Only the edited brief crosses from Commando. Forge uses its own instructions and project context. Writes, including deletions, stay in Forge’s isolated worktree. Applying a patch and delivery still require separate review.
+2. Choose **Review Forge brief** on the latest completed reply. Remove sensitive details and check the project, exact text, runtime, model, effort and access. Cancel to leave the proposal unsent. **Approve and assign to Forge** creates one new session and consumes provider quota when it runs. Forge receives the edited brief and project facts Commando explicitly shared with that Forge. Forge uses its own instructions and project context. Writes, including deletions, stay in Forge’s isolated worktree. Applying a patch and delivery still require separate review.
 3. On desktop or mobile, choose the **Forge** status in Commando’s chat to open or stop the assignment. **Task status** reads its state locally. **Forge result → Open full result** jumps to the linked reply, even after later Forge messages. **Parent task** returns to the proposal. The preview is for the operator. No answer enters Commando’s model context or checkpoint automatically.
 4. A stopped or interrupted assignment keeps its slot for that task. Inspect Forge’s session and retained changes before retrying the latest attempt there. Repeated submissions and restarts cannot create another assignment. Revoking either project stops pending work. A replacement write grant cannot revive the old assignment. Use a new Commando task for a different brief.
 
@@ -417,7 +417,7 @@ Check that the sidebar reports **Outbound worker** and **Worker online**, that a
 
 ![Direct messages, ordered group replies and interval routines flow through the worker queue to completed, failed or stopped attempts](lifecycle.png)
 
-Up to ten independent read-only turns can run together, even in a shared cloud checkout. While a direct request runs, choose **New parallel task** or **Move draft to new task**, check the host and permissions, then send. Each task has its own conversation. Normal follow-ups wait for the current task. Click a running task above the composer to return to it.
+Up to ten independent read-only turns can run together, even in a shared cloud checkout. While a direct request runs, choose **New parallel task** or **Move draft to new task**, check the host and permissions, then send. Each task has its own conversation. For a text question, choose **Ask alongside · read only** to send a separate question with a dated checkpoint snapshot. Normal follow-ups wait for the current task. Click a running task above the composer to return to it.
 
 Direct read-only tasks can overlap on one agent. Native sessions can also edit separate task worktrees concurrently. Shared project edits wait for exclusive access unless the worker has isolated repository checkouts. Groups, generic helpers and routines retain their ordering rules. A paused, capped or quota-limited member can hold later room replies until its turn runs or you stop it. Approved local Codex edits run in task-specific worktrees within the same host limits.
 

@@ -122,6 +122,9 @@ export type Task = Binding & {
   latestTurnId: string | null;
 };
 export type Fact = {
+  summary?: number;
+  audience?: string | null;
+  createdAt?: number;
   id: string;
   thread: string;
   sourceTurnId: string;
@@ -158,6 +161,13 @@ export type Turn = {
   effort: string;
   reason: string;
   local: number;
+  parentTask?: string | null;
+  totalMs?: number | null;
+  queueMs?: number | null;
+  setupMs?: number | null;
+  answerReadyMs?: number | null;
+  firstAnswerMs?: number | null;
+  firstActivityMs?: number | null;
   durationMs: number | null;
   inputTokens: number | null;
   outputTokens: number | null;
@@ -195,6 +205,8 @@ export type Snapshot = Routing & {
   rooms: Room[];
   tasks: Task[];
   facts: Fact[];
+  suggestions?: { sourceTurnId: string; text: string; createdAt: number }[];
+  inherited?: { summary?: number; id: string; text: string; audience: string; updated: number }[];
   turns: Turn[];
   online: boolean;
   expected: boolean;
@@ -228,14 +240,16 @@ export type Action =
   | { action: "resetNative"; controlRevision?: number; thread: string; taskId: string; revision: number }
   | ({ action: "reasoning" } & Pick<Task, "id" | "thread" | "reasoning" | "revision">)
   | ({ action: "rate" } & Pick<Turn, "id" | "rating">)
-  | ({ action: "remember" } & Pick<Fact, "thread" | "sourceTurnId" | "text">)
+  | ({ action: "shareMemory"; audience: string } & Pick<Fact, "thread" | "id" | "revision">)
+  | ({ action: "dismissMemory" } & Pick<Fact, "thread" | "sourceTurnId">)
+  | ({ action: "remember" | "acceptMemory"; summary?: boolean } & Pick<Fact, "thread" | "sourceTurnId" | "text">)
   | ({ action: "editFact" } & Omit<Fact, "sourceTurnId">)
   | ({ action: "forget" } & Pick<Fact, "thread" | "id" | "revision">)
   | { action: "assignForge"; controlRevision?: number; thread: string; taskId: string; project: string;
       sourceTurnId: string; prompt: string; requestId: string; route: ForgeRoute }
   | { action: "delegate"; controlRevision?: number; thread: string; taskId: string; prompt: string; requestId: string;
       expectedRoutes: Pick<Resident, "id" | "provider" | "model">[] }
-  | { action: "send"; execution?: Execution; routeRevision?: number; useDefaultEdits?: boolean; images?: string[]; accessRevision?: number; prApproval?: PRUpdate; controlRevision?: number; thread: string; taskId: string; prompt: string; requestId: string;
+  | { action: "send"; alongside?: boolean; independent?: boolean; execution?: Execution; routeRevision?: number; useDefaultEdits?: boolean; images?: string[]; accessRevision?: number; prApproval?: PRUpdate; controlRevision?: number; thread: string; taskId: string; prompt: string; requestId: string;
       runner: Runner; permissions: Permissions; expectedContext?: string; expectedPersonal?: Pick<Personal, "model" | "effort">; writeGrant?: string; writeApproval?: WriteApproval;
       expectedRoutes: Pick<Resident, "id" | "provider" | "model">[]; reasoning: Reasoning }
   | { action: "retry"; accessRevision?: number; controlRevision?: number; id: string; runner: Runner; permissions: Permissions; writeGrant?: string; writeApproval?: WriteApproval }

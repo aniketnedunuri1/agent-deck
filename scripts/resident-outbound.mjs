@@ -7,7 +7,9 @@ import { checkout, observeCheckout } from "./resident-git.mjs";
 import { verifyPermissions } from "./resident-permissions.mjs";
 // Supervised private-host runner. Only the web service opens the queue.
 import { randomUUID } from "node:crypto";
-import { realpathSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { mkdtempSync, rmSync, realpathSync, statSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { runTurn as provider } from "./resident-provider.mjs";
@@ -60,6 +62,16 @@ export async function runOutbound({
   const config = configuration(env);
   async function dispatch(input) {
     const {turn,agent,signal}=input;
+    if (turn.snapshotOnly) {
+      if (!config.root || turn.repository || turn.permissions?.files!=="read") throw Error("Invalid snapshot request.");
+      const folder=mkdtempSync(join(tmpdir(),"deck-question-"));
+      try {
+        input.verifyLaunch();
+        input.onActivity("Answering from the snapshot while project files are being edited");
+        return await runTurn({...input,agent:{...agent,folder},
+          preparation:["Snapshot only. Project files are unavailable while edits run."]});
+      } finally { rmSync(folder,{recursive:true,force:true}); }
+    }
     if (!turn.repository) return runTurn(input);
     input.onActivity("Checking repository authorization");
     const task=await checkout(turn.repository,turn.workspaceId ?? turn.taskId,{env,signal,requireExisting:turn.requireExisting});
@@ -87,7 +99,7 @@ export async function runOutbound({
     return (op.stage==="deliver" ? publish : runHandoff)(op,{env,signal,check});
   }
   return pollQueue({config,runTurn:dispatch,operation,fetch,availableMemory,signal,now,tickMs,
-    check:work=>checkWork(work,config),details:()=>({repositories:!!env.DECK_GIT_ROOT,workspace:config.workspace,projectsRoot:config.root})});
+    check:work=>checkWork(work,config),details:()=>({snapshotQuestions:true,repositories:!!env.DECK_GIT_ROOT,workspace:config.workspace,projectsRoot:config.root})});
 }
 
 export async function pollQueue({config,runTurn,fetch,availableMemory,signal,now,tickMs,check,details,operation}) {

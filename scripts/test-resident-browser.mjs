@@ -250,22 +250,79 @@ try {
     const running={...turn,status:"running",error:"",answer:"",verification:null,
       activity:"12:00:00 UTC  Reading files",trace:"12:00:00 UTC  Codex  Checking the routing rules."};
     const tasks=[task];
+    let asked=false, independent=false, stopped=false;
     await page.route("**/api/residents*",route=>{
       const req=route.request();
       if (req.method()==="POST") {
         const op=req.postDataJSON();
+        if (op.action==="stop") {
+          assert.equal(op.id,running.id);
+          stopped=true;
+          return route.fulfill({json:{id:agent.id}});
+        }
+        if (op.action==="send") {
+          if (op.independent) {
+            assert.equal(op.taskId,task.id);
+            assert.equal(op.writeApproval.taskId,op.requestId);
+            assert.equal(op.writeApproval.prompt,"Fix the docs too");
+            independent=true;
+            tasks.push({...task,title:"Docs",id:op.requestId});
+            return route.fulfill({json:{id:op.requestId}});
+          }
+          assert.equal(op.alongside,true);
+          assert.equal(op.runner,"exec");
+          assert.equal(op.permissions.files,"read");
+          assert.equal(op.permissions.mac,undefined);
+          asked=true;
+          tasks.push({...task,title:"Read-only question",id:"question"});
+          return route.fulfill({json:{id:"question"}});
+        }
         assert.equal(op.action,"newTask");
         tasks.push({...task,title:op.title,id:"parallel"});
         return route.fulfill({json:{id:"parallel"}});
       }
       if (new URL(req.url()).searchParams.has("view")) return route.fallback();
-      return route.fulfill({json:{...data,turns:[running],tasks}});
+      return route.fulfill({json:{...data,turns:[running],tasks,
+        facts:[{id:"fact",thread:agent.id,text:"Use the release checklist",sourceTurnId:turn.id,revision:0}],
+        suggestions:[{sourceTurnId:turn.id,text:"I prefer concise replies."}]}});
     });
     await page.getByText("Checking the routing rules.",{exact:true}).waitFor();
+    await button("Agent settings").click();
+    await page.getByRole("menuitem",{name:/Memory/}).click();
+    await button("Save privately").waitFor();
+    await button("Audience").click();
+    await button("Apply audience").waitFor();
+    await page.keyboard.press("Escape");
     await button("Move draft to new task").click();
     await page.getByRole("button",{name:/Running · General · Reading files/}).waitFor();
     assert.match(await page.getByLabel("Message",{exact:true}).inputValue(),/fix/);
     assert.equal(tasks.length,2);
+    await page.getByRole("button",{name:/Running · General · Reading files/}).click();
+    await page.getByLabel("Message",{exact:true}).fill("What is our test command?");
+    const message=page.getByLabel("Message",{exact:true});
+    await message.fill("What about that?");
+    await page.getByText(/Which task should handle/).waitFor();
+    await message.press("Enter");
+    assert.equal(await message.inputValue(),"What about that?");
+    await message.fill("Stop");
+    await page.getByText("Send stops the active run here.").waitFor();
+    await message.press("Enter");
+    await page.waitForFunction(()=>document.querySelector('textarea[aria-label="Message"]')?.value==="");
+    assert.ok(stopped);
+    await message.fill("Use staging instead");
+    await page.getByText(/correction will queue/).waitFor();
+    await message.fill("Fix the docs too");
+    await button("Send message").click();
+    const approval=page.getByRole("dialog",{name:/Review workspace write|Use Mac access/});
+    await approval.getByText(/Task · /).waitFor();
+    await approval.getByRole("button",{name:/Approve and run|Allow once/}).click();
+    await page.getByRole("button",{name:/Running · General · Reading files/}).click();
+    assert.ok(independent);
+    await message.fill("What is our test command?");
+    await button("Ask alongside · read only").waitFor();
+    await message.press("Enter");
+    await page.getByRole("button",{name:/Running · General · Reading files/}).waitFor();
+    assert.ok(asked);
     assert.deepEqual(errors,[]);
     console.log("Forge chat and folder controls passed at",width);
     await page.close();

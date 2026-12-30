@@ -829,3 +829,28 @@ test("desktop configuration changes block launch",async t=>{
   assert.equal(f.calls("turn/start").length,0);
   assert.equal(f.latest().status,"failed");
 });
+
+test("first answer timing ignores commentary, whitespace and unrelated deltas",async t=>{
+  const {root,mode,send,run,latest}=await fixture(t);
+  mode({mode:"answerTiming"});
+  send("Measure the response");
+  let first;
+  await run(async until=>{
+    await until(()=>latest().activity.includes("Inspecting workspace"));
+    assert.equal(latest().firstAnswerMs,null);
+    writeFileSync(join(root,"release-delta"),"");
+    await until(()=>latest().firstAnswerMs!=null);
+    first=latest().firstAnswerMs;
+    assert.ok(first>=latest().firstActivityMs);
+    assert.equal(latest().status,"running");
+    writeFileSync(join(root,"release-completion"),"");
+  });
+  assert.equal(latest().firstAnswerMs,first);
+  assert.ok(latest().totalMs>=latest().answerReadyMs && latest().answerReadyMs>=first);
+  assert.equal(latest().answer,"Simulated response");
+  mode({});
+  send("No streamed text");
+  await run();
+  assert.equal(latest().firstAnswerMs,null);
+  assert.ok(latest().answerReadyMs!=null && latest().totalMs>=latest().answerReadyMs);
+});

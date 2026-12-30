@@ -2,6 +2,10 @@
 // Saved text never becomes a command, status lookup or approval.
 export const teamRequest = "Propose a read-only team plan. Do not start work or delegate.";
 
+export function memoryRequest(text) {
+  return /^(?:\/(?:remember|recall|correct|forget)(?:\s|$)|\/tasks$|(?:please )?remember that [^?\n]+$)/i.test(text.trim());
+}
+
 export function isContinuation(prompt) {
   return /^(?:yes[, ]+|ok(?:ay)?[, ]+|please )?(?:do (?:it|that)|go ahead|go for it|proceed|continue|keep going|carry on|implement (?:it|that|the plan)|apply (?:it|that|the patch)|fix it|yes)(?:,? please)?[.!]*$/i.test(prompt.trim());
 }
@@ -37,13 +41,16 @@ function greeting(text, name) {
   return !!match && (!addressee || addressee === "there" || addressee === name?.toLowerCase());
 }
 
-export function routePrompt({ name, provider, permissions }, prompt, reasoning = "auto", context) {
+export function routePrompt({ name, provider, permissions }, prompt, reasoning = "auto", context, allowMemory = true) {
   const text = prompt.trim();
   const result = (reason, effort = "") => ({ reason, effort, local: false });
   const block = blocked => ({ ...result(blocked), blocked });
   if (/^\/status$/i.test(text) || (reasoning === "auto" &&
       /^(?:status(?: update)?|task status|what(?:['’]s| is) (?:(?:the|my|our) )?(?:current )?(?:task )?status|where did we leave off)[?.!]*$/i.test(text))) {
     return { reason: "Saved checkpoint · no model call", effort: "", local: true };
+  }
+  if (allowMemory && memoryRequest(text)) {
+    return {reason:"Local memory and tasks · no model call",effort:"",local:true};
   }
   const action = text.replace(/^(?:(?:can|could|would) you |please )+/i, "");
   const follow = isContinuation(text);
@@ -92,4 +99,25 @@ export function suggestPR(prompt) {
   if (!targets.length) return skill || /\bexisting (?:pr|pull request)\b/i.test(text) ? 0 : null;
   const number=Number(targets[0][1]);
   return targets.length===1 && Number.isSafeInteger(number) && number>0 ? number : null;
+}
+
+// Only classify a fresh text draft while its direct task is busy.
+// The server still validates the destination and every requested capability.
+export function conversationIntent(prompt) {
+  const text=prompt.trim().replace(/^please\s+/i,"");
+  if (!text || text.startsWith("/") || memoryRequest(prompt) || isContinuation(prompt)) return "follow";
+  if (/^(stop|cancel|interrupt)( (this|the|current)( current)? (task|run|job))?( please)?[.!]*$/i.test(text)) return "stop";
+  if (/^(actually|correction|instead|no|change that|don't|do not)\b/i.test(text) || /\binstead[.!]*$/i.test(text)) return "correction";
+  const separate=/^(also|separately|in parallel|meanwhile|another task|new task)\b|(?:\btoo|\bas well|\bin parallel)[.!]*$/i.test(text);
+  const reference=/\b(it|that|this|those|these|them|same|above|there)\b/i.test(text);
+  if (separate) {
+    const action=text.replace(/^(?:also|separately|in parallel|meanwhile|another task|new task)[:,]?\s*/i,"");
+    return !reference && !/[?\n]/.test(text) &&
+      /^(?:please )?(fix|review|check|test|update|add|build|debug|investigate|write|create|implement|audit|analyze|compare|refactor|research|summarize|draft|run)\s+\S/i.test(action) ? "job" : "ask";
+  }
+  if (/^(what|when|where|who|why|which|how|is|are|does|did|do|can|could|would)\b/i.test(text) && text.includes("?")) {
+    if (reference || !/^[^?\n]+\?$/.test(text) || /^(can|could|would) you\b|\b(fix|edit|update|change|delete|remove|install|run|create|write|add|implement)\b/i.test(text)) return "ask";
+    return "question";
+  }
+  return "follow";
 }

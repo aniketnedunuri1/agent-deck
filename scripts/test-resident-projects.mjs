@@ -58,9 +58,9 @@ async function fixture(t,{write=false,dailyLimit=null,readRepo=false}={}) {
   const add=folder=>mutate({action:"addProject",thread,folder});
   const revoke=folder=>mutate({action:"revokeProject",thread,folder});
   const reset=project=>mutate({action:"resetNative",thread,project,taskId:task(project).id,revision:task(project).native.revision});
-  const run=async during=>{
+  const run=async (during,provider=runTurn)=>{
     const stop=new AbortController();
-    const worker=runWorker(runTurn,{signal:stop.signal,tickMs:10,availableMemory:()=>2**32});
+    const worker=runWorker(provider,{signal:stop.signal,tickMs:10,availableMemory:()=>2**32});
     const until=async condition=>{
       const deadline=Date.now()+18000;
       while (!condition()) {
@@ -789,4 +789,79 @@ test("a legacy trusted thread cannot resume after the folder-only transition",as
   assert.match(last(a).error,/checkpoint/);
   assert.equal(calls("thread/resume").length,0);
   assert.equal(calls("turn/start").length,1);
+});
+
+test("agent preferences cross projects only with consent, and losing source access hides them",async t=>{
+  const {a,b,thread,mutate,add,revoke,state,send}=await fixture(t);
+  add(b);
+  send(b,"/remember Prefer terse release summaries");
+  const {id,revision}=state(b).facts[0];
+  assert.deepEqual(state(a).inherited,[]);
+  mutate({action:"shareMemory",project:b,thread,id,revision,audience:"agent"});
+  assert.equal(state(a).inherited[0].text,"Prefer terse release summaries");
+  send(a,"/recall release");
+  assert.match(state(a).turns.at(-1).answer,/terse release/);
+  revoke(b);
+  assert.deepEqual(state(a).inherited,[]);
+  send(a,"/recall release");
+  assert.equal(state(a).turns.at(-1).answer,"No matching memories.");
+});
+
+test("a Native worktree write keeps running during an isolated side question",async t=>{
+  const {a,send,state,mutate,run,last}=await fixture(t,{write:true});
+  send(a,"[fixture:write alpha] [fixture:hold]");
+  await run(async until=>{
+    await until(()=>last(a).activity.includes("Inspecting workspace"));
+    send(a,"What is our build command?",{alongside:true,permissions:restricted,writeApproval:undefined});
+    await until(()=>last(a).status==="completed" || last(a).status==="failed");
+    assert.equal(last(a).answer,"Separate read",last(a).error);
+    assert.equal(state(a).turns[0].status,"running");
+    mutate({action:"stop",id:state(a).turns[0].id});
+    await until(()=>!state().capacity.running);
+  },input=>{
+    if (input.turn.runner==="native") return runTurn(input);
+    assert.deepEqual(input.turn.permissions,restricted);
+    assert.equal(input.agent.folder,a);
+    assert.equal(input.readCheckout,true);
+    return "Separate read";
+  });
+});
+
+test("independent jobs need their own approval and run beside a held Native write",async t=>{
+  const {a,send,state,mutate,run,last,task}=await fixture(t,{write:true});
+  send(a,"[fixture:write alpha] [fixture:hold]");
+  await run(async until=>{
+    await until(()=>last(a).activity.includes("Inspecting workspace"));
+    const requestId=randomUUID(),prompt="Fix the docs too [fixture:write beta]";
+    const options={independent:true,requestId};
+    assert.throws(()=>send(a,prompt,options),/approve/);
+    assert.equal(state(a).tasks.length,1);
+    options.writeApproval={taskId:requestId,cwd:a,prompt};
+    assert.equal(send(a,prompt,options),requestId);
+    assert.equal(send(a,prompt,options),requestId);
+    assert.equal(last(a).parentTask,task(a).id);
+    await until(()=>["completed","failed"].includes(last(a).status));
+    assert.equal(last(a).status,"completed",last(a).error);
+    assert.equal(state(a).turns[0].status,"running");
+    assert.notEqual(state(a).tasks.find(k=>k.id===requestId).worktree.path,task(a).worktree.path);
+    mutate({action:"stop",id:state(a).turns[0].id});
+    await until(()=>!state().capacity.running);
+  });
+});
+
+test("stopped Native side questions keep their restricted runner across retries",async t=>{
+  const {a,send,mutate,last,run,state}=await fixture(t,{write:true});
+  send(a,"What is the build command?",{alongside:true,permissions:restricted,writeApproval:undefined});
+  for(let i=0;i<2;i++) {
+    const {id}=last(a);
+    mutate({action:"stop",id});
+    mutate({action:"retry",id,runner:"exec",permissions:restricted,project:a});
+  }
+  await run(undefined,input=>{
+    assert.equal(input.turn.runner,"exec");
+    assert.deepEqual(input.turn.permissions,restricted);
+    return "Isolated retry";
+  });
+  assert.deepEqual(state(a).turns.map(t=>t.status),["stopped","stopped","completed"]);
+  assert.equal(last(a).answer,"Isolated retry");
 });

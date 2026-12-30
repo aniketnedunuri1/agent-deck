@@ -1,3 +1,4 @@
+import { decisionAnswer, inherited, installMemory, learnPending, suggestions } from "./resident-memory.mjs";
 import { cloudForgeTarget, installCloudForge, preparePlanner, cloudAssignment, plannerInstructions, completePlanner, checkAssignment, forgeWork } from "./resident-cloud-forge.mjs";
 import { recordCheckout, checkoutView, chatDelivery, installTransfers, locked, transferView, changeTransfer, exchangeOperation, workspaceId } from "./resident-transfer.mjs";
 import { approvedRepository, repositories, connection, repositoryFor } from "./resident-repositories.mjs";
@@ -29,8 +30,8 @@ import { initWorktrees, prepareWorktree, validateWorktree, getWorktree, finishWo
 import { capture, finishCleanup, prTarget, updateExistingPR, workspaceAction } from "./resident-delivery.mjs";
 import { localLocation, lookupPull } from "./resident-location.mjs";
 import { personalSkillNames } from "./resident-skills.mjs";
-import { isContinuation, routePrompt, suggestPR, teamRequest } from "./resident-routing.mjs";
-import { changeTask, continuationContext, ensureGeneral, factsFor, installTasks, projectFor, taskContext, taskForSend, tasksFor } from "./resident-tasks.mjs";
+import { isContinuation, memoryRequest, routePrompt, suggestPR, teamRequest } from "./resident-routing.mjs";
+import { localMemoryAnswer, changeTask, continuationContext, ensureGeneral, factsFor, installTasks, projectFor, taskContext, taskForSend, tasksFor } from "./resident-tasks.mjs";
 import { authorizeSend, changeControl, dispatchable, installSessions, invalidateSessions, sessionControl, sessionRows } from "./resident-sessions.mjs";
 import { activeGrant, checkWrite, decideCommand, installApprovals, pendingCommands, rememberWrites, requestCommand, revokeWrites } from "./resident-approvals.mjs";
 export { ControlConflict } from "./resident-sessions.mjs";
@@ -187,6 +188,12 @@ function open() {
       SELECT t.taskId,max(t.createdAt) FROM turns t JOIN agents a ON a.id=t.thread
       WHERE json_extract(a.profile,'$.chat')=1 AND t.status='completed' GROUP BY t.taskId`);
   });
+  installMemory(db);
+  if (missing("turn_timing","answerReady")) transaction(db,()=>{
+    if (missing("turn_timing","answerReady")) db.exec(`
+      ALTER TABLE turn_timing ADD COLUMN firstAnswer INTEGER;
+      ALTER TABLE turn_timing ADD COLUMN answerReady INTEGER;`);
+  });
   return db;
 }
 
@@ -324,7 +331,15 @@ export function snapshot(thread,requestedProject,controller) {
         task.native = nativeState(db,task.id);
       }
       const facts = direct ? factsFor(db,thread,project) : [];
-      const turns = project ? db.prepare(`SELECT ${turnFields},${shared ? `(SELECT json_array_length(payload) FROM chat_images WHERE turnId=turns.id) AS imageCount,
+      const turns = project ? db.prepare(`SELECT ${turnFields},
+        coalesce((SELECT parent FROM side_questions WHERE task=turns.taskId),
+          (SELECT parent FROM independent_tasks WHERE task=turns.taskId)) AS parentTask,
+        (SELECT claimed-createdAt FROM turn_timing WHERE turn=turns.id) AS queueMs,
+        (SELECT launched-claimed FROM turn_timing WHERE turn=turns.id) AS setupMs,
+        (SELECT firstActivity-createdAt FROM turn_timing WHERE turn=turns.id) AS firstActivityMs,
+        (SELECT firstAnswer-createdAt FROM turn_timing WHERE turn=turns.id) AS firstAnswerMs,
+        (SELECT answerReady-createdAt FROM turn_timing WHERE turn=turns.id) AS answerReadyMs,
+        (SELECT finished-createdAt FROM turn_timing WHERE turn=turns.id) AS totalMs,${shared ? `(SELECT json_array_length(payload) FROM chat_images WHERE turnId=turns.id) AS imageCount,
         (SELECT CASE WHEN planner=turns.id THEN 'planner' ELSE 'implementation' END FROM cloud_forge
           WHERE planner=turns.id OR implementation=turns.id) AS handoff,` : ""}${!cloud && direct ? "trace,prUpdate,verification,request LIKE 'repair:%' AS repair," : ""}resolvedModel,controllerRevision,coalesce(dispatchOrder,rowid) AS sequence FROM turns WHERE thread=?
         AND taskId IN (SELECT id FROM tasks WHERE thread=? AND project=?) ORDER BY rowid`).all(thread,thread,project) : [];
@@ -365,7 +380,8 @@ export function snapshot(thread,requestedProject,controller) {
         }
         if (tasks.some(task=>task.forgeBrief)) forge=forgeRoute(db,thread,project);
       }
-      return {...(shared && {autoForge,projects:sharedCatalog(db),defaultEdits,repositories:repositories(),...routingInfo(db,now)}),forge,folderOnly,writeGrant,approvals,project:direct ? project : null,personal:cloud ? null : personalDefaults(), host:hostInfo(), delegations, settings:settings(db), agents, rooms, turns, tasks, facts, online, capacity:{...counts,memoryLimited},
+      return {...(shared && {autoForge,projects:sharedCatalog(db),defaultEdits,repositories:repositories(),...routingInfo(db,now)}),forge,folderOnly,writeGrant,approvals,project:direct ? project : null,personal:cloud ? null : personalDefaults(), host:hostInfo(), delegations, settings:settings(db), agents, rooms, turns, tasks, facts,
+        suggestions:direct ? suggestions(db,thread,project) : [], inherited:direct ? inherited(db,thread,project) : [], online, capacity:{...counts,memoryLimited},
         expected: pending(db) || process.env.DECK_MANAGED_WORKER === "1"};
     }, !(shared && enabled()));
   } finally {
@@ -638,8 +654,12 @@ function enqueue(db, thread, members, prompt, source, now, request=randomUUID(),
     }
     if (retry) checkRoute(profile,{...retry,model:retry.profileModel ?? retry.model});
     // The initial delegation link is installed immediately after enqueue.
-    const {scope,runner,assignment,access} = effective(db,profile,thread,agent,request.startsWith("delegate:") ? "helper" : source,taskId,options.permissions?.files==="write");
-    const decision = routePrompt({...profile,permissions:scope},prompt,reasoning,context);
+    const runtime = effective(db,profile,thread,agent,request.startsWith("delegate:") ? "helper" : source,taskId,options.permissions?.files==="write");
+    const side=db.prepare("SELECT 1 FROM side_attempts WHERE task=? AND request=?").get(taskId,request);
+    const {scope,runner,assignment,access} = side ? {...runtime,scope:restricted,runner:"exec"} : runtime;
+    const decision = routePrompt({...profile,permissions:scope},prompt,reasoning,context,source!=="routine");
+    if (side && decision.blocked) throw Error(decision.blocked);
+    if (side && profile.provider==="codex") Object.assign(decision,{effort:"low",reason:"Read-only side question"});
     if (retry && decision.blocked) throw Error(decision.blocked);
     const route = retry || decision;
     if (options.images !== undefined) {
@@ -647,7 +667,25 @@ function enqueue(db, thread, members, prompt, source, now, request=randomUUID(),
         thread===agent && source==="user" && options.action==="send","Attach images to a regular Codex message.");
       decodeChatImages(options.images);
     }
+    if (side && !retry && /^what did we decide about /i.test(prompt)) {
+      const answer=decisionAnswer(factsFor(db,thread,options.project),prompt);
+      if (answer) {
+        insert.run(randomUUID(),thread,taskId,agent,request,prompt,source,now,profile.provider,"",
+          "","Saved project decision",1,"completed",answer,"",null,profile.model,"exec",null,controlRevision,null,null,null);
+        return;
+      }
+    }
     if (route.local) {
+      if (source!=="routine" && memoryRequest(prompt)) {
+        check(thread===agent && source==="user" && !retry && options.action==="send" &&
+          !db.prepare("SELECT 1 FROM delegations WHERE childTaskId=?").get(taskId),"Use a direct conversation for memory commands.");
+        const id=randomUUID(), project=projectFor(db,thread,options.project);
+        insert.run(id,thread,taskId,agent,request,prompt,source,now,profile.provider,"",
+          "",route.reason,1,"completed","","",null,profile.model,"exec",null,controlRevision,null,null,null);
+        const answer=localMemoryAnswer(db,thread,project,id,prompt);
+        db.prepare("UPDATE turns SET answer=? WHERE id=?").run(answer,id);
+        return;
+      }
       // One snapshot per request, even in rooms. Never seed context or consume a run.
       insert.run(randomUUID(),thread,taskId,agent,request,prompt,source,now,profile.provider,"",
         "",route.reason,1,"completed",statusText(db,thread,taskId,options.project),"",null,profile.model,"exec",null,controlRevision,null,null,null);
@@ -872,7 +910,7 @@ function apply(db, body, now) {
       "Choose a completed provider reply.");
     return id;
   }
-  if (["reasoning","newTask","organizeTask","checkpoint","remember","editFact","forget"].includes(action)) return changeTask(db,body,field);
+  if (["reasoning","newTask","organizeTask","checkpoint","remember","editFact","forget","shareMemory","acceptMemory","dismissMemory"].includes(action)) return changeTask(db,body,field);
   if (action === "settings") {
     const {provider,model,cliOnly,maxConcurrent=ceiling(db)} = body.settings ?? {};
     check(["codex","claude"].includes(provider) && typeof cliOnly === "boolean","Invalid CLI settings.");
@@ -1054,6 +1092,62 @@ function apply(db, body, now) {
     check(typeof body.requestId === "string" && /^[\w-]{8,100}$/.test(body.requestId),"Missing or invalid request ID.");
     const room = db.prepare("SELECT members FROM rooms WHERE id=?").get(thread);
     const taskId = body.taskId===undefined ? undefined : field(body.taskId,"task",64,true);
+    if (body.independent===true) {
+      // The request UUID doubles as the proposed task ID so review can bind
+      // to this exact new task before any database changes are committed.
+      const id=body.requestId;
+      check(!room && taskId && !body.alongside && !body.images && !body.prApproval &&
+        /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(id) &&
+        !isContinuation(prompt) && !routePrompt({provider:"codex"},prompt).local &&
+        !db.prepare("SELECT 1 FROM delegations WHERE childTaskId=?").get(taskId),
+        "Start independent work from a direct task with a standalone message.");
+      taskForSend(db,thread,taskId,body.project);
+      authorizeSend(db,taskId,now,body);
+      if (shared) checkBinding(db,taskId,body);
+      const prior=db.prepare("SELECT i.parent,t.prompt FROM independent_tasks i JOIN turns t ON t.taskId=i.task AND t.request=i.task WHERE i.task=?").get(id);
+      if (prior) {
+        check(prior.parent===taskId && prior.prompt===prompt,"Request ID was already used.");
+        return id;
+      }
+      const project=projectFor(db,thread,body.project);
+      changeTask(db,{action:"newTask",thread,project,title:"Task · "+id.slice(0,8)},field,id);
+      if (shared) check(binding(db,id)?.device===binding(db,taskId).device,"Select a separate task on the same host.");
+      db.prepare("INSERT INTO independent_tasks VALUES(?,?)").run(id,taskId);
+      enqueue(db,thread,[thread],prompt,"user",now,id,id,{...body,taskId:id,project,
+        controlRevision:undefined,routeRevision:undefined,reasoning:"auto"});
+      return id;
+    }
+    if (body.alongside===true) {
+      check(!room && taskId && !body.images && !body.writeApproval && !body.writeGrant && !body.prApproval &&
+        !body.useDefaultEdits && !body.permissions?.mac && body.permissions?.files==="read" &&
+        !db.prepare("SELECT 1 FROM delegations WHERE childTaskId=?").get(taskId),
+        "Ask a text question from a direct task with read-only access.");
+      taskForSend(db,thread,taskId,body.project);
+      authorizeSend(db,taskId,now,body);
+      if (shared) checkBinding(db,taskId,body);
+      const prior=db.prepare(`SELECT q.task,q.parent,t.prompt FROM side_questions q JOIN turns t
+        ON t.taskId=q.task AND t.request=q.request WHERE q.request=?`).get(body.requestId);
+      if (prior) {
+        check(prior.parent===taskId && prior.prompt===prompt,"Request ID was already used.");
+        return prior.task;
+      }
+      const project=projectFor(db,thread,body.project);
+      const {task}=taskContext(db,{thread,taskId,project});
+      const active=db.prepare("SELECT activity FROM turns WHERE taskId=? AND status='running'").get(taskId);
+      const objective=["Read-only question. Snapshot at "+new Date(now).toISOString()+
+        ". The parent worktree is separate. Do not assume pending changes are complete.",
+        task.title,active?.activity?.slice(-200),task.objective.slice(0,350),task.progress.slice(0,400),
+        task.decisions.slice(0,300),task.latestAnswer.slice(0,450)].filter(Boolean).join("\n").slice(0,2000);
+      const id=changeTask(db,{action:"newTask",thread,project,title:"Question · "+randomUUID().slice(0,8),objective},field);
+      if (shared) check(binding(db,id)?.device===binding(db,taskId).device,"Select a separate task on the same host.");
+      db.prepare("INSERT INTO side_questions VALUES(?,?,?)").run(id,taskId,body.requestId);
+      check(!isContinuation(prompt) && !routePrompt({provider:"codex"},prompt).local,"Ask a standalone question.");
+      enqueue(db,thread,[thread],prompt,"user",now,body.requestId,id,{
+        action:"send",taskId:id,project,permissions:restricted,runner:"exec",reasoning:"auto",
+        expectedRoutes:body.expectedRoutes,execution:body.execution,accessRevision:body.accessRevision
+      });
+      return id;
+    }
     if (shared && /^\/git(?:\s|$)/i.test(prompt)) {
       check(!room && taskId && body.execution==="cloud" && Number.isSafeInteger(body.routeRevision) &&
         !body.images && !body.review && body.project,"Send a Git command alone in a connected Cloud chat.");
@@ -1092,6 +1186,9 @@ function apply(db, body, now) {
       const prefix = "retry:" + t.id + ":";
       if (!db.prepare("SELECT 1 FROM turns WHERE request GLOB ? AND status IN ('queued','running')").get(prefix+"*")) {
         const request = prefix + randomUUID();
+        // Propagate only the server-recorded attempt, never a later follow-up.
+        db.prepare(`INSERT INTO side_retries(request,task)
+          SELECT ?,task FROM side_attempts WHERE task=? AND request=?`).run(request,t.taskId,t.request);
         enqueue(db,t.thread,[t.agent],t.prompt,t.source,now,request,t.taskId,body,t);
         linkRetry(db,t,request);
       }
@@ -1216,14 +1313,33 @@ function schedule(db, now) {
 // Cloud edits lock one project while the turn runs. Local edits use task trees.
 // Keep follow-ups ordered. Classic direct tasks have private histories too,
 // but only overlap writes where the shared workspace lock permits isolation.
+function cloudQuestion(question,other) {
+  if (!shared) return "0";
+  return `(${question}.thread=${question}.agent AND ${question}.taskId<>${other}.taskId
+    AND json_extract(${question}.permissions,'$.files')='read'
+    AND EXISTS (SELECT 1 FROM side_attempts q JOIN turn_routes x ON x.turnId=${question}.id
+      JOIN turn_routes y ON y.turnId=${other}.id
+      WHERE q.task=${question}.taskId AND q.request=${question}.request
+        AND x.execution='cloud' AND y.execution='cloud')
+    AND ${other}.source='user'
+    AND NOT EXISTS (SELECT 1 FROM delegations d WHERE d.childTaskId=${other}.taskId)
+    AND (${other}.thread=${other}.agent OR EXISTS(
+      SELECT 1 FROM cloud_forge f WHERE f.implementation=${other}.id)))`;
+}
+
 function conflicts(other) {
   return `(${other}.taskId=t.taskId OR (
-    (${other}.runner!='native' OR t.runner!='native') AND NOT (
+    (${other}.runner!='native' OR t.runner!='native')
+    AND NOT ${cloudQuestion("t",other)} AND NOT ${cloudQuestion(other,"t")} AND NOT (
       t.thread=t.agent AND ${other}.thread=${other}.agent
       AND t.source='user' AND ${other}.source='user'
       AND NOT EXISTS (SELECT 1 FROM delegations d WHERE d.childTaskId IN (t.taskId,${other}.taskId))
       AND (${Number(!!shared)} OR (json_extract(t.permissions,'$.files')='read'
-        AND json_extract(${other}.permissions,'$.files')='read'))
+        AND json_extract(${other}.permissions,'$.files')='read')
+        OR (EXISTS(SELECT 1 FROM side_attempts q WHERE q.task=t.taskId AND q.request=t.request)
+          AND ${other}.runner='native' AND coalesce(json_extract(${other}.permissions,'$.direct'),0)=0)
+        OR (EXISTS(SELECT 1 FROM side_attempts q WHERE q.task=${other}.taskId AND q.request=${other}.request)
+          AND t.runner='native' AND coalesce(json_extract(t.permissions,'$.direct'),0)=0))
     )))`;
 }
 function candidate(db, now, host={device:"cloud"}) {
@@ -1235,7 +1351,11 @@ function candidate(db, now, host={device:"cloud"}) {
       WHERE r.status='running' AND ? AND (json_extract(r.permissions,'$.files')='write'
         OR json_extract(t.permissions,'$.files')='write')
         AND (live.project=next.project OR r.thread<>r.agent OR t.thread<>t.agent)
-        ${shared ? `AND NOT (r.taskId<>t.taskId AND r.agent=r.thread AND t.agent=t.thread
+        ${shared ? `AND NOT (${cloudQuestion("t","r")} AND (
+          live.project<>next.project OR ${Number(!!host.snapshotQuestions)}
+          OR EXISTS(SELECT 1 FROM repository_grants g WHERE g.folder=next.project)))
+        AND NOT (live.project<>next.project AND ${cloudQuestion("r","t")})
+        AND NOT (r.taskId<>t.taskId AND ((r.agent=r.thread AND t.agent=t.thread) OR ${cloudQuestion("r","t")})
           AND EXISTS (SELECT 1 FROM repository_grants g JOIN turn_routes x ON x.turnId=t.id
             JOIN turn_routes y ON y.turnId=r.id WHERE g.folder=next.project AND x.execution='cloud' AND y.execution='cloud'))` : ""})
     AND (a.runDay IS NOT ? OR json_extract(a.profile,'$.dailyLimit') IS NULL
@@ -1251,7 +1371,9 @@ function candidate(db, now, host={device:"cloud"}) {
                         SELECT 1 FROM turn_routes prev JOIN turn_routes curr ON curr.turnId=t.id
                         WHERE prev.turnId=p.id AND prev.device<>curr.device AND prev.projectId<>curr.projectId))` : ""}
                     AND ${conflicts("p")})
-    ORDER BY t.position LIMIT 1`).get(now,...(shared ? [host.device,JSON.stringify(host.capabilities ?? [])] : []),Number(!!shared),day(now),now);
+    ORDER BY CASE WHEN t.createdAt>? AND EXISTS(
+      SELECT 1 FROM side_attempts q WHERE q.task=t.taskId AND q.request=t.request) THEN 0
+      WHEN t.createdAt<=? THEN -1 ELSE 1 END,t.position LIMIT 1`).get(now,...(shared ? [host.device,JSON.stringify(host.capabilities ?? [])] : []),Number(!!shared),day(now),now,now-30000,now-30000);
 }
 
 function bindProject(db,agent,row) {
@@ -1283,6 +1405,8 @@ function verifyLaunch(db,agent,row) {
   }
   const scope = savedScope(row);
   const expected = effective(db,agent,row.implementation ? row.agent : row.thread,row.agent,row.source,row.taskId,scope.files==="write");
+  if (db.prepare(`SELECT 1 FROM side_attempts q JOIN turns t ON t.taskId=q.task AND t.request=q.request
+      WHERE t.id=?`).get(row.job ?? row.id)) Object.assign(expected,{scope:restricted,runner:"exec"});
   check((expected.access?.revision ?? 0)===row.accessRevision,"Folder permissions changed.");
   if (expected.access?.revision) agent.accessPolicy=expected.access;
   if (expected.assignment) check((row.writeGrant ?? null)===expected.assignment.writeGrant,"Forge approval changed.");
@@ -1368,6 +1492,7 @@ function claim(db, now, host) {
     dispatchOrder=max(rowid,coalesce((SELECT max(coalesce(dispatchOrder,rowid))+1 FROM turns
       WHERE taskId=? AND status IN ('completed','failed','stopped')),0))
     WHERE id=? RETURNING ${turnFields}`).get(row.taskId,row.job);
+  db.prepare("INSERT INTO turn_timing(turn,claimed) VALUES(?,?)").run(turn.id,now);
   if (shared) {
     Object.assign(turn,binding(db,turn.taskId),{attempt});
     if (turn.execution==="local") delete agent.folder;
@@ -1379,6 +1504,11 @@ function claim(db, now, host) {
       }
       db.prepare("DELETE FROM checkout_observations WHERE taskId=?").run(turn.taskId);
     }
+    if (!row.repository && host.snapshotQuestions && turn.execution==="cloud" &&
+        db.prepare(`SELECT 1 FROM side_attempts q JOIN turns t ON t.taskId=q.task AND t.request=q.request
+          JOIN tasks k ON k.id=t.taskId JOIN tasks live ON live.project=k.project
+          JOIN turns r ON r.taskId=live.id WHERE t.id=? AND r.status='running'
+          AND json_extract(r.permissions,'$.files')='write'`).get(turn.id)) turn.snapshotOnly=true;
     const images=db.prepare("SELECT payload FROM chat_images WHERE turnId=?").get(turn.id);
     if (images) turn.images=JSON.parse(images.payload);
   }
@@ -1590,10 +1720,21 @@ async function perform(db, work, controller, runTurn, now, remote, verify) {
         checkpoint={revision,project,patch};
       };
     }
+    db.prepare("UPDATE turn_timing SET launched=? WHERE turn=?").run(now(),turn.id);
     dispatched=true;
-    return runTurn(input);
+    let observed=false;
+    input.onAnswer=()=>{
+      if (observed || controller.signal.aborted) return;
+      observed=true;
+      db.prepare("UPDATE turn_timing SET firstAnswer=? WHERE turn=? AND finished IS NULL").run(now(),turn.id);
+    };
+    const text=await runTurn(input);
+    if (!controller.signal.aborted && typeof text==="string" && text.trim())
+      db.prepare("UPDATE turn_timing SET answerReady=? WHERE turn=? AND finished IS NULL").run(now(),turn.id);
+    return text;
   };
   const outcome = await executeTurn(work,controller,launch,now,activity=>{
+    if (!activity.includes("UTC  Still running ·")) db.prepare("UPDATE turn_timing SET firstActivity=? WHERE turn=? AND firstActivity IS NULL").run(now(),work.turn.id);
     db.prepare(`UPDATE turns SET activity=substr(activity || char(10) || ?, -1500)
       WHERE id=? AND status='running' AND cancelled=0`).run(activity,work.turn.id);
   });
@@ -1667,6 +1808,10 @@ function finish(db,turn,{answer,error,durationMs,inputTokens,outputTokens,retryA
     answer=CASE WHEN cancelled THEN '' ELSE ? END,error=CASE WHEN cancelled THEN '' ELSE ? END,
     durationMs=?,inputTokens=?,outputTokens=?
     WHERE id=? AND status='running' RETURNING status`).get(error ? "failed":"completed",answer,error,durationMs,inputTokens,outputTokens,turn.id);
+  if (result) db.prepare("UPDATE turn_timing SET finished=? WHERE turn=?").run(now,turn.id);
+  if (result?.status==="completed") {
+    db.prepare("INSERT OR IGNORE INTO memory_jobs VALUES(?)").run(turn.id);
+  }
   if (dispatched && result && result.status!=="completed" && turn.runner==="native") blockNative(db,turn.taskId);
   // Only the first successful request may seed an empty checkpoint.
   // A stopped prompt and a deliberately cleared objective stay out.
@@ -1830,6 +1975,8 @@ export function exchangeWorker(poll, now=Date.now()) {
   if (!hostInfo().outbound || projectsRoot !== shared || workspace !== cloud || realpathSync(process.env.DECK_WORKSPACE) !== cloud) return;
   const db = open();
   try {
+    // Process previous completions outside the outbound delivery transaction.
+    processLearning(db);
     return transaction(db,()=>{
       const lease = db.prepare("SELECT * FROM worker").get();
       const previous = db.prepare("SELECT * FROM outbound").get();
@@ -1839,7 +1986,7 @@ export function exchangeWorker(poll, now=Date.now()) {
       } else {
         if (jobs.length || !acquire(db,owner,now)) return;
       }
-      return exchange(db,poll,{device:"cloud",repositories:poll.repositories===true,lastBatch:previous?.lastBatch ?? 0},now);
+      return exchange(db,poll,{device:"cloud",snapshotQuestions:poll.snapshotQuestions===true,repositories:poll.repositories===true,lastBatch:previous?.lastBatch ?? 0},now);
     });
   } finally { db.close(); }
 }
@@ -1851,6 +1998,14 @@ function memoryPolicy({availableMemory,pressure},ready) {
   if (pressure==="elevated") return {slots:ready ? 1 : 0,state:2};
   const slots = ready ? Math.min(2,Math.max(0,Math.floor((availableMemory/MiB-512)/256))) : 0;
   return {slots,state:Number(ready && !slots)};
+}
+
+function processLearning(db) {
+  try {
+    if (db.prepare("SELECT 1 FROM memory_jobs LIMIT 1").get()) transaction(db,()=>learnPending(db));
+  } catch {
+    console.warn("Memory extraction deferred until the next worker pass.");
+  }
 }
 
 // Injection points let tests run an actual worker against a temporary DB without paid calls.
@@ -1897,6 +2052,7 @@ export async function runWorker(runTurn, {idleExit=false, signal, tickMs=1000, n
         const task = perform(db,work,controller,runTurn,now,remote,verify).catch(e=>{failure=e;}).finally(()=>active.delete(work.turn.id));
         active.set(work.turn.id,{controller,task});
       }
+      processLearning(db);
       await sleep(tickMs);
     }
     if (failure) throw failure;
@@ -1904,6 +2060,7 @@ export async function runWorker(runTurn, {idleExit=false, signal, tickMs=1000, n
   } finally {
     for (const job of active.values()) job.controller.abort(new Error("Worker stopped. Check the workspace before retrying."));
     await Promise.all([...active.values()].map(job=>job.task));
+    processLearning(db);
     db.prepare("DELETE FROM worker WHERE owner=?").run(owner);
     db.close();
   }

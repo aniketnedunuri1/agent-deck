@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { fixtureServer } from "./fixtures/resident-http.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -174,4 +174,26 @@ test("outbound workers refuse elevated profile or turn permissions before invoki
     await assert.rejects(run(()=>({work:[item]})),/Permissions/);
     assert.deepEqual(calls,[]);
   }
+});
+
+test("snapshot workspace never opens the shared project and is removed after reply",async t=>{
+  const {root,env,work,stop,run}=fixture(t);
+  env.DECK_OUTBOUND_WORKER="1";
+  env.DECK_PROJECTS_DIR=mkdtempSync(join(root,"catalog-"));
+  const item=work("question");
+  Object.assign(item.turn,{snapshotOnly:true,permissions:{files:"read",config:"isolated",mcp:"restricted",servers:[]}});
+  let folder;
+  await run(body=>{
+    assert.equal(body.snapshotQuestions,true);
+    if (body.sequence===1) return {work:[item]};
+    if (body.jobs[0]?.result) stop.abort();
+    return {};
+  },input=>{
+    folder=input.agent.folder;
+    assert.notEqual(folder,env.DECK_WORKSPACE);
+    assert.deepEqual(readdirSync(folder),[]);
+    return "From the snapshot";
+  });
+  assert.ok(folder);
+  assert.equal(existsSync(folder),false);
 });

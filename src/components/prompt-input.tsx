@@ -7,7 +7,7 @@ import { cn } from "@/lib/utils";
 
 export function PromptText({ text }: { text: string }) {
   return text.split(/(?<!\S)(\$[a-zA-Z_][\w.:-]*|\/[\w-][\w.:-]*)(?=[\s,!?)]|$)/g).map((part, i) =>
-    i % 2 ? <span key={i} className="rounded bg-blue-500/10 text-blue-700 dark:text-blue-300">{part}</span> : part
+    i % 2 ? <span key={i} className="rounded bg-accent text-accent-foreground">{part}</span> : part
   );
 }
 
@@ -60,7 +60,7 @@ export function PromptInput({ shared, agent, sessionKey, value, className, onKey
   return (
     <div className="relative">
       <Textarea {...props} ref={input} value={value}
-        className={cn(className, "transition-none", highlight && "text-transparent caret-foreground selection:bg-blue-500/30")}
+        className={cn(className, "transition-none", highlight && "text-transparent caret-foreground selection:bg-primary/20")}
         onScroll={e => { if (mirror.current) mirror.current.scrollTop = e.currentTarget.scrollTop; }}
         onSelect={e => {
           const el = e.currentTarget;
@@ -94,15 +94,15 @@ export function PromptInput({ shared, agent, sessionKey, value, className, onKey
           onKeyDown?.(e);
         }}
       />
-      {highlight && <div aria-hidden ref={mirror} className={cn("pointer-events-none absolute inset-0 overflow-hidden border border-transparent px-2.5 py-2 text-base whitespace-pre-wrap [overflow-wrap:break-word] md:text-sm", className, "resize-none bg-transparent dark:bg-transparent")}>
+      {highlight && <div aria-hidden ref={mirror} className={cn("prompt-mirror pointer-events-none absolute inset-0 overflow-hidden border border-transparent px-2.5 py-2 text-base whitespace-pre-wrap [overflow-wrap:break-word] md:text-sm", className, "resize-none bg-transparent dark:bg-transparent")}>
         <PromptText text={value} />{"\u200b"}
       </div>}
       {!!options.length && <div role="listbox" aria-label="Commands and skills" id={id}
-        className={cn("absolute inset-x-0 z-20 rounded-lg border bg-popover p-1 text-sm text-popover-foreground shadow-lg", sessionKey ? "bottom-full mb-1" : "top-full mt-1")}>
+        className={cn("absolute inset-x-0 z-20 max-h-[28dvh] overflow-auto rounded-lg border bg-popover p-1 text-sm text-popover-foreground shadow-lg", sessionKey ? "bottom-full mb-1" : "top-full mt-1")}>
         {options.map((option, i) => <button type="button" role="option" aria-selected={i === index} id={id + i} key={option} tabIndex={-1}
           onMouseDown={e => e.preventDefault()} onClick={() => choose(option)}
-          className="flex w-full items-center justify-between rounded-md px-2 py-1.5 hover:bg-accent aria-selected:bg-accent">
-          <span className="truncate text-blue-700 dark:text-blue-300">{option}</span>
+          className="flex w-full items-center min-h-9 justify-between rounded-md px-2 py-1.5 hover:bg-accent aria-selected:bg-accent">
+          <span className="truncate text-accent-foreground">{option}</span>
           {i === Math.max(index, 0) && <kbd className="text-xs text-muted-foreground">Tab</kbd>}
         </button>)}
       </div>}

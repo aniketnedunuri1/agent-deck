@@ -1,8 +1,9 @@
-import { deckFetch } from "@/lib/client";
+import { ago, deckFetch } from "@/lib/client";
 import { useCallback, useEffect, useState } from "react";
-import { Folder, Hand, RotateCcw } from "lucide-react";
+import { Bot, Folder, Hand, RotateCcw } from "lucide-react";
 import type { Dashboard } from "./shared-deck";
 import type { Save, SessionSummary, Task, Turn } from "@/lib/residents";
+import { agentInfo } from "@/lib/types";
 import { Companion } from "./party";
 import { Button } from "./ui/button";
 
@@ -46,18 +47,18 @@ export function useSessionRoster(shared = false) {
   return { dashboard, rows, updated, unavailable, refresh: reload };
 }
 
-function category(row: SessionSummary) {
+export function residentCategory(row: SessionSummary) {
   if (row.status === "running") return "running";
   if (row.control !== "agent" || row.status === "blocked" || row.status === "approval") return "input";
   if (row.status === "failed") return "error";
-  if (["idle", "queued", "paused"].includes(row.status)) return "waiting";
-  return row.status;
+  if (row.status === "completed" || row.status === "stopped") return row.status;
+  return "waiting";
 }
 
 export function matchesSession(row: SessionSummary, status: string) {
   return status === "all" || (status === "live"
     ? row.control !== "agent" || !["completed", "stopped"].includes(row.status)
-    : category(row) === status);
+    : residentCategory(row) === status);
 }
 
 export function ContextMeter({ value, shared }: { value?: number; shared?: boolean }) {
@@ -71,32 +72,34 @@ export function ContextMeter({ value, shared }: { value?: number; shared?: boole
 
 export function ResidentRows({ rows, open, projects }: { projects?: Dashboard["projects"]; rows: SessionSummary[]; open: (row: SessionSummary) => void }) {
   if (!rows.length) return null;
-  return <section className="party-list mb-4" aria-label="Agent sessions">
-    <h3 className="text-xs font-medium">Agent sessions · {rows.length}</h3>
-    {rows.map(row => {
-      const folder = row.project.endsWith("/" + row.thread) ? "Agent workspace" : row.project.split("/").pop() || "/";
-      const project = projects?.find(p => p.folder === row.project)?.name;
-      const state = category(row);
-      const owner = row.control === "expired" ? "Chat paused" : row.control === "operator" ? "Intervention" : "Agent control";
-      return <div key={row.taskId} className="party-card">
-        <button className="party-row" onClick={() => open(row)} title={project ?? row.project}>
-          <Companion id={row.thread} active={state === "running"} />
-          <span className="task">
-            <strong>{row.owner} · {row.title}</strong>
-            <span>{project ?? (owner + " · " + row.project)}</span>
-          </span>
-          <span className="project">
-            <strong>{row.provider}</strong>
-            <span><Folder size={12} />{project ?? folder}</span>
-          </span>
-          <span className="condition" data-state={state}>
-            <span>{row.status}</span>
-            <small>Open session</small>
-            <ContextMeter value={row.context} shared/>
-          </span>
-        </button>
-      </div>;
-    })}
+  return <section className="party-list mb-5" aria-label="Agent sessions">
+    <h2 className="session-heading"><Bot size={16} /> Agent sessions <span className="session-count">{rows.length}</span></h2>
+    <div className="session-group">
+      {rows.map(row => {
+        const folder = row.project.endsWith("/" + row.thread) ? "Agent workspace" : row.project.split("/").pop() || "/";
+        const project = projects?.find(p => p.folder === row.project)?.name;
+        const state = residentCategory(row);
+        const owner = row.control === "expired" ? "Chat paused" : row.control === "operator" ? "Intervention" : "Agent control";
+        return <div key={row.taskId} className="party-card">
+          <button className="party-row" data-session-key={row.taskId} onClick={() => open(row)} title={project ?? row.project}>
+            <Companion id={row.thread} active={state === "running"} />
+            <span className="task">
+              <strong>{row.owner} · {row.title}</strong>
+              <span>{owner}</span>
+            </span>
+            <span className="project">
+              <strong>{row.provider === "compatible" ? "Compatible API" : agentInfo(row.provider).label}</strong>
+              <span><Folder size={12} />{project ?? folder}</span>
+            </span>
+            <span className="condition" data-state={state}>
+              <span>{row.status}</span>
+              {row.updatedAt > 0 && <small title={new Date(row.updatedAt).toLocaleString()}>{ago(row.updatedAt)}</small>}
+              <ContextMeter value={row.context} shared/>
+            </span>
+          </button>
+        </div>;
+      })}
+    </div>
   </section>;
 }
 

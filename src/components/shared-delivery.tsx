@@ -36,7 +36,7 @@ export function SharedDelivery({task,project,repository,save,busy}:{
             <p>Source {review.branch} · {review.head.slice(0,12)}<br/>Base {repository.branch} · {review.remote.slice(0,12)}</p>
             <p>Latest turn · {op.tests?.join(", ") || "No recorded test results"}</p>
             <code className="break-all">{op.branch}</code>
-            {!!review.diff && <pre className="max-h-[32dvh] overflow-auto rounded bg-muted p-3 text-xs">{review.diff}</pre>}
+            {!!review.diff && <pre tabIndex={0} className="review-diff max-h-[32dvh]">{review.diff}</pre>}
             {!review.files.length && <p>No changes to deliver.</p>}
           </>}
           {op.commit && <code className="break-all">Commit {op.commit}</code>}

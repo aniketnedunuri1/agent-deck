@@ -38,6 +38,110 @@ const server=createServer((req,res)=>{
   if (url.pathname==="/api/meta") return res.end(JSON.stringify({installed:[],recentDirs:[],home:""}));
   res.writeHead(404).end("{}");
 });
+// All traffic stays inside the synthetic browser fixture above.
+async function checkWorkspace(page, origin, width) {
+  const time = Date.now();
+  const sessions = ["Design review", "Navigation fixes"].map((title, i) => ({
+    title, key: "codex:workspace-" + i, agent: "codex", live: true, pid: 100 + i,
+    cwd: "/fixtures/" + "project-".repeat(12), terminalId: "term-" + i,
+    startedAt: time - 60000, updatedAt: time - i * 10000, hasTranscript: true,
+    status: i ? "running" : "waiting", context: 72, lastMessage: "preview".repeat(80),
+  }));
+  const writes = [];
+  await page.route("**/api/**", route => {
+    const req = route.request();
+    const url = new URL(req.url());
+    if (url.origin !== origin) return route.abort();
+    if (req.method() !== "GET") {
+      writes.push(url.pathname);
+      return route.abort();
+    }
+    if (url.pathname === "/api/sessions")
+      return route.fulfill({json: {sessions, scannedAt: time, ghostty: "ok"}});
+    if (url.pathname === "/api/transcript")
+      return route.fulfill({json: {items: [{kind: "assistant", text: "```ts\n" + "long".repeat(90) + "\n```"}]}});
+    return route.fallback();
+  });
+  const button = name => page.getByRole("button", {name, exact: true}).first();
+  const fit = async () => assert.deepEqual(await page.evaluate(() => {
+    const nodes = document.querySelectorAll("body, .skyline, .party-tools, .party-card, .conversation header, .message-composer");
+    return Array.from(nodes).filter(node => node.clientWidth && (node.scrollWidth > node.clientWidth + 1 ||
+      node.getBoundingClientRect().right > innerWidth + 1)).map(node => node.className);
+  }), [], "Workspace controls must fit at " + width);
+  await page.goto(origin);
+  const rows = page.locator(".party-row");
+  await rows.first().waitFor();
+  if (width < 768) {
+    await button("Navigation").click();
+    await page.locator("#workspace-navigation .commands:focus").waitFor();
+    await page.keyboard.press("Escape");
+    await page.locator('button[aria-label="Navigation"]:focus').waitFor();
+  }
+  await fit();
+  assert.ok(await rows.first().locator(".condition small").isVisible(), "Grouped rows retain timestamps");
+  assert.ok(await rows.first().locator("meter").isVisible(), "Context stays visible alongside timestamps");
+  const search = page.getByLabel("Filter sessions");
+  assert.ok((await search.boundingBox()).width >= 140);
+  await button("All").click();
+  await page.getByLabel("Sort sessions").selectOption("status");
+  assert.equal(await rows.first().getAttribute("data-session-key"), sessions[1].key);
+  await page.getByLabel("Sort sessions").selectOption("recent");
+  assert.equal(await rows.first().getAttribute("data-session-key"), sessions[0].key);
+  await page.getByLabel("Sort sessions").selectOption("oldest");
+  assert.equal(await rows.first().getAttribute("data-session-key"), sessions[1].key);
+  await button("Folders").click();
+  await page.locator(".session-folder").waitFor();
+  await search.fill("Design");
+  assert.equal(await rows.count(), 1);
+  await search.press("ArrowDown");
+  await page.keyboard.press("ArrowUp");
+  assert.ok(await search.evaluate(node => node === document.activeElement));
+  await search.press("ArrowDown");
+  assert.equal(await rows.first().evaluate(node => node === document.activeElement), true);
+  await page.keyboard.press("Enter");
+  const message = page.getByLabel("Message Codex", {exact: true});
+  await message.waitFor();
+  await page.locator(".conversation header").getByRole("heading", {name: sessions[0].title}).waitFor();
+  await page.locator(".conversation header").getByText("Codex", {exact: true}).waitFor();
+  await page.locator(".prose-chat pre").waitFor();
+  assert.equal(await rows.first().getAttribute("aria-current"), "true");
+  await message.fill("Keep this draft");
+  await message.press("Shift+Enter");
+  await page.keyboard.insertText("Second line");
+  const draft = "Keep this draft\nSecond line";
+  assert.equal(await message.inputValue(), draft);
+  await page.setViewportSize({width, height: 470});
+  await fit();
+  for (const control of [message, button("Send")]) {
+    const rect = await control.boundingBox();
+    assert.ok(rect && rect.y >= 0 && rect.y + rect.height <= 471, "Composer visible with reduced height");
+  }
+  await button("Close").click();
+  await search.waitFor();
+  assert.equal(await search.inputValue(), "Design");
+  await search.press("Enter");
+  await message.waitFor();
+  assert.equal(await message.inputValue(), draft);
+  assert.deepEqual(writes, []);
+  if (width === 768) {
+    await page.getByRole("button", {name: /^Idle/}).click();
+    await search.waitFor();
+    assert.equal(await rows.count(), 1);
+    await search.press("Enter");
+    assert.equal(await message.inputValue(), draft);
+  }
+  await button("Close").click();
+  await page.setViewportSize({width, height: 812});
+  await search.fill("");
+  await page.keyboard.press("Control+k");
+  await page.getByRole("dialog", {name: "Command Palette"}).waitFor();
+  await page.locator("[data-slot=command-input]").fill("Navigation fixes");
+  await page.getByRole("option", {name: /Navigation fixes/}).waitFor();
+  await page.keyboard.press("Escape");
+  await page.getByRole("dialog").waitFor({state: "detached"});
+  console.log("Responsive session navigation and draft passed at", width);
+}
+
 // Next installs exception handlers. Only signal success after both checks and cleanup.
 process.exitCode=1;
 let browser;
@@ -147,7 +251,8 @@ try {
     await cwd.waitFor({state:"detached"});
     assert.deepEqual(writes,[["/api/actions",{action:"launch",agent:"codex",cwd:"~/Recent Project",prompt:"Local draft",where:"tab"}]]);
     await page.getByRole("heading",{name:"Local test 4242"}).waitFor();
-    await page.locator('.party-card[data-selected="true"] progress').waitFor();
+    await page.locator('.party-card[data-selected="true"] .profile-trigger .buddy').waitFor();
+    assert.equal(await page.locator(".party-card progress").count(),0);
     await button("Close chat: Shared task").waitFor();
     await button("Delete chat: Local test 4242").waitFor();
     const composer=page.locator("section textarea");
@@ -196,6 +301,13 @@ try {
     await page.close();
     console.log("Mac Recent, picker, paired chat, local launch, companion, transcript, draft and local reply passed");
   }
+  for (const width of [375, 390, 768, 1280, 1440]) {
+    const page = await browser.newPage({viewport: {width, height: 812}, serviceWorkers: "block", reducedMotion: "reduce"});
+    page.setDefaultTimeout(10000);
+    await page.route("**/*", route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
+    await checkWorkspace(page, origin, width);
+    await page.close();
+  }
   for (const width of [1280,375]) {
     const page=await browser.newPage({viewport:{width,height:812},serviceWorkers:"block"});
     const errors=[];
@@ -208,6 +320,18 @@ try {
     await page.getByText("Persistent agents",{exact:true}).first().click();
     await page.getByRole("button",{name:/Forge/}).first().click();
     await page.getByText("Tests failed",{exact:true}).waitFor();
+    await button("Agent settings").click();
+    await page.getByRole("menuitem", {name:"Profile"}).click();
+    const settings = page.getByRole("dialog", {name:"Agent settings"});
+    await settings.waitFor();
+    await settings.getByLabel("File permissions").scrollIntoViewIfNeeded();
+    for (const control of [settings.getByRole("tab", {name:"Profile"}), settings.getByLabel("File permissions"), button("Save changes")]) {
+      const rect = await control.boundingBox();
+      assert.ok(rect && rect.y >= 0 && rect.y + rect.height <= 812 && rect.x >= 0 && rect.x + rect.width <= width,
+        "Profile navigation, permissions and save must fit together");
+    }
+    await settings.getByRole("button", {name:"Close"}).click();
+    await settings.waitFor({state:"detached"});
     await page.getByText("Review findings",{exact:true}).waitFor();
     assert.equal(await page.getByText(/Technical evidence/).isVisible(),false);
     assert.equal(await page.getByText(/verification is pending/).isVisible(),false);

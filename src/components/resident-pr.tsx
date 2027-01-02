@@ -46,7 +46,7 @@ export function PRReview({ request, cancel, submit }: {
             onChange={e => change(e.target.value.replace(/\D/g, ""))} />
           {target.diff && <details>
             <summary className="cursor-pointer">Includes existing task changes</summary>
-            <pre className="max-h-48 overflow-auto p-2 text-xs">{target.diff}</pre>
+            <pre className="review-diff max-h-48">{target.diff}</pre>
           </details>}
           <p className="text-xs text-muted-foreground">Approval expires in 30 minutes. If tests fail, files are deleted or the PR head changes, delivery stops. Retrying a message never repeats this approval.</p>
         </> : <p role="status">Checking local branch…</p>}
@@ -70,7 +70,7 @@ export function PRResult({ turn }: { turn: Turn }) {
   const pending = turn.status === "queued" || turn.status === "running";
   const result = pr.head ? "Updated · " + pr.head.slice(0, 8)
     : pending ? "Update requested" : pr.issue || "Update skipped";
-  return <p className="rounded-md border p-2 text-xs wrap-anywhere" role="status">
+  return <p className="rounded-lg bg-muted p-3 text-xs wrap-anywhere" role="status">
     <a href={"https://github.com/" + pr.repo + "/pull/" + pr.number} rel="noreferrer" target="_blank" className="font-medium underline">
       PR #{pr.number}</a> · {pr.branch} · {result}
   </p>;

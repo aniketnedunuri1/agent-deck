@@ -22,7 +22,7 @@ import { changeCard } from "./shared-deck";
 import { cn } from "@/lib/utils";
 import { ConsoleLog, LiveStep } from "./resident-console";
 import { TaskHistory, TaskLinks, working } from "./resident-history";
-import { Companion } from "./party";
+import { Companion, CompanionScene } from "./party";
 import { DelegationBar, HostPicker } from "./resident-delegation";
 import { canSend, SessionBar, tabController } from "./resident-sessions";
 import { NewProject, ProjectSelect, openProject } from "./shared-sidebar";
@@ -188,7 +188,7 @@ function AgentForm({ routing, paired, defaultEdits, sharedFolder, personal, agen
     profile.permissions.servers.some(server => !personal?.servers.includes(server)));
   const invalid = (routing && !agent && (!execution || (execution==="local" && !paired))) || !profile.name.trim() || !validModel || !validLimit || invalidMcp ? "profile" :
     enabled && (!validInterval || !profile.routine.trim()) ? "routine" : "";
-  return <form className="grid min-w-0 gap-4" onSubmit={e => {
+  return <form className="agent-settings flex min-h-0 min-w-0 flex-col gap-4" onSubmit={e => {
     e.preventDefault();
     if (invalid) return setTab(invalid);
     const payload=JSON.stringify([profile,execution]);
@@ -202,8 +202,8 @@ function AgentForm({ routing, paired, defaultEdits, sharedFolder, personal, agen
         {agent ? agent.name : "Give your agent a role, a model and a workspace."}
       </DialogDescription>
     </DialogHeader>
-    <Tabs className="min-w-0 gap-4" value={tab} onValueChange={setTab}>
-      <TabsList className="w-full" aria-label="Agent settings">
+    <Tabs className="min-h-0 min-w-0 gap-2" value={tab} onValueChange={setTab}>
+      <TabsList className="w-full shrink-0" aria-label="Agent settings">
         <TabsTrigger value="profile">Profile</TabsTrigger>
         <TabsTrigger value="memory">Memory</TabsTrigger>
         {!secondary && <TabsTrigger value="routine">Routine</TabsTrigger>}
@@ -330,7 +330,7 @@ function AgentForm({ routing, paired, defaultEdits, sharedFolder, personal, agen
     {invalid && invalid !== tab && <button type="button" className="text-left text-xs text-primary underline" onClick={() => setTab(invalid)}>
       Complete the {invalid} settings to save
     </button>}
-    <DialogFooter>
+    <DialogFooter className="shrink-0">
       <Button type="submit" disabled={busy || !!invalid}>{agent ? "Save changes" : "Create agent"}</Button>
     </DialogFooter>
   </form>;
@@ -385,7 +385,7 @@ const Answer = memo(function Answer({ text }: { text: string }) {
 });
 
 function TestResult({ result, draftFix }: { result: NonNullable<Turn["verification"]>; draftFix?: () => void }) {
-  return <div className="space-y-2 rounded-lg border bg-muted/20 px-3 py-2 text-xs">
+  return <div data-status={result.status} className="check-result space-y-2 rounded-lg px-3 py-2.5 text-[13px]">
     <div className="flex flex-wrap items-center gap-2">
       <FlaskConical className="size-3.5 shrink-0 text-muted-foreground" />
       <span role="status" className="min-w-0 flex-1 wrap-anywhere">{result.summary}</span>
@@ -823,22 +823,22 @@ function Conversation({ card, updated, refreshCard, embedded, history, terminal,
       {writeReview}
     </>;
   }
-  return <section className="@container/chat flex min-h-0 min-w-0 flex-1 flex-col">
-    <header className="app-drag flex min-w-0 shrink-0 items-center gap-1 border-b px-2 py-2 @md/chat:gap-2 @md/chat:px-4">
+  return <section className="conversation @container/chat flex min-h-0 min-w-0 flex-1 flex-col">
+    <header className="app-drag flex min-w-0 shrink-0 flex-wrap items-center gap-1 border-b px-2 py-2 @md/chat:gap-2 @md/chat:px-4">
       <Button className={embedded || tools ? undefined : "md:hidden"} size="icon" aria-label={tools ? "Back to chat" : embedded ? "Back to sessions" : "All agents"} variant="ghost"
         onClick={tools ? () => { setTools(false); setActivity(false); setTerminal(false); } : back}><ChevronLeft /></Button>
       <div className="hidden @md/chat:block [&_.buddy]:size-9">
         {agent ? <Companion id={agent.id} active={active.some(t => t.status === "running")} /> : <Users className="size-5" />}
       </div>
       <div className="min-w-0 flex-1">
-        <h1 className="truncate text-base font-medium tracking-tight">{current.name}</h1>
+        <h1 className="truncate text-base font-semibold tracking-tight">{current.name}</h1>
         <p className="truncate text-xs text-muted-foreground">{agent
           ? [providers[agent.provider], agent.model || personal?.model || "CLI default", agent.paused && "Paused"].filter(Boolean).join(" · ")
           : members.map(a => a.name).join(" · ")}</p>
       </div>
       {hostChoice}{delivery}
       {agent && data.projects && <GhosttyButton key={task.id} taskId={task.id} compact/>}
-      <nav aria-label="Conversation views" className="flex items-center gap-0.5 rounded-lg bg-muted/50 p-0.5 text-muted-foreground">
+      <nav aria-label="Conversation views" className="app-no-drag flex items-center gap-0.5 rounded-lg bg-muted p-0.5 text-muted-foreground">
         {([
           { label: "Chat", Icon: MessageSquare, selected: !activity && !terminal },
           { label: "Terminal", Icon: Terminal, selected: terminal },
@@ -846,7 +846,7 @@ function Conversation({ card, updated, refreshCard, embedded, history, terminal,
         ] as const).map(({ label, Icon, selected }) => (agent || label !== "Terminal") && <Button key={label}
           size="sm" variant="ghost" aria-label={label} aria-pressed={selected}
           title={label === "Terminal" ? "Read this task’s command log and replies" : label}
-          className={cn("px-2", selected && "bg-background text-foreground shadow-sm")}
+          className={cn("px-2", selected && "bg-card text-accent-foreground shadow-xs")}
           onClick={() => {
             follow.current = label !== "Activity";
             setActivity(label === "Activity");
@@ -920,9 +920,9 @@ function Conversation({ card, updated, refreshCard, embedded, history, terminal,
           : data.capacity.pressure === "critical" ? "Critical memory pressure. New runs will resume automatically when pressure drops."
           : "Low host memory. The worker will check again automatically."}
       </p>}
-    <div key={activity ? "activity" : task.id} ref={body} className="min-h-0 flex-1 overflow-y-auto"
+    <div key={activity ? "activity" : task.id} ref={body} className="conversation-scroll min-h-0 flex-1 overflow-y-auto"
       onScroll={e => { const el = e.currentTarget; follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80; }}>
-      <div className="mx-auto flex min-h-full max-w-3xl flex-col gap-6 px-4 py-6 md:px-7">
+      <div className="flex min-h-full flex-col gap-8 py-6">
         {!turns.length && <div className="my-auto flex flex-col items-center gap-3 py-6 text-center">
           {activity ? <Activity className="size-7 text-muted-foreground" /> : agent
             ? <Companion id={agent.id} /> : <Users className="size-8 text-muted-foreground" />}
@@ -951,7 +951,7 @@ function Conversation({ card, updated, refreshCard, embedded, history, terminal,
             {!activity && turn.handoff === "implementation" && <p className="text-xs text-muted-foreground">
               Commando assigned this request to Forge · Same Cloud workspace
             </p>}
-            {!activity && turn.handoff !== "implementation" && !turn.repair && !duplicate && <div className="ml-auto w-fit max-w-[92%] rounded-lg bg-muted px-3.5 py-2.5 leading-relaxed whitespace-pre-wrap wrap-anywhere">
+            {!activity && turn.handoff !== "implementation" && !turn.repair && !duplicate && <div className="user-message ml-auto w-fit max-w-[92%] px-3.5 py-2.5 leading-relaxed whitespace-pre-wrap wrap-anywhere">
               {turn.controllerRevision != null && <div className="mb-1 text-xs text-muted-foreground">Intervention</div>}
               {turn.source === "routine" && <div className="mb-1 flex items-center gap-1 text-xs text-muted-foreground"><CalendarClock className="size-3.5" />Routine</div>}
               {turn.prompt.startsWith(teamRequest) ? <details>
@@ -979,7 +979,7 @@ function Conversation({ card, updated, refreshCard, embedded, history, terminal,
     {!activity && planChild && <p className="border-t p-3 text-center text-xs text-muted-foreground">
       One approved run. Return to the parent task to review the plan or start a new task for follow-up work.
     </p>}
-    {!activity && !planChild && <div className="mx-auto max-h-[48dvh] w-full max-w-3xl shrink-0 overflow-y-auto px-3 pb-4 md:px-7">
+    {!activity && !planChild && <div className="composer-dock max-h-[52dvh] overflow-y-auto">
       {!preview.local && !preview.warning && !!held.size && <p role="status" className="mb-2 max-h-[12dvh] overflow-y-auto text-xs text-muted-foreground wrap-anywhere">
         {Array.from(held, ([reason, names]) => names.join(", ") + " (" + reason + ")").join(". ")}. New messages will queue.
       </p>}
@@ -988,7 +988,7 @@ function Conversation({ card, updated, refreshCard, embedded, history, terminal,
       {parallel}
       <RouteBar task={task} codex={members.some(member => member.provider === "codex")} preview={preview}
         save={save} busy={busy || unavailable || !canSend(task)} lookup={() => void send(true)} />
-      <form className="@container rounded-xl border focus-within:border-ring" onSubmit={e => { e.preventDefault(); void send(); }}>
+      <form className="message-composer @container" onSubmit={e => { e.preventDefault(); void send(); }}>
         {personal && runner === "native" && data.project && !busy && canSend(task) && !data.delegations.some(d => d.childTaskId === task.id) &&
           <SkillPicker thread={current.id} taskId={task.id} project={data.project} draft={draft}
             changeDraft={changeDraft} focus={() => message.current?.focus()} />}
@@ -1006,10 +1006,10 @@ function Conversation({ card, updated, refreshCard, embedded, history, terminal,
               e.preventDefault(); void send();
             }
           }} />
-        <div className="flex min-w-0 items-center gap-2 px-2.5 pb-2 text-xs text-muted-foreground">
+        <div className="flex min-w-0 flex-wrap items-center gap-2 px-2.5 pb-2 text-xs text-muted-foreground">
           {preview.local ? <span className="mr-auto">No model call</span> : agent ? <>
             {agent.provider === "compatible" ? <><Cpu className="size-3.5" />Chat only</> :
-              <span title={task.worktree?.path ?? data.project ?? agent.folder} className="flex min-w-0 items-center gap-1">
+              <span title={task.worktree?.path ?? data.project ?? agent.folder} className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
                 <Folder className="size-3.5 shrink-0" /><span className="truncate">{sharedName ?? (!secondary && agent.folder.endsWith(agent.id) ? "Agent workspace" : (data.project ?? agent.folder).split("/").pop() || "/")}</span>
                 {canUseMac && !task.native && <label className="flex shrink-0 cursor-pointer items-center gap-1.5 px-1 py-1">
                   <input type="checkbox" checked={!!mac} disabled={busy || active.some(t => t.taskId === task.id)}
@@ -1187,12 +1187,12 @@ export function Residents({ cards, updated, embedded, shared, roster = [], refre
   };
   const create = () => edit({ group: false, tab: "profile" });
   const newAgent = <Button onClick={create} size="sm"><Plus />New agent</Button>;
-  return <div className="flex h-full w-full flex-col bg-background text-sm text-foreground">
+  return <div className="agent-workspace flex h-full w-full flex-col bg-background text-sm text-foreground">
     {error && <p role="alert" className="px-4 py-2 text-center text-destructive">{error}</p>}
     {embedded && !thread && <Button onClick={onClose}>Back to sessions</Button>}
     <div className="flex min-h-0 flex-1">
-      {!embedded && <aside className={cn("flex w-full shrink-0 flex-col border-r bg-sidebar md:w-64", thread && "hidden md:flex")}>
-        <div className={cn("app-drag flex h-16 shrink-0 items-center justify-between px-3", (!cloud || shared) && "pt-6")}>
+      {!embedded && <aside className={cn("agent-sidebar flex w-full shrink-0 flex-col border-r bg-sidebar md:w-68", thread && "hidden md:flex")}>
+        <div className={cn("app-drag flex h-16 shrink-0 items-center justify-between px-4", (!cloud || shared) && "pt-6")}>
           <Button variant="ghost" size="sm" onClick={onClose}><ArrowLeft />Agent Deck</Button>
           {!!agents.length && <Button size="icon" variant="ghost" title="New agent" aria-label="New agent" onClick={create}><Plus /></Button>}
         </div>
@@ -1213,7 +1213,7 @@ export function Residents({ cards, updated, embedded, shared, roster = [], refre
             const live = rows.filter(working);
             const latest = live[0] ?? rows.find(row => row.updatedAt && !row.archived);
             return <div key={agent.id}><Button variant="ghost" aria-pressed={agent.id === thread}
-            className="h-auto w-full justify-start gap-2 px-2 py-1.5 text-left aria-pressed:bg-sidebar-accent [&_.buddy]:size-9"
+            className="h-auto w-full justify-start gap-2 px-2 py-1.5 text-left rounded-lg aria-pressed:bg-sidebar-accent [&_.buddy]:size-9"
             disabled={busy || (shared && !sharedFolder)} onClick={async () => {
               if (shared && !await openProject(agent,sharedFolder,save)) return;
               if (latest) select(agent.id, latest.taskId, latest.project);
@@ -1286,7 +1286,7 @@ export function Residents({ cards, updated, embedded, shared, roster = [], refre
           {!error && <Skeleton className="mt-4 h-12 w-52" />}</section>
         : <section className="hidden flex-1 flex-col items-center justify-center gap-4 px-6 text-center md:flex">
           {data && <>
-            <Companion id="resident" />
+            <CompanionScene />
             <h1 className="text-2xl font-semibold tracking-tight">{agents.length ? "Choose an agent" : "Create your first agent"}</h1>
             <p className="max-w-sm leading-relaxed text-muted-foreground">
               {agents.length ? "Pick a chat from the sidebar or give another agent its own role." :

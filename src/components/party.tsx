@@ -1,11 +1,9 @@
-import { Check, Zap, TriangleAlert } from "lucide-react";
-import type { DISPLAY } from "@/lib/client";
 import { stats, rarities, stages, type Partner } from "@/lib/progression";
 import companions from "@/lib/companions.json";
 import "./party.css";
 
-export function Companion({ id, active = false, partner, preview, state }: {
-  id: string; active?: boolean; partner?: Partner; preview?: number; state?: keyof typeof DISPLAY;
+export function Companion({ id, active = false, partner, preview }: {
+  id: string; active?: boolean; partner?: Partner; preview?: number;
 }) {
   const info = partner && stats(partner);
   const stage = preview ?? info?.stage ?? 2;
@@ -29,21 +27,26 @@ export function Companion({ id, active = false, partner, preview, state }: {
         </span>
       )}
       {(rarity >= 2 || stage === 5) && <i>✦</i>}
-      {state === "input" && <b className="signal input">!</b>}
-      {state === "waiting" && <b className="signal idle">z</b>}
-      {state === "running" && <b className="signal running"><Zap size={13} fill="currentColor"/></b>}
-      {state === "done" && <b className="signal done"><Check size={13} strokeWidth={3}/></b>}
-      {state === "error" && <b className="signal error"><TriangleAlert size={13}/></b>}
     </span>
   );
 }
 
 export function DeckLogo() {
-  return <svg viewBox="0 0 30 26" width="34" aria-hidden shapeRendering="crispEdges">
-    <path fill="#14152b" d="M4 3h22v2h2v16h-2v2H4v-2H2V5h2z"/>
-    <path fill="#ffbc46" d="M4 6h22v14H4z"/>
-    <path fill="#fff197" d="M4 5h22v3H4z"/>
-    <path fill="#25243f" d="M6 9h18v9H6z"/>
-    <path fill="#99f6ee" d="M10 11h3v5h-3zm7 0h3v5h-3z"/>
-  </svg>;
+  return (
+    <svg width="34" height="34" viewBox="0 0 34 34" aria-hidden="true" className="shrink-0">
+      <rect x="1" y="1" width="32" height="32" rx="10" fill="var(--control)" />
+      <path d="m8 21 9 5 9-5" fill="none" stroke="#c2b8ff" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
+      <path d="M7.5 13.8c0-.8.4-1.5 1.2-1.9l7.2-3.8a2.4 2.4 0 0 1 2.2 0l7.2 3.8a2 2 0 0 1 1.2 1.9v2.5c0 .8-.4 1.5-1.2 1.9l-7.2 3.7a2.4 2.4 0 0 1-2.2 0l-7.2-3.7a2 2 0 0 1-1.2-1.9z" fill="white" />
+      <path d="M14 14v2m6-2v2" stroke="var(--control)" strokeWidth="2.3" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+export function CompanionScene() {
+  return (
+    <div className="companion-scene" aria-hidden="true">
+      <Companion id="dawn" />
+      <Companion id="dusk" />
+    </div>
+  );
 }

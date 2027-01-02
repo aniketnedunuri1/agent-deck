@@ -229,7 +229,7 @@ try {
   await toggle.click();
   assert.equal(await toggle.getAttribute("aria-expanded"),"false");
   assert.equal(await roster.locator(".party-row").count(),0);
-  await second.locator(".session-folder .party-row").first().waitFor();
+  await second.locator(".party-row").filter({hasText:"Chat 1"}).first().waitFor();
   await second.reload();
   await second.getByRole("button",{name:/All sessions/}).click();
   await toggle.waitFor();

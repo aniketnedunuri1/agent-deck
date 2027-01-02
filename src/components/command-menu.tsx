@@ -12,7 +12,7 @@ import {
 } from "@/components/ui/command";
 import { AgentMark } from "@/components/deck";
 import { DISPLAY, displayState, STATUS, type ClientSession } from "@/lib/client";
-import type { SessionStatus } from "@/lib/types";
+import { agentInfo, type SessionStatus } from "@/lib/types";
 
 export function CommandMenu({
   now,
@@ -40,9 +40,9 @@ export function CommandMenu({
   const icons = { running: Loader, waiting: Clock, stopped: CirclePause, completed: CircleCheck };
   return (
     <CommandDialog open={open} onOpenChange={onOpenChange}>
-      <CommandInput placeholder="Jump to a session or run a command…" />
+      <CommandInput placeholder="Search sessions and commands…" />
       <CommandList>
-        <CommandEmpty>No results.</CommandEmpty>
+        <CommandEmpty>No matching sessions or commands.</CommandEmpty>
         <CommandGroup heading="Actions">
           <CommandItem onSelect={() => go(onNew)}>
             <Plus className="size-4" />
@@ -65,10 +65,13 @@ export function CommandMenu({
         </CommandGroup>
         <CommandGroup heading="Sessions">
           {sessions.map((s) => (
-            <CommandItem key={s.key} value={`${s.title} ${s.cwd ?? ""} ${s.agent} ${s.key}`} onSelect={() => go(() => onSelect(s.key))}>
+            <CommandItem key={s.key} value={`${s.title} ${s.cwd ?? ""} ${agentInfo(s.agent).label} ${s.key}`} onSelect={() => go(() => onSelect(s.key))}>
               <AgentMark agent={s.agent} />
-              <span className="truncate">{s.title}</span>
-              <span className="ml-auto text-xs text-muted-foreground">{DISPLAY[displayState(s, now)].label}</span>
+              <span className="grid min-w-0 gap-0.5">
+                <span className="truncate font-medium">{s.title}</span>
+                <span className="truncate text-xs text-muted-foreground">{agentInfo(s.agent).label}{s.cwd && " · " + s.cwd}</span>
+              </span>
+              <span className="ml-auto shrink-0 text-xs text-muted-foreground">{DISPLAY[displayState(s, now)].label}</span>
             </CommandItem>
           ))}
         </CommandGroup>

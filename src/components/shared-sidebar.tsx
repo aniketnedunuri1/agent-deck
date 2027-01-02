@@ -24,9 +24,9 @@ export function ProjectIcon({github}:{github?:boolean}) {
 export function ProjectSelect({ projects, value, choose, busy }: {
   projects: SharedProject[]; value: string; choose: (folder: string) => void; busy?: boolean;
 }) {
-  return <label className="flex h-10 min-w-0 flex-1 items-center gap-2 rounded-lg border bg-background px-3 text-sm">
+  return <label className="project-select flex h-10 min-w-0 flex-1 items-center gap-2 rounded-lg border bg-background px-3 text-sm">
     <ProjectIcon github={!!projects.find(p=>p.folder===value)?.repository}/>
-    <select aria-label="Project" className="min-w-0 flex-1 truncate bg-background" disabled={busy}
+    <select aria-label="Project" className="h-full min-w-0 flex-1 truncate bg-background font-medium outline-none" disabled={busy}
       value={value} onChange={e => choose(e.target.value)}>
       {!projects.some(p=>p.folder===value) && <option disabled value={value}>{value ? "Project unavailable" : "Select project"}</option>}
       {projectGroups(projects).map(({label,items})=><optgroup key={label} label={label}>
@@ -100,7 +100,7 @@ export function NewProject({ close, created, repositories=[] }: { repositories?:
         <DialogDescription>Start empty or import a trusted folder once. Both devices will use the files on your private server. The original folder stays unchanged.</DialogDescription>
       </DialogHeader>
       {!!repositories.length && <label className="grid gap-2 text-sm">GitHub repository
-        <select className="h-10 rounded-lg border bg-background px-2" disabled={busy} value={repository?.id ?? ""}
+        <select className="h-10 min-w-0 rounded-lg border bg-background px-2" disabled={busy} value={repository?.id ?? ""}
           onChange={event=>{
             const selected=repositories.find(item=>item.id===Number(event.target.value));
             select(selected); confirmStorage(false); setFiles(undefined); setName(selected?.name.split("/")[1] ?? "");

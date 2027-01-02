@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { ArrowLeft, ArrowUp, ChevronRight, Cloud, Laptop, Plus } from "lucide-react";
+import { ArrowLeft, ArrowUp, BookOpen, Bot, ChevronRight, Cloud, Laptop, Plus, Terminal } from "lucide-react";
 import { useSessionRoster } from "./resident-sessions";
 import { Residents } from "./residents";
 import { RenameSession } from "./rename-session";
@@ -13,7 +13,7 @@ import type { Partner } from "@/lib/progression";
 
 type Snapshot = { partners?: (Partner | null)[]; workspace: string; sessions: { id: string; name?: string; started: number }[]; output: string };
 const label = (id: string) => (id.startsWith("claude") ? "Claude Code" : "Codex");
-const button = "min-h-11 rounded-lg bg-muted px-3 font-medium active:bg-accent disabled:opacity-50";
+const button = "min-h-11 rounded-lg bg-muted px-3 font-medium hover:bg-accent hover:text-accent-foreground disabled:opacity-50";
 const controls = [
   ["Escape", "Esc"],
   ["Tab", "Tab"],
@@ -121,22 +121,23 @@ export function CloudDeck({ remote }: { remote: boolean }) {
           <DeckLogo/>
         )}
         <div className="min-w-0 flex-1">
-          <h1 className="truncate text-xl font-bold tracking-tight">{id ? name || label(id) : "Agent Deck"}</h1>
+          <h1 className="truncate text-lg font-semibold tracking-tight">{id ? name || label(id) : "Agent Deck"}</h1>
           <p className="flex items-center gap-1 truncate text-xs text-muted-foreground">
             <Icon size={13}/>
-            {remote ? "Cloud" : "Local preview"} · {data?.workspace ?? "Connecting…"}{" "}
-            {id && "· " + id.slice(-5)}
+            <span className="shrink-0">{remote ? "Cloud" : "Local preview"}</span>
+            <span className="truncate" title={data?.workspace}>· {data?.workspace ?? "Connecting…"}</span>
+            {id && <span className="shrink-0">· {id.slice(-5)}</span>}
           </p>
         </div>
         {id && <RenameSession key={id} title={name || label(id)} custom={!!name} save={async next => {
           await request(id, { action: "rename", name: next });
           update(prev => prev && { ...prev, sessions: prev.sessions.map(s => s.id === id ? { ...s, name: next } : s) });
         }}/>}
-        {!id && <button className={button} onClick={() => showResidents(true)}>Agents</button>}
-        {!id && <button className="dex-open" onClick={()=>showDex("all")} aria-label="Companion Dex">Dex</button>}
+        {!id && <button className="dex-open" onClick={() => showResidents(true)}><Bot size={17} />Agents</button>}
+        {!id && <button className="dex-open" onClick={()=>showDex("all")} aria-label="Companion Dex" title="Companion Dex"><BookOpen size={17} /><span>Dex</span></button>}
         {id && (
           <button
-            className="min-h-11 text-destructive"
+            className="min-h-11 text-sm font-medium text-destructive"
             disabled={busy}
             onClick={() => confirm("Stop this agent and close its terminal?") && act("end")}
           >
@@ -151,45 +152,59 @@ export function CloudDeck({ remote }: { remote: boolean }) {
         </p>
       )}
       {!id ? (
-        <section className="overflow-auto pb-8">
-          <h2 className="mt-7 mb-3 text-lg font-semibold tracking-tight">Start a session</h2>
-          <div className="grid grid-cols-2 gap-3">
-            {["claude", "codex"].map((agent) => (
-              <button
-                key={agent}
-                disabled={busy || !data || !!error}
-                onClick={() => act("start", { agent })}
-                className="start-session flex items-center justify-between disabled:opacity-50"
-              >
-                {label(agent)}
-                <Plus size={18} />
-              </button>
-            ))}
+        <section className="overflow-y-auto pb-8">
+          <div className="cloud-launcher">
+            <h2>Start a session</h2>
+            <div className="grid grid-cols-2 gap-3">
+              {["claude", "codex"].map((agent) => (
+                <button
+                  key={agent}
+                  disabled={busy || !data || !!error}
+                  onClick={() => act("start", { agent })}
+                  className="cloud-provider disabled:opacity-60"
+                >
+                  <Companion id={agent} partner={data?.partners?.find(p => p?.agent === agent) ?? undefined} />
+                  {label(agent)}
+                  <Plus size={18} />
+                </button>
+              ))}
+            </div>
           </div>
-          <h2 className="mt-8 mb-3 text-lg font-semibold tracking-tight">Open sessions</h2>
+
+          <h2 className="mt-8 mb-3 flex items-center gap-2 text-lg font-semibold tracking-tight">
+            Open sessions
+            {data && <span className="session-count">{data.sessions.length}</span>}
+          </h2>
+          {!data && !error && <p role="status" className="text-muted-foreground">Loading sessions…</p>}
           {data?.sessions.length === 0 && (
-            <p className="rounded-xl border border-dashed bg-muted p-5 text-muted-foreground">
-              Start an agent above. You can close this page and come back while the host stays on.
-            </p>
+            <div className="cloud-empty">
+              <Terminal size={22} />
+              <h3>No open sessions</h3>
+              <p>Choose an agent above. You can return to a session while the host stays on.</p>
+            </div>
           )}
-          {data?.sessions.map((s) => (
-            <button
-              key={s.id}
-              onClick={() => open(s.id)}
-              disabled={busy}
-              className="party-card mb-3 flex w-full items-center gap-3 text-left"
-            >
-              <Companion id={s.id} partner={data.partners?.find(p => p?.agent === s.id.split("-")[0]) ?? undefined}/>
-              <span className="min-w-0 flex-1 font-semibold">
-                {s.name && <span className="block truncate">{s.name}</span>}
-                {label(s.id)} <span className="text-muted-foreground">· {s.id.slice(-5)}</span>
-              </span>
-              <span className="text-xs text-muted-foreground">
-                {new Date(s.started).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}
-              </span>
-              <ChevronRight size={16} />
-            </button>
-          ))}
+          {!!data?.sessions.length && (
+            <div className="session-group">
+              {data.sessions.map((s) => (
+                <button
+                  key={s.id}
+                  onClick={() => open(s.id)}
+                  disabled={busy}
+                  className="party-card w-full gap-3 text-left"
+                >
+                  <Companion id={s.id} partner={data.partners?.find(p => p?.agent === s.id.split("-")[0]) ?? undefined} />
+                  <span className="task">
+                    <strong>{s.name || label(s.id)}</strong>
+                    <span>{s.name && label(s.id) + " · "}{s.id.slice(-5)}</span>
+                  </span>
+                  <time className="text-xs text-muted-foreground" dateTime={new Date(s.started).toISOString()}>
+                    {new Date(s.started).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}
+                  </time>
+                  <ChevronRight className="text-muted-foreground" size={16} />
+                </button>
+              ))}
+            </div>
+          )}
         </section>
       ) : (
         <>
@@ -199,11 +214,11 @@ export function CloudDeck({ remote }: { remote: boolean }) {
               const p = e.currentTarget;
               follow.current = p.scrollHeight - p.scrollTop - p.clientHeight < 35;
             }}
-            className="my-3 min-h-0 flex-1 overflow-auto rounded-xl bg-[#181818] p-3 font-mono text-[clamp(10px,3.5vw,16px)] leading-relaxed text-neutral-100"
+            className="my-3 min-h-0 flex-1 overflow-auto rounded-2xl bg-muted p-4 font-mono text-[clamp(12px,3.2vw,15px)] leading-relaxed text-foreground"
           >
             {data?.output.trimEnd() || "Connecting…"}
           </pre>
-          <div className="mb-2 flex gap-1 overflow-x-auto">
+          <div className="mb-2 flex shrink-0 gap-1 overflow-x-auto">
             {controls.map(([key, name]) => (
               <button
                 key={key}
@@ -217,7 +232,7 @@ export function CloudDeck({ remote }: { remote: boolean }) {
             ))}
           </div>
           <form
-            className="flex items-end gap-2 rounded-xl border p-2"
+            className="message-composer flex shrink-0 items-end gap-2 p-2"
             onSubmit={(e) => {
               e.preventDefault();
               act("send", { text: draft });
@@ -225,15 +240,15 @@ export function CloudDeck({ remote }: { remote: boolean }) {
           >
             <textarea
               aria-label="Message"
-              rows={2}
+              rows={1}
               disabled={busy}
               placeholder={"Message " + label(id)}
-              className="min-w-0 flex-1 resize-none p-1 text-base outline-none"
+              className="field-sizing-content min-w-0 flex-1 resize-none p-1 text-base outline-none"
               value={draft}
               onChange={(e) => edit({ ...drafts, [id]: e.target.value })}
             />
             <button
-              className="rounded-full bg-primary p-3 text-primary-foreground disabled:opacity-40"
+              className="grid shrink-0 place-items-center bg-(--control) text-(--control-foreground) disabled:opacity-40"
               aria-label="Send"
               disabled={!draft.trim() || busy || !!error}
             >

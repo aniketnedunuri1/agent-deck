@@ -435,7 +435,7 @@ The queue pins the provider, configured model and reasoning at submission. For a
 - **Provider quota** is separate from daily attempts. When the worker recognizes a CLI quota rejection or a compatible endpoint returns HTTP 429, that attempt fails. Other queued work for the same provider waits across worker restarts. The wait defaults to five minutes. A usable HTTP Retry-After or Claude reset time sets the wait between one second and seven days. Other providers can continue independently. Unknown CLI errors may appear as ordinary failures.
 - **Retry** creates a new attempt for a failed or stopped turn with the original routing. If the provider or model has changed, review the new target and send a fresh message. Inspect the previous error and provider activity first. A process can exit after a provider accepted work but before an answer reached SQLite.
 
-The worker renews a lease in SQLite about once a second. An attempt times out after 15 minutes. A replacement worker can take over after 20 seconds without a heartbeat. It marks interrupted attempts failed and previously cancelled attempts stopped. It does not automatically replay an uncertain provider call.
+The worker renews a lease in SQLite about once a second. Resident turns have no fixed time limit. A replacement worker can take over after 20 seconds without a heartbeat. It marks interrupted attempts failed and previously cancelled attempts stopped. It does not automatically replay an uncertain provider call.
 
 On desktop, choose **Draft mission** under an answer to open a mission draft with the reply as its objective. Review the objective and select a trusted Git repository before starting. An agent’s default empty folder is usually unsuitable for a mission.
 

@@ -6,7 +6,6 @@ import { totalmem } from "node:os";
 export async function executeTurn(work, controller, runTurn, now, report) {
   const {signal} = controller;
   const started = now();
-  const timeout = setTimeout(() => controller.abort(Error("Time limit exceeded (15 min).")), 15 * 60_000);
   const result = {answer:"", error:"", inputTokens:null, outputTokens:null};
   let lastEvent = started;
   const heartbeat = setInterval(() => {
@@ -40,7 +39,6 @@ export async function executeTurn(work, controller, runTurn, now, report) {
     result.error = String(signal.reason?.message || error?.message || "").trim().slice(0,2000) || "Provider failed.";
   } finally {
     clearInterval(heartbeat);
-    clearTimeout(timeout);
   }
   return {...result, durationMs:Math.max(0,now()-started)};
 }

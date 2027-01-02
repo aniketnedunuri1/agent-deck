@@ -213,3 +213,18 @@ test("a changed prompt cannot count as a matching evaluation",async t=>{
   mutate({action:"send",thread,taskId,prompt:"List something else",requestId:randomUUID()});
   assert.equal(cli("report",directory).results[0].status,"mismatch");
 });
+
+test("resident CLI survives the standalone mission deadline",async t=>{
+  const {root}=fixture(t);
+  const last=path.join(root,"reply");
+  writeFileSync(path.join(root,"codex"),`#!${process.execPath}
+    require("node:fs").writeFileSync(${JSON.stringify(last)},"finished");
+  `,{mode:0o700});
+  t.mock.timers.enable({apis:["setTimeout"]});
+  const result=runAgent({agent:"codex",resident:true,review:true,cwd:root,last,
+    prepare:()=>"fixture",stopped:()=>false});
+  // Resume after prepare() and advance the clock while the child is active.
+  await Promise.resolve();
+  t.mock.timers.tick(3600000);
+  assert.equal(await result,"finished");
+});

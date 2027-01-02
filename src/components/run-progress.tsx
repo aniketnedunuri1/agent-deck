@@ -23,10 +23,12 @@ export function RunClock({ turn }: { turn: Turn }) {
     return () => clearInterval(timer);
   }, [turn.status, turn.queueMs]);
   if (now == null || turn.queueMs == null || turn.status !== "running") return null;
-  const remaining = Math.max(0, Math.min(900, Math.ceil((turn.createdAt + turn.queueMs + 900000 - now) / 1000)));
-  return <span className={"inline-flex shrink-0 items-center gap-1 text-xs tabular-nums " + (remaining <= 120 ? "text-amber-500" : "")}
-    title="Approximate time until the 15-minute run limit">
-    <Clock3 className="size-3.5" />{remaining ? Math.floor(remaining / 60) + ":" + String(remaining % 60).padStart(2, "0") + " to limit" : "Awaiting final status"}
+  const elapsed = Math.max(0, Math.floor((now - turn.createdAt - turn.queueMs) / 1000));
+  const minutes = Math.floor(elapsed / 60);
+  const seconds = String(elapsed % 60).padStart(2, "0");
+  return <span className="inline-flex shrink-0 items-center gap-1 text-xs tabular-nums"
+    title="Approximate time since the worker picked up this run">
+    <Clock3 className="size-3.5" />{minutes}:{seconds} elapsed
   </span>;
 }
 

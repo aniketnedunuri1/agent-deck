@@ -270,3 +270,24 @@ test("quiet runs report elapsed time and stop updating after completion", async 
   assert.equal(events.length,2);
   assert.match(events[1],/30s elapsed/);
 });
+
+test("Cloud progress identifies named checks without command arguments, output or private messages",async()=>{
+  const {agentStream}=await import("./agent-runner.mjs");
+  const {progressTracker,safeProgress}=await import("./resident-progress.mjs");
+  const events=[];
+  const decode=agentStream("codex",{onActivity(){},onProgress:progressTracker(value=>events.push(safeProgress(value)))});
+  const emit=(item,type="item.completed")=>decode(JSON.stringify({type,item})+"\n");
+  emit({type:"reasoning",text:"private thought"});
+  emit({type:"agent_message",phase:"final_answer",text:"not ready"});
+  emit({type:"agent_message",phase:"commentary",text:"Using /home/person/secret"});
+  assert.equal(events.length,0);
+  emit({type:"agent_message",phase:"commentary",text:"Checking the phone layout"});
+  const item={type:"command_execution",id:"a",command:"/bin/bash -lc 'timeout 120 npm run test:shared > /tmp/log'"};
+  emit(item,"item.started");
+  assert.equal(events.at(-1).checks[0].state,"running");
+  emit({...item,exit_code:1,aggregated_output:"hidden shell text\nℹ pass 12\nℹ fail 1\n"});
+  assert.deepEqual(events.at(-1),{note:"Checking the phone layout",checks:[{label:"Shared browser tests",state:"failed",pass:12,fail:1}]});
+  emit({...item,command:"npm run build",exit_code:0});
+  assert.equal(events.at(-1).checks[1].label,"Build");
+  assert.doesNotMatch(JSON.stringify(events),/hidden|tmp|secret|private|not ready/);
+});

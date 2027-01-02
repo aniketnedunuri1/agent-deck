@@ -340,3 +340,24 @@ test("folder evidence detects same-size edits and refuses symlinks",async t=>{
   symlinkSync("a",join(folder,"b"));
   assert.equal(await folderStamp(folder),null);
 });
+
+test("live source previews omit sensitive paths, secrets and untracked contents",async t=>{
+  const {changes,safeProgress,observeChanges}=await import("./resident-progress.mjs");
+  const data=await fixture(t);
+  const task=await checkout(data.repo,randomUUID(),data);
+  writeFileSync(join(task.folder,"test.txt"),"changed");
+  writeFileSync(join(task.folder,"new.ts"),"hidden content");
+  writeFileSync(join(task.folder,"secrets.ts"),"private");
+  const view=safeProgress(await changes(task));
+  assert.equal(view.total,2);
+  assert.deepEqual(view.files[0],{name:"test.txt",add:1,del:1,patch:"-base\n+changed"});
+  assert.deepEqual(view.files[1],{name:"new.ts",fresh:true});
+  const activity=[];
+  const finish=await observeChanges(task,()=>{},line=>activity.push(line));
+  assert.deepEqual(activity,[]);
+  writeFileSync(join(task.folder,"test.txt"),"password=doNotSend");
+  await finish();
+  assert.deepEqual(activity,["Updated test.txt"]);
+  assert.equal(safeProgress(await changes(task)).files[0].patch,undefined);
+  assert.deepEqual(safeProgress({files:[{name:"../outside.js",fresh:true},{name:"/etc/file.ts",fresh:true}]}).files,[]);
+});

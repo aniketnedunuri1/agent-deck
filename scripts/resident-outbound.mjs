@@ -1,3 +1,4 @@
+import { progressTracker, observeChanges } from "./resident-progress.mjs";
 import { cloudFolder, cloudWrite, sharedRoot } from "./resident-cloud.mjs";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -80,9 +81,10 @@ export async function runOutbound({
     input.verifyLaunch();
     input.onActivity(task.branch+" · "+task.base);
     input.onCheckout(await observeCheckout(task,signal,!!input.onWriterState));
+    const finishProgress=await observeChanges(task,input.onWriterState && input.onProgress,input.onActivity);
     input.onWriterState?.("running");
     try { return await runTurn({...input,agent:{...agent,folder:task.folder},isolatedRepository:true}); }
-    finally { input.onCheckout(await observeCheckout(task,undefined,!!input.onWriterState),true); }
+    finally { await finishProgress(); input.onCheckout(await observeCheckout(task,undefined,!!input.onWriterState),true); }
   }
   async function operation(op,signal,check) {
     if (op.claim.device!=="cloud" || !env.DECK_GIT_ROOT) throw Error("Cloud Git unavailable.");
@@ -146,8 +148,8 @@ export async function pollQueue({config,runTurn,fetch,availableMemory,signal,now
   async function poll() {
     // Activity or results can arrive while fetch is pending. Only retire results
     // included in this exact request, after a matching acknowledgement.
-    const jobs = Array.from(active, ([id,{activity,result,attempt,checkout,recovery}]) =>
-      ({id,activity,result,attempt,checkout,...(result && recovery ? {recovery} : {})}));
+    const jobs = Array.from(active, ([id,{activity,result,attempt,checkout,recovery,progress}]) =>
+      ({id,activity,result,attempt,checkout,progress,...(result && recovery ? {recovery} : {})}));
     const receipt=control && {attempt:control.attempt,result:control.result};
     const body = JSON.stringify({operations:!!operation,operation:receipt,protocol:2,owner,sequence:++sequence,...details(),...memorySample(availableMemory()),jobs});
     const timeout = AbortSignal.timeout(Math.min(4000,timeLeft()));
@@ -183,6 +185,7 @@ export async function pollQueue({config,runTurn,fetch,availableMemory,signal,now
         });
     }
     for (const job of jobs) {
+      if (job.progress && active.get(job.id)?.progress===job.progress) delete active.get(job.id).progress;
       if (job.result) active.delete(job.id);
       else if (active.get(job.id)?.checkout===job.checkout) delete active.get(job.id).checkout;
     }
@@ -202,6 +205,7 @@ export async function pollQueue({config,runTurn,fetch,availableMemory,signal,now
         const before=job.recovery && !input.turn.repository && await folderStamp(input.agent.folder);
         try {
           return await runTurn({...input, sharedProject:true,
+            onProgress:!config.mac && input.turn.execution==="cloud" && input.turn.thread===input.agent.id ? progressTracker(value=>{job.progress=value;}) : undefined,
             onWriterState:job.recovery ? state=>{job.recovery.state=state;} : undefined,
             onCheckout:(value,final=false)=>{
               job.checkout=value;

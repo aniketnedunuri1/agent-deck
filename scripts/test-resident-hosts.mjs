@@ -817,3 +817,17 @@ for (const size of [8295, 16001, 101000]) test("Cloud preserves a "+size+" chara
   assert.ok(job.agent.instructions.endsWith(JSON.stringify(brief)));
   assert.equal(read().turns.filter(turn=>turn.agent===forge).length,1);
 });
+
+test("live progress stays on its originating turn, including after completion",async t=>{
+  const {send,poll,read}=await cloudPair(t);
+  send();
+  const [plan]=poll().work;
+  const [forge]=poll([report(plan,{result:proposed})]).work;
+  const progress={checks:[{label:"Build",state:"running"}],note:"Checking layout"};
+  poll([report(forge,{progress})]);
+  assert.deepEqual(read().turns.at(-1).progress,progress);
+  progress.checks[0].state="passed";
+  poll([report(forge,{progress,result})]);
+  assert.equal(read().turns.at(-1).progress.checks[0].state,"passed");
+  assert.equal(read().turns[0].progress,undefined);
+});

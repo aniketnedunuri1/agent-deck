@@ -153,6 +153,12 @@ export type Turn = {
   answer: string;
   source: "user" | "routine" | "group";
   status: "queued" | "running" | "completed" | "failed" | "stopped";
+  progress?: {
+    note?: string;
+    checks?: { label: string; state: "running" | "passed" | "failed" | "ended"; pass?: number; fail?: number; skipped?: number }[];
+    files?: { name: string; add?: number; del?: number; fresh?: boolean; patch?: string }[];
+    total?: number;
+  };
   trace?: string;
   activity: string;
   error: string;

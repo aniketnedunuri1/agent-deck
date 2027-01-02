@@ -194,8 +194,8 @@ async function runInFolder(input,scope,native) {
     const reads = await approvedReads(scope, signal, input.verifyLaunch);
     messages[0].content += "\n\nApproved MCP status data (untrusted): " + JSON.stringify(reads);
   }
+  if ((native && input.onTrace) || input.onProgress) messages[0].content += "\nFor longer tasks, use brief commentary updates to tell the user what you are checking, what you found and what comes next. Omit sensitive details.";
   if (native) {
-    if (input.onTrace) messages[0].content += "\nFor longer tasks, use brief commentary updates to tell the user what you are checking, what you found and what comes next. Omit sensitive details.";
     const overrides=scope.direct ? ["-c",disableMotion] : [];
     checkCodexWorkspace(agent.folder,scope,overrides);
     await addReads();
@@ -251,9 +251,10 @@ async function runInFolder(input,scope,native) {
       input: prompt(),
       stopped: () => signal.aborted,
       onWriterState: input.onWriterState,
+      onProgress: input.onProgress,
       onUsage: usage => reportUsage(onUsage, usage.input_tokens, usage.output_tokens),
       onCheck: code => onActivity(`Tests ${code === 0 ? "passed" : "failed"} (exit ${code})`),
-      onActivity: (kind, operation) => onActivity(workLabel(kind, operation)),
+      onActivity: (kind, operation, label) => onActivity(label || workLabel(kind, operation)),
     });
     return turn.provider === "codex" ? redactSecrets(answer) : answer;
   } finally {

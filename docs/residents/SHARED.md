@@ -79,6 +79,12 @@ In a Cloud task, send a new implementation request to Commando with **Allow edit
 
 Commando should answer questions directly. Turn off edits to guarantee a read-only reply. Automatic assignment requires agent control and a single active Cloud Codex agent named Forge with access to the same project. Without that route, the composer shows that Commando handles requests directly. A stopped plan, newer message during planning, invalid brief or changed access can prevent assignment. Check the conversation for the Forge run before sending another request. To retry a stopped handoff, review any interrupted write first and send a new message.
 
+### Follow a Cloud run
+
+Open **View log** in direct chat. The timer estimates time left before the 15-minute limit from the worker claim. Named checks show the latest observed result for each check. Counts appear when the command returns recognizable test totals. Redirected output, compound commands and unclassified events can lack results. Brief updates appear when Codex explicitly marks them as commentary.
+
+During a repository edit, the worker samples Git about every eight seconds and at exit. Expand the source list for up to 40 filtered files compared with HEAD, including earlier work. An Updated line marks a change in the sampled diff. New files show names only. Tracked previews show up to 12 changed lines, can be incomplete and may contain source text. Sensitive patterns are filtered, but keep secrets out of source. Review the full checkout before publishing. Historical runs have no backfilled progress.
+
 ### Resume an interrupted edit
 
 Drain active work before upgrading the web service, outbound worker and paired Mac worker together. The web service installs the `write_attempts` table, `write_blocks` view and updated claim trigger on first open.

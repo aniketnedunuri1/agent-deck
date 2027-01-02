@@ -56,6 +56,10 @@ try {
       input.verifyLaunch();
       if (input.turn.prompt==="Simulate an interrupted edit") {
         input.onWriterState("running");
+        input.onProgress({note:"Checking the sidebar"});
+        input.onProgress({label:"Lint",state:"passed"});
+        input.onProgress({files:[{name:"src/sidebar.ts",add:1,del:1,patch:"-before\n+after"}],total:1});
+        await sleep(9000);
         writeFileSync(join(input.agent.folder,"preserved.txt"),"keep this");
         input.onWriterState("stopped");
         throw Error("Simulated interruption");
@@ -245,6 +249,13 @@ try {
   assert.equal(calls[3].agent.folder,folder);
   assert.equal(calls[3].history[0].answer,"Reply number 3");
   await send(second,"Simulate an interrupted edit");
+  await button(second,"View log").click();
+  await second.getByText("Checking the sidebar",{exact:true}).first().waitFor();
+  await second.getByText(/Lint · passed/).first().waitFor();
+  await second.getByText(/to limit/).first().waitFor();
+  await second.getByText("1 changed source file").click();
+  await second.getByText("src/sidebar.ts").click();
+  await second.getByText("+after",{exact:true}).waitFor();
   await button(second,"Review & resume").click();
   assert.ok(await button(second,"Keep changes & resume").isDisabled());
   await button(second,"Keep paused").click();

@@ -16,6 +16,8 @@ import {
   Folder,
   Inbox,
   Layers,
+  List,
+  X,
   Loader,
   Moon,
   Plus,
@@ -28,7 +30,7 @@ import {
   Users,
   Map as MissionMap,
 } from "lucide-react";
-import { ContextMeter, matchesSession, ResidentRows, useSessionRoster } from "./resident-sessions";
+import { ContextMeter, matchesSession, residentCategory, ResidentRows, useSessionRoster } from "./resident-sessions";
 import type { SessionSummary } from "@/lib/residents";
 import { changeCard, dashboardChats, SharedTask } from "./shared-deck";
 import { Residents } from "./residents";
@@ -39,7 +41,7 @@ import { TeamTasks, useTeamHistory } from "./team-tasks";
 import { runningTeam } from "@/lib/teams";
 import { CompanionDex } from "./companion-dex";
 import { stats, stages, type Partner } from "@/lib/progression";
-import { DeckLogo, Companion } from "./party";
+import { DeckLogo, Companion, CompanionScene } from "./party";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -63,7 +65,8 @@ const STATUS_ICONS: Record<keyof typeof DISPLAY, React.ComponentType<{ className
   completed: CircleCheck,
 };
 
-const visibleRowSelector = ".party-list > .party-card .party-row, .session-folder[open] .party-row";
+const visibleRowSelector = ".party-row:not(details:not([open]) *)";
+const priority = {input: -2, error: -1, running: 0, waiting: 1, stopped: 2, completed: 3};
 
 const readKey = "agent-deck.read-turns";
 
@@ -82,6 +85,7 @@ export function Deck({ shared = false, mac = false }: { shared?: boolean; mac?: 
   }
   const [partners, setPartners] = React.useState<Map<string,Partner>>(new Map());
   const knownStages = React.useRef(new Map<string,number>());
+  const [localUnavailable, setLocalUnavailable] = React.useState(false);
   const [ghostty, setGhostty] = React.useState<string>("");
   const [meta, setMeta] = React.useState<Meta>({ installed: [], recentDirs: [], home: "" });
   const [filter, setFilter] = React.useState<Filter>({ status: "live", agent: "all" });
@@ -89,6 +93,20 @@ export function Deck({ shared = false, mac = false }: { shared?: boolean; mac?: 
   const [selected, setSelected] = React.useState<string | null>(null);
   const [menu, toggle] = React.useState(false);
   const listPane = React.useRef<HTMLDivElement>(null);
+  const navButton = React.useRef<HTMLButtonElement>(null);
+  const sidebar = React.useRef<HTMLElement>(null);
+  React.useEffect(() => {
+    if (!menu) return;
+    const narrow = window.matchMedia("(max-width: 767px)");
+    const close = () => toggle(false);
+    narrow.addEventListener("change", close);
+    sidebar.current?.querySelector<HTMLButtonElement>(".commands")?.focus();
+    const trigger = navButton.current;
+    return () => {
+      narrow.removeEventListener("change", close);
+      trigger?.focus({ preventScroll: true });
+    };
+  }, [menu]);
   const [query, search] = React.useState("");
   const [byFolder, setByFolder] = React.useState(true);
   const [sort, setSort] = React.useState("recent");
@@ -97,12 +115,12 @@ export function Deck({ shared = false, mac = false }: { shared?: boolean; mac?: 
   }, [filter, query, sort, byFolder]);
   const [chat, openChat] = React.useState<SessionSummary>();
   React.useEffect(() => {
-    if (!selected) return;
+    if (!selected && !chat) return;
     const row = listPane.current?.querySelector<HTMLButtonElement>(".party-row[aria-current=true]");
     const group = row?.closest("details");
     if (group) group.open = true;
     row?.scrollIntoView({ block: "nearest" });
-  }, [selected]);
+  }, [selected, chat]);
   const [residents, showResidents] = React.useState<boolean | SessionSummary>(false);
   const roster = useSessionRoster(shared);
   const { dashboard, refresh: refreshRoster } = roster;
@@ -128,7 +146,9 @@ export function Deck({ shared = false, mac = false }: { shared?: boolean; mac?: 
     try {
       const r = await fetch(`/api/sessions?days=${days}`);
       const j = await r.json();
-      if (!r.ok || j.scannedAt < lastScan.current) return;
+      if (!r.ok) throw Error();
+      if (j.scannedAt < lastScan.current) return;
+      setLocalUnavailable(false);
       lastScan.current = j.scannedAt;
       const list: ClientSession[] = j.sessions;
       const previous = previousSessions.current;
@@ -183,7 +203,7 @@ export function Deck({ shared = false, mac = false }: { shared?: boolean; mac?: 
       setGhostty(j.ghostty);
       setNow(Date.now());
     } catch {
-      /* server restarting */
+      setLocalUnavailable(true);
     }
   }, [days, shared, mac]);
 
@@ -230,13 +250,17 @@ export function Deck({ shared = false, mac = false }: { shared?: boolean; mac?: 
 
   React.useEffect(() => {
     const down = (e: KeyboardEvent) => {
-      if (dex || teamView || missions || residents) return;
+      if (dex || teamView || missions || residents || e.defaultPrevented || e.isComposing) return;
+      if (e.target instanceof Element && e.target.closest("[role=dialog], [role=listbox], [role=menu]") && !cmdOpen) return;
+      if (menu && e.key === "Escape") { toggle(false); return; }
       const typing = (e.target as HTMLElement)?.closest("input, textarea, [contenteditable]");
       if (e.key === "k" && (e.metaKey || e.ctrlKey)) {
         e.preventDefault();
+        toggle(false);
         setCmdOpen((o) => !o);
       } else if (e.key === "n" && (e.metaKey || e.ctrlKey)) {
         e.preventDefault();
+        toggle(false);
         setNewOpen(true);
       } else if (e.key === "Escape" && !typing && !cmdOpen && !newOpen && !e.defaultPrevented) {
         toggle(false);
@@ -247,7 +271,7 @@ export function Deck({ shared = false, mac = false }: { shared?: boolean; mac?: 
     };
     document.addEventListener("keydown", down);
     return () => document.removeEventListener("keydown", down);
-  }, [cmdOpen, newOpen, dex, teamView, missions, residents]);
+  }, [cmdOpen, newOpen, dex, teamView, missions, residents, menu]);
 
   const [deleting, setDeleting] = React.useState(false);
 
@@ -365,8 +389,10 @@ export function Deck({ shared = false, mac = false }: { shared?: boolean; mac?: 
   const residentList = listed.filter(row => filter.agent === "all" || row.provider === filter.agent);
   const visibleResidents = residentList.filter(row => matchesSession(row, filter.status) &&
     [row.title, row.project, dashboard?.projects.find(p=>p.folder===row.project)?.name ?? "", row.owner, row.provider].some(value => value.toLowerCase().includes(term)));
-  if (sort === "oldest") visibleResidents.reverse();
-  if (sort === "status") visibleResidents.sort((a, b) => a.status.localeCompare(b.status));
+  visibleResidents.sort((a, b) => {
+    if (sort === "status") return priority[residentCategory(a)] - priority[residentCategory(b)] || b.updatedAt - a.updatedAt;
+    return sort === "oldest" ? a.updatedAt - b.updatedAt : b.updatedAt - a.updatedAt;
+  });
   const visible = all.filter(
     (s) =>
       (!s.sharedTask || filter.status === "all" || s.live || !s.updatedAt || roster.updated - s.updatedAt < Number(days)*86400000) &&
@@ -375,7 +401,6 @@ export function Deck({ shared = false, mac = false }: { shared?: boolean; mac?: 
       (filter.status === "all" || (filter.status === "unread" ? unread.has(s.key) :
         filter.status === "live" ? s.live : sessionState(s) === filter.status)),
   );
-  const priority = {input: -2, error: -1, running: 0, waiting: 1, stopped: 2, completed: 3};
   visible.sort((a,b) => {
     if (filter.status === "unread" && sort !== "status") {
       return (b.finishedAt! - a.finishedAt!) * (sort === "oldest" ? -1 : 1);
@@ -401,6 +426,15 @@ export function Deck({ shared = false, mac = false }: { shared?: boolean; mac?: 
   const agentsShown = AGENTS.filter((a) => meta.installed.includes(a.id) || all.some((s) => s.agent === a.id) || listed.some(row => row.provider === a.id));
   const statusLabel = statusNav.find((n) => n.id === filter.status)!.label;
 
+  function filterFromSidebar(change: Partial<Filter>) {
+    setFilter(current => ({ ...current, ...change }));
+    // On tablets the sidebar stays visible while the conversation replaces the list.
+    if (window.matchMedia("(width < 64rem)").matches) {
+      openChat(undefined);
+      setSelected(null);
+    }
+  }
+
   function localTool(name: string) {
     toast(name + " runs on your Mac. In the Mac app, choose Deck → Mac tools and local history.");
   }
@@ -416,20 +450,22 @@ export function Deck({ shared = false, mac = false }: { shared?: boolean; mac?: 
 
   return (
     <div className="deck party flex h-dvh overflow-hidden">
-      {menu && <button aria-label="Close navigation" onClick={()=>toggle(false)} className="fixed inset-0 z-20 bg-black/25 md:hidden"/>}
+      {menu && <button tabIndex={-1} aria-label="Close navigation" onClick={()=>toggle(false)} className="fixed inset-0 z-20 bg-black/25 md:hidden"/>}
       {/* Sidebar */}
-      <aside className={cn("fixed inset-y-0 z-30 w-56 shrink-0 flex-col border-r bg-sidebar text-sidebar-foreground md:static md:flex",menu?"flex":"hidden")}>
-        <div className="app-drag brand flex h-20 shrink-0 items-center gap-3 px-6 pt-8 text-xl font-bold tracking-tight text-foreground">
+      <aside ref={sidebar} id="workspace-navigation" className={cn("fixed inset-y-0 z-30 w-60 shrink-0 flex-col border-r bg-sidebar text-sidebar-foreground md:static md:flex",menu?"flex":"hidden")}>
+        <div className="app-drag brand flex shrink-0 items-center gap-2 px-5 pt-6 text-lg font-semibold tracking-tight text-foreground">
           <DeckLogo/>Agent Deck
+          <button className="ml-auto grid size-10 place-items-center md:hidden" aria-label="Dismiss navigation" onClick={() => toggle(false)}><X size={18}/></button>
         </div>
-        <div className="px-4 pt-3">
+        <div className="px-3 pt-4">
           <button onClick={() => {toggle(false);setCmdOpen(true)}}
-            className="commands flex h-10 w-full items-center gap-2 rounded-xl border bg-background px-3 text-sm shadow-xs hover:bg-sidebar-accent">
+            className="commands flex h-10 w-full items-center gap-2 rounded-lg border bg-background px-3 text-sm hover:bg-sidebar-accent">
             <Search className="size-4" /> Commands <kbd className="ml-auto">⌘K</kbd>
           </button>
         </div>
-        <nav onClick={()=>toggle(false)} className="mt-5 flex-1 space-y-6 overflow-y-auto px-4">
+        <nav aria-label="Workspace and filters" onClick={()=>toggle(false)} className="mt-5 flex-1 space-y-5 overflow-y-auto px-3 pb-3">
           <div>
+            <p>Workspace</p>
             <NavRow icon={Bot} label="Persistent agents" active={false} onClick={() => showResidents(true)}
               hint="Chat, run routines and coordinate agents across sessions" />
             <NavRow icon={MissionMap} label="Missions" active={!!missions} onClick={()=>shared && !mac ? localTool("Missions") : showMissions("list")}
@@ -440,7 +476,7 @@ export function Deck({ shared = false, mac = false }: { shared?: boolean; mac?: 
               count={teams.tasks.filter(t=>runningTeam(t) || t.status==="ready").length}
               onClick={()=>{if (shared && !mac) return localTool("Team tasks"); showTeam("list");void teams.refresh();}}/>
             {shared && !mac ? <NavRow active={false} icon={Inbox} label="Workflow inbox" onClick={() => localTool("Workflow inbox")} /> : <WorkflowInbox lazy={mac}/>}
-            <p className="mt-4 px-3 pb-2 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">Status</p>
+            <p className="mt-5">Status</p>
             {statusNav.map((n) => {
               const terminals =
                 n.id === "unread" ? unread.size : n.id === "all" ? all.length : n.id === "live" ? count((s) => s.live) : count((s) => sessionState(s) === n.id);
@@ -449,7 +485,7 @@ export function Deck({ shared = false, mac = false }: { shared?: boolean; mac?: 
                 <NavRow
                   key={n.id}
                   active={filter.status === n.id}
-                  onClick={() => setFilter((f) => ({ ...f, status: n.id }))}
+                  onClick={() => filterFromSidebar({ status: n.id })}
                   icon={n.icon}
                   label={n.label}
                   count={c}
@@ -461,10 +497,10 @@ export function Deck({ shared = false, mac = false }: { shared?: boolean; mac?: 
             })}
           </div>
           <div>
-            <p className="px-3 pb-2 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">Agents</p>
+            <p>Agents</p>
             <NavRow
               active={filter.agent === "all"}
-              onClick={() => setFilter((f) => ({ ...f, agent: "all" }))}
+              onClick={() => filterFromSidebar({ agent: "all" })}
               icon={Bot}
               label="All agents"
               count={all.length + listed.length}
@@ -473,7 +509,7 @@ export function Deck({ shared = false, mac = false }: { shared?: boolean; mac?: 
               <NavRow
                 key={a.id}
                 active={filter.agent === a.id}
-                onClick={() => setFilter((f) => ({ ...f, agent: a.id }))}
+                onClick={() => filterFromSidebar({ agent: a.id })}
                 label={a.label}
                 count={count((s) => s.agent === a.id) + listed.filter(row => row.provider === a.id).length}
                 badge={<AgentMark agent={a.id} />}
@@ -490,7 +526,7 @@ export function Deck({ shared = false, mac = false }: { shared?: boolean; mac?: 
           </p> : <GhosttyState state={ghostty} />}
           <div className="flex items-center gap-2">
             <Select value={days} onValueChange={setDays}>
-              <SelectTrigger size="sm" className="h-7 flex-1 text-xs">
+              <SelectTrigger aria-label="Session history" size="sm" className="h-8 flex-1 text-xs">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -506,17 +542,21 @@ export function Deck({ shared = false, mac = false }: { shared?: boolean; mac?: 
       </aside>
 
       {/* Main */}
-      <div className="flex min-w-0 flex-1">
+      <main inert={menu} className="flex min-w-0 flex-1">
         <div className={cn("roster flex min-w-0 flex-1 flex-col", (current || chat) && "hidden lg:flex")}>
           <header className="app-drag skyline flex shrink-0 items-center gap-3">
-            <button className="app-no-drag grid size-10 place-items-center rounded-lg bg-black/50 md:hidden" aria-label="Navigation" onClick={()=>toggle(true)}><PanelLeft size={19}/></button>
-            <div className="app-no-drag ml-auto flex items-center gap-1">
+            <button className="app-no-drag grid size-10 place-items-center rounded-lg hover:bg-muted md:hidden" ref={navButton} aria-label="Navigation" aria-expanded={menu} aria-controls="workspace-navigation" onClick={()=>toggle(true)}><PanelLeft size={19}/></button>
+            <h1>
+              <span className="truncate">{statusLabel}</span>
+              <span className="session-count">{visible.length + visibleResidents.length}</span>
+            </h1>
+            <div className="app-no-drag ml-auto flex items-center gap-2">
               <Tooltip>
                 <TooltipTrigger asChild>
                   <Button
                     variant="ghost"
                     size="icon-sm"
-                    aria-label="Refresh" className="refresh mr-2"
+                    aria-label="Refresh" className="refresh"
                     onClick={async () => {
                       setRefreshing(true);
                       await load();
@@ -529,9 +569,9 @@ export function Deck({ shared = false, mac = false }: { shared?: boolean; mac?: 
                 <TooltipContent>Refresh — updates every few seconds</TooltipContent>
               </Tooltip>
               <button className="dex-open" aria-label="Companion Dex" title="Companion Dex" onClick={() => openDex((chat ? sharedCards.find(s => s.key === chat.taskId) : current)?.partnerId ?? "all", shared && !current)}>
-                <BookOpen size={17}/><span>Dex</span>
+                <BookOpen size={16}/><span>Companion Dex</span>
               </button>
-              <Button className="start-session" onClick={() => setNewOpen(true)}>
+              <Button className="start-session" title="New task (⌘N or Ctrl+N)" onClick={() => setNewOpen(true)}>
                 <Plus className="size-4" />
                 New task
               </Button>
@@ -539,18 +579,17 @@ export function Deck({ shared = false, mac = false }: { shared?: boolean; mac?: 
           </header>
 
           <div className="party-tools">
-            <h2>{filter.agent !== "all" && agentInfo(filter.agent).label + " · "}{statusLabel} <span>{visible.length + visibleResidents.length}</span></h2>
-            {filter.status === "live" && (
-              <div className="session-view" role="group" aria-label="Active session view">
-                <button aria-pressed={byFolder} onClick={() => setByFolder(true)}><Folder size={14}/> Folders</button>
-                <button aria-pressed={!byFolder} onClick={() => setByFolder(false)}>All</button>
-              </div>
-            )}
-            <label>
+            <label className="session-search">
               <Search size={16}/>
-              <input aria-label="Filter sessions" type="search" value={query} placeholder="Search tasks or folders"
+              <input aria-label="Filter sessions" type="search" value={query} placeholder="Search sessions"
                 onChange={e => search(e.target.value)}
                 onKeyDown={e => {
+                  if (e.nativeEvent.isComposing) return;
+                  if (e.key === "Escape" && query) {
+                    e.preventDefault();
+                    search("");
+                    return;
+                  }
                   if (e.key !== "Enter" && e.key !== "ArrowDown") return;
                   const first = listPane.current?.querySelector<HTMLButtonElement>(visibleRowSelector);
                   if (e.key === "Enter") first?.click();
@@ -560,7 +599,7 @@ export function Deck({ shared = false, mac = false }: { shared?: boolean; mac?: 
                   }
                 }}/>
             </label>
-            <label>
+            <label className="session-sort" data-active={sort !== "recent"} title={`Sort by ${sort}`}>
               <ArrowDownUp size={15}/>
               <select value={sort} aria-label="Sort sessions" onChange={e => setSort(e.target.value)}>
                 <option value="recent">Recent</option>
@@ -568,24 +607,57 @@ export function Deck({ shared = false, mac = false }: { shared?: boolean; mac?: 
                 <option value="status">Status</option>
               </select>
             </label>
+            {filter.status === "live" && (
+              <div className="session-view" role="group" aria-label="Active session view">
+                <button aria-label="Folders" title="Group by folder" aria-pressed={byFolder} onClick={() => setByFolder(true)}><Folder size={15}/><span>Folders</span></button>
+                <button aria-label="All" title="Show a single list" aria-pressed={!byFolder} onClick={() => setByFolder(false)}><List size={15}/><span>All</span></button>
+              </div>
+            )}
           </div>
-          <div ref={listPane} className="party-scroll flex-1 overflow-y-auto">
+          {filter.agent !== "all" && (
+            <button className="agent-filter" onClick={() => setFilter(f => ({ ...f, agent: "all" }))}
+              aria-label={`Clear ${agentInfo(filter.agent).label} filter`}>
+              {agentInfo(filter.agent).label}<X size={13} />
+            </button>
+          )}
+          <div ref={listPane} className="party-scroll flex-1 overflow-y-auto" onKeyDown={e => {
+            if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
+            const rows = Array.from(e.currentTarget.querySelectorAll<HTMLButtonElement>(visibleRowSelector));
+            const index = rows.indexOf(e.target as HTMLButtonElement);
+            if (index < 0) return;
+            e.preventDefault();
+            if (index === 0 && e.key === "ArrowUp") {
+              e.currentTarget.closest(".roster")?.querySelector<HTMLInputElement>(".session-search input")?.focus();
+            } else {
+              rows[index + (e.key === "ArrowUp" ? -1 : 1)]?.focus();
+            }
+          }}>
             <div>
-              {roster.unavailable && <p className="p-3 text-xs text-muted-foreground">Agent sessions unavailable. Retrying…</p>}
+              {localUnavailable && <p role="status" className="mb-2 rounded-lg bg-muted p-3 text-sm text-muted-foreground">Local sessions unavailable. Retrying…</p>}
+              {roster.unavailable && <p role="status" className="mb-2 rounded-lg bg-muted p-3 text-sm text-muted-foreground">Agent sessions unavailable. Retrying…</p>}
               <ResidentRows rows={visibleResidents} open={showResidents} projects={dashboard?.projects} />
               {(shared ? !dashboard && !sessions?.length : sessions === null) ? (
-                <div className="space-y-2 px-3">
-                  {Array.from({ length: 6 }).map((_, i) => (
-                    <Skeleton key={i} className="h-12 w-full" />
+                <div role="status" className="space-y-2">
+                  <span className="sr-only">Loading sessions</span>
+                  {Array.from({ length: 4 }, (_, i) => (
+                    <div key={i} className="flex h-16 items-center gap-4 px-3">
+                      <Skeleton className="size-10 rounded-full" />
+                      <div className="flex-1 space-y-2"><Skeleton className="h-3 w-1/3"/><Skeleton className="h-3 w-2/3"/></div>
+                    </div>
                   ))}
                 </div>
               ) : visible.length === 0 && !visibleResidents.length ? (
-                <div className="flex flex-col items-center justify-center gap-3 py-24 text-center">
-                  <Inbox className="size-8 text-muted-foreground/60" strokeWidth={1.5} />
-                  <p className="text-sm text-muted-foreground">{term ? "No matching sessions" : filter.status === "unread" ? "You’re caught up" : "No sessions here"}</p>
-                  <Button variant="outline" size="sm" onClick={() => term ? search("") : setNewOpen(true)}>
-                    {term ? "Clear search" : "New task"}
-                  </Button>
+                <div className="session-empty">
+                  {term ? <Search size={28} /> : <CompanionScene />}
+                  <h2>{term ? "No matching sessions" : filter.status === "unread" ? "You’re caught up" :
+                    filter.status === "live" ? "No active sessions" : "No sessions here"}</h2>
+                  {term ? <Button variant="outline" onClick={() => search("")}>Clear search</Button> :
+                    filter.agent !== "all" || (filter.status !== "live" && filter.status !== "all") ?
+                      <Button variant="outline" onClick={() => setFilter({status: "live", agent: "all"})}>View active sessions</Button> :
+                      <>
+                        <p>Start a task to follow its progress and reply here.</p>
+                        <Button onClick={() => setNewOpen(true)}><Plus />Start a task</Button>
+                      </>}
                 </div>
               ) : (
                 visible.length > 0 && <SessionList
@@ -627,7 +699,7 @@ export function Deck({ shared = false, mac = false }: { shared?: boolean; mac?: 
             onChanged={loadLocal}
           />
         )}
-      </div>
+      </main>
 
       {dex && <CompanionDex selected={dex} select={showDex} partners={sharedDex ? dashboard?.partners ?? [] : [...partners.values()]} reload={load} shared={sharedDex}/>}
       <CommandMenu
@@ -638,7 +710,11 @@ export function Deck({ shared = false, mac = false }: { shared?: boolean; mac?: 
         onAgents={() => showResidents(true)}
         onSelect={openSession}
         onNew={() => setNewOpen(true)}
-        onFilter={(status) => setFilter((f) => ({ ...f, status }))}
+        onFilter={(status) => {
+          openChat(undefined);
+          setSelected(null);
+          setFilter((f) => ({ ...f, status }));
+        }}
       />
       {missions && <Missions initial={missions} monitor={monitor} close={()=>showMissions("")} installed={meta.installed} folder={current?.cwd??meta.recentDirs[0]} home={meta.home}/>}
       {teamView && <TeamTasks history={teams} selected={teamView} select={showTeam}
@@ -700,7 +776,7 @@ function NavRow({
       <span className="truncate">{label}</span>
       <span className="ml-auto flex items-center gap-1.5">
         {dot && !!count && <span className={cn("size-1.5 rounded-full", dot, pulse && "animate-pulse")} />}
-        <span className="font-mono text-xs tabular-nums text-muted-foreground">{count}</span>
+        {count !== undefined && <span className="text-xs tabular-nums text-muted-foreground">{count}</span>}
       </span>
     </button>
   );
@@ -762,22 +838,23 @@ function SessionList({
     return (
       <div key={s.key} className="party-card" data-selected={selected === s.key}>
         {partner && info && <button className="profile-trigger" aria-label={`View ${info.name} in Companion Dex`} onClick={()=>onProfile(partner.id,shared)}>
-          <Companion id={s.key} active={state === "running"} state={state} partner={partner}/>
+          <Companion id={s.key} active={state === "running"} partner={partner}/>
           <progress aria-label="Evolution progress" value={info.progress} max={1}/>
         </button>}
         <button className="party-row" data-session-key={s.key} aria-current={selected === s.key} onClick={() => onSelect(s.key)} title={s.title}>
-          {!partner && <Companion id={s.key} active={state === "running"} state={state}/>}
+          {!partner && <Companion id={s.key} active={state === "running"}/>}
           <span className="task">
             <strong>
               {unread.has(s.key) && <span className="mr-2 inline-block size-2 rounded-full bg-emerald-500" title="Unread reply"><span className="sr-only">Unread reply </span></span>}
               {sharedWindow && !shared && <span className="mr-1.5 text-xs text-muted-foreground">Local</span>}
               {s.title}
             </strong>
-            {state === "input" && s.approval ? <span title={s.approval}>Approval requested · {s.approval}</span> :
+            {state === "input" && s.approval ? <span className="approval" title={s.approval}>Approval requested · {s.approval}</span> :
               <span>{s.lastRole === "user" && s.lastMessage ? "You: " : ""}{s.lastMessage || shortPath(s.cwd,home)}</span>}
           </span>
           <span className="project" title={shortPath(s.cwd,home)}>
             <strong>{agentInfo(s.agent).label}</strong>
+            {!shared && s.live && !s.terminalId && <span className="unlinked" title="Not matched to a Ghostty tab">{s.tty || "Unlinked"}</span>}
             <span><Folder size={12}/>{(shared ? s.cwd : s.cwd?.split("/").pop()) || "—"}</span>
           </span>
           <span className="condition" data-state={state} title={isUnread ? "Open chat to read and reply" : DISPLAY[state].hint}>
@@ -785,23 +862,24 @@ function SessionList({
             <small title={isUnread && s.finishedAt ? new Date(s.finishedAt).toLocaleString() : undefined}>{ago(isUnread && s.finishedAt ? s.finishedAt : s.updatedAt, now)}</small>
             <ContextMeter value={s.context} shared={shared}/>
           </span>
-          {!shared && s.live && !s.terminalId && <span className="unlinked" title="Not matched to a Ghostty tab">{s.tty || "Unlinked"}</span>}
         </button>
-        {shared ? <RenameSession title={s.title} save={async name => {
-          await changeCard(s.key,"rename",name); await refresh();
-        }} /> : <RenameChat session={s} refresh={refresh} />}
-        {(!shared || s.live) &&
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          className="size-7 shrink-0 text-muted-foreground/60 hover:text-destructive"
-          aria-label={`${shared ? "Close" : "Delete"} chat: ${s.title}`}
-          title={shared ? "Close chat" : "Delete chat"}
-          disabled={deleting}
-          onClick={() => onDeleteChat(s)}
-        >
-          <Trash2 className="size-4" />
-        </Button>}
+        <div className="row-actions">
+          {shared ? <RenameSession title={s.title} save={async name => {
+            await changeCard(s.key,"rename",name); await refresh();
+          }} /> : <RenameChat session={s} refresh={refresh} />}
+          {(!shared || s.live) &&
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            className="size-7 shrink-0"
+            aria-label={`${shared ? "Close" : "Delete"} chat: ${s.title}`}
+            title={shared ? "Close chat" : "Delete chat"}
+            disabled={deleting}
+            onClick={() => onDeleteChat(s)}
+          >
+            <Trash2 className="size-4" />
+          </Button>}
+        </div>
       </div>
     );
   }
@@ -819,24 +897,17 @@ function SessionList({
   const groups = [...folders].sort(([a], [b]) => name(a).localeCompare(name(b)) || a.localeCompare(b));
 
   return (
-    <div className="party-list" onKeyDown={e => {
-      if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
-      const rows = Array.from(e.currentTarget.querySelectorAll<HTMLButtonElement>(visibleRowSelector));
-      const index = rows.indexOf(e.target as HTMLButtonElement);
-      if (index === -1) return;
-      e.preventDefault();
-      rows[index + (e.key === "ArrowUp" ? -1 : 1)]?.focus();
-    }}>
+    <div className={grouped ? "party-list" : "party-list session-group"}>
       {grouped ? groups.map(([path, rows]) => (
         <details className="session-folder" key={`${searching}-${path}`} open>
           <summary title={path}>
             <ChevronRight size={15}/><Folder size={16}/>
             <strong className="truncate">{name(path)}</strong>
             {rows.some(row => unread.has(row.key)) && <span className="size-2 rounded-full bg-emerald-500" title="Unread replies" />}
-            <span className="font-mono text-xs">{rows.length}</span>
+            <span className="session-count">{rows.length}</span>
             {!rows[0].sharedTask && <small className="truncate">{shortPath(path, home)}</small>}
           </summary>
-          <div className="grid gap-2.5">{rows.map(renderSession)}</div>
+          <div className="session-group">{rows.map(renderSession)}</div>
         </details>
       )) : sessions.map(renderSession)}
     </div>

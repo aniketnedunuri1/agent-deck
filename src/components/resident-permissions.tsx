@@ -22,7 +22,7 @@ export function PermissionFields({ defaultEdits, shared, personal, value, change
   personal: Personal | null; value: Permissions; change: (permissions: Permissions) => void;
 }) {
   const servers = [...new Set([...(personal?.servers ?? []), ...value.servers])];
-  return <fieldset className="grid min-w-0 gap-3 rounded-lg border p-3">
+  return <fieldset className="grid min-w-0 gap-4 rounded-xl border bg-muted/40 p-4">
     <legend className="px-1 font-medium">Tools &amp; Permissions</legend>
     <p className="text-xs leading-relaxed text-muted-foreground">{shared && defaultEdits ? "Direct chats allow project edits by default. Groups, helpers and routines stay read only."
       : shared ? "Read only by default. Choose Allow edits in a direct chat to approve a single write."
@@ -94,7 +94,7 @@ export function WriteReview({ localHost, sharedName, review, busy, cancel, appro
   const [tools, setTools] = React.useState(!!(operation.permissions.desktop || task.native?.desktop));
   const [direct, setDirect] = React.useState(!!(operation.permissions.direct || task.native?.direct));
   if (sharedName) return <Dialog open onOpenChange={open => { if (!open && !busy) cancel(); }}>
-    <DialogContent className="sm:max-w-md">
+    <DialogContent className="max-h-[92dvh] overflow-y-auto sm:max-w-md">
       <DialogHeader>
         <DialogTitle>Allow edits in {sharedName}?</DialogTitle>
         <DialogDescription>{localHost ? "For this message, Codex can change or delete files and run tests in the approved Mac folder. Files stay on the Mac." : "For this message, Codex can change or delete shared files and run tests. Both devices will see the changes."}</DialogDescription>
@@ -119,14 +119,14 @@ export function WriteReview({ localHost, sharedName, review, busy, cancel, appro
       <p className="text-sm wrap-anywhere">{task.title} · {approval.cwd}</p>
       <p className="max-h-[25dvh] overflow-auto rounded-lg bg-muted px-3 py-2 text-sm whitespace-pre-wrap wrap-anywhere">{approval.prompt}</p>
       {review.desktopId && <div>
-        <label className="flex items-center gap-2 text-sm font-medium">
+        <label className="flex min-h-9 items-center gap-2 text-sm font-medium">
           <input type="checkbox" disabled={busy || fixed} checked={tools} onChange={e => setTools(e.target.checked)} />
           Desktop tools
         </label>
         <p className="mt-1 text-xs text-muted-foreground">Plugins can see and control your screen, browser and connected apps. This chat may appear in Codex history.</p>
       </div>}
       <div>
-        <label className="flex items-center gap-2 text-sm font-medium">
+        <label className="flex min-h-9 items-center gap-2 text-sm font-medium">
           <input type="checkbox" disabled={busy || fixed || !!task.worktree} checked={direct} onChange={e => setDirect(e.target.checked)} />
           Edit project directly
         </label>

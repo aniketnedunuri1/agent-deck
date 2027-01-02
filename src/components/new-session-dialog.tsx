@@ -195,7 +195,7 @@ export function NewSessionDialog({
             <DialogDescription className="sr-only">{team ? "The builder works in this folder, then the reviewer checks its work." : "Enter a task or leave the message blank to start a chat."}</DialogDescription>
             <Toggle checked={team} change={value=>{ if (value && where==="window") setWhere("tab"); setTeam(value); }}><span className="sr-only">Add </span>Reviewer</Toggle>
           </DialogHeader>
-          <div className="min-h-0 space-y-4 overflow-y-auto px-5 py-4">
+          <div className="min-h-0 space-y-5 overflow-y-auto px-5 py-5">
           {deck?.routing && <HostChoice value={local ? "local" : execution} change={chooseHost}
             available={paired || (!!deck.local && !project?.repository)} busy={busy || picking}/>}
           <PromptInput agent={agent} shared={!!shared}
@@ -206,7 +206,7 @@ export function NewSessionDialog({
             value={prompt}
             onChange={e => setPrompt(e.target.value)}
             placeholder={team ? "What should the team work on?" : "Describe a task or leave blank to start a chat"}
-            className="max-h-48 min-h-20 resize-y p-3"
+            className="max-h-48 min-h-24 resize-y p-3"
             onKeyDown={e => {
               if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && !e.nativeEvent.isComposing) {
                 e.preventDefault();
@@ -282,7 +282,7 @@ export function NewSessionDialog({
             </p>}
           </div>}
 
-          {offerEdits && <label className="flex items-center gap-2 text-sm">
+          {offerEdits && <label className="flex items-center gap-2 rounded-lg bg-muted px-3 py-2.5 text-sm font-medium">
             <input type="checkbox" checked={!readOnly} onChange={e=>setReadOnly(!e.target.checked)}/> Allow edits
           </label>}
           {team && <>
@@ -367,7 +367,7 @@ export function NewSessionDialog({
             <div className="flex gap-2">
               <Button type="button" variant="ghost" onClick={() => onOpenChange(false)}>Cancel</Button>
               <Button type="submit" disabled={!canLaunch}>
-                {team ? "Start team" : hasPrompt ? "Run task" : "Start chat"} <kbd className="border-primary-foreground/30 bg-transparent text-primary-foreground/80">⌘⏎</kbd>
+                {team ? "Start team" : hasPrompt ? "Run task" : "Start chat"} <kbd className="hidden border-current/30 bg-transparent text-current sm:inline-flex">⌘ Enter</kbd>
               </Button>
             </div>
           </DialogFooter>

@@ -5,7 +5,7 @@ import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
 import { transcriptPaths } from "@/lib/transcript-paths";
 import remarkGfm from "remark-gfm";
 import { toast } from "sonner";
-import { Archive, ArrowUp, Sparkles, ChevronRight, Copy, Hash, History, Image as ImageIcon, ImagePlus, Link2, Loader2, OctagonX, ScrollText, SquareArrowOutUpRight, Wrench, X } from "lucide-react";
+import { Archive, ArrowLeft, ArrowUp, Sparkles, ChevronRight, Copy, Hash, History, Image as ImageIcon, ImagePlus, Link2, Loader2, OctagonX, ScrollText, SquareArrowOutUpRight, Wrench, X } from "lucide-react";
 import { RenameChat, RenameSession } from "./rename-session";
 import { ContextMeter } from "./resident-sessions";
 import { SessionGraph } from "./session-graph";
@@ -114,6 +114,14 @@ export function SessionDetail({
   const pinned = React.useRef(true);
   const fileInput = React.useRef<HTMLInputElement>(null);
   const agent = agentInfo(s.agent);
+  async function copySession() {
+    if (!s.sessionId) return;
+    const resume = !shared && agent.resume;
+    try {
+      await navigator.clipboard.writeText(resume ? resume(s.sessionId) : s.sessionId);
+      toast(resume ? "Copied resume command" : "Copied session ID");
+    } catch { toast.error("Couldn’t copy to clipboard"); }
+  }
   const canResume = !shared && !s.live && !!agent.resume && !!s.sessionId;
   const canMessage = s.live && (shared ? s.agent === "codex" && !shared.busy : !!s.terminalId);
   const resuming = canResume && pending.some(p => now - p.at < 15_000);
@@ -238,7 +246,7 @@ export function SessionDetail({
 
   return (
     <section
-      className={cn("relative flex w-full min-h-0 min-w-0 flex-col", shared ? "flex-1" : "border-l lg:w-[52%] lg:max-w-3xl lg:shrink-0")}
+      className={cn("conversation relative flex w-full min-h-0 min-w-0 flex-col", shared ? "flex-1" : "border-l lg:w-[52%] lg:max-w-3xl lg:shrink-0")}
       onPointerDown={onRead}
       onKeyDownCapture={onRead}
       onWheel={onRead}
@@ -298,15 +306,18 @@ export function SessionDetail({
           <p className="text-sm">Drop images to attach</p>
         </div>
       )}
-      <header className="app-drag @container/detail flex h-11 shrink-0 items-center gap-1 border-b px-3">
-        <Button variant="ghost" size="icon-sm" className="app-no-drag text-muted-foreground" onClick={onClose} aria-label="Close">
-          <X className="size-4" />
+      <header className="app-drag @container/detail flex shrink-0 flex-wrap items-center gap-1 border-b px-3 py-2">
+        <Button variant="ghost" size="icon-sm" className="app-no-drag text-muted-foreground" onClick={onClose} aria-label="Close" title="Back to sessions">
+          <ArrowLeft className="size-4 lg:hidden" /><X className="hidden size-4 lg:block" />
         </Button>
-        <span className="truncate text-sm text-muted-foreground">{agent.label}</span>
+        <div className="min-w-[5rem] flex-1 px-1">
+          <h2 className="truncate text-sm font-semibold tracking-tight" title={s.title}>{s.title}</h2>
+          <span className="block text-xs text-muted-foreground">{agent.label}</span>
+        </div>
         {shared?.hostChoice}
-        <div className="app-no-drag ml-auto flex items-center gap-1">
+        <div className="app-no-drag ml-auto flex max-w-full flex-wrap items-center justify-end gap-1">
           {shared?.delivery ?? (s.cwd && <ShipProject sessionKey={s.key} shared={remote} />)}
-          <SessionGraph session={s} items={items} shared={remote} compact={!!shared?.hostChoice} />
+          <SessionGraph session={s} items={items} shared={remote} compact />
           {shared?.interrupt && <Button variant="ghost" size="sm" disabled={shared.busy} onClick={shared.interrupt}>
             <OctagonX className="size-4" /><span className="@max-[590px]/detail:sr-only">Interrupt</span>
           </Button>}
@@ -348,10 +359,11 @@ export function SessionDetail({
                     size="sm"
                     className="text-muted-foreground"
                     disabled={!s.terminalId}
+                    aria-label="Open terminal"
                     onClick={() => run({ action: "focus" })}
                   >
                     <SquareArrowOutUpRight className="size-4" />
-                    Open terminal
+                    <span className="@max-[640px]/detail:sr-only">Open terminal</span>
                   </Button>
                 </span>
               </TooltipTrigger>
@@ -378,69 +390,74 @@ export function SessionDetail({
           const el = e.currentTarget;
           pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
         }}
-        className="flex-1 overflow-y-auto"
+        className="conversation-scroll min-h-0 flex-1 overflow-y-auto"
       >
-        <div className="px-6 pt-8 pb-4 md:px-8">
-          <div className="mb-3 flex items-center gap-2">
+        <div className="pt-5">
+          <div className="flex flex-wrap items-center gap-2">
             <StatusPill status={displayState(s, now)} />
-            <span className="text-xs text-muted-foreground">{DISPLAY[displayState(s, now)].hint}</span>
-          </div>
-          <div className="flex items-start gap-2">
-            <h2 className="min-w-0 text-2xl font-semibold tracking-tight wrap-anywhere">{s.title}</h2>
+            <span className="min-w-0 flex-1 text-xs text-muted-foreground">{DISPLAY[displayState(s, now)].hint}</span>
+            {shared && s.sessionId && <Button size="sm" variant="ghost" title={s.sessionId}
+              className="text-xs text-muted-foreground" aria-label="Copy session ID"
+              onClick={copySession}>
+              <Copy /><span>Session ID</span>
+            </Button>}
             {shared ? <RenameSession title={s.title} save={shared.rename} /> : <RenameChat session={s} refresh={onChanged} />}
           </div>
-          <dl className="mt-4 grid grid-cols-[120px_1fr] gap-y-0.5 text-sm">
-            <Prop label="Agent">
-              <span className="flex items-center gap-2">
-                <AgentMark agent={s.agent} />
-                {agent.label}
-                {s.model && <span className="font-mono text-xs text-muted-foreground">{s.model}</span>}
-              </span>
-            </Prop>
-            {s.cwd && (
-              <Prop label="Folder">
-                <span className="truncate font-mono text-xs">{shortPath(s.cwd, home)}</span>
-              </Prop>
-            )}
-            {!!s.startedAt && <Prop label="Started">
-              <span className="font-mono text-xs text-muted-foreground">
-                {new Date(s.startedAt).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })} ·{" "}
-                {now - s.updatedAt < 10000 ? "active now" : `last active ${ago(s.updatedAt, now)} ago`}
-              </span>
-            </Prop>}
-            {s.context != null && <Prop label="Context">
-              <span className="detail-context flex items-center gap-2 text-xs" title={shared ? "Space left for recent chat before older exchanges roll out of the next run" : undefined}>
-                <ContextMeter value={s.context} shared={remote}/>{s.context}% {shared ? "recent chat space left" : "left"}
-              </span>
-            </Prop>}
-            {shared && <Prop label="Process"><span className="text-xs text-muted-foreground">{shared.localHost ? "Mac" : "Cloud"} worker · Fresh CLI</span></Prop>}
-            {!shared && s.live && (
-              <Prop label="Process">
-                <span className="font-mono text-xs text-muted-foreground">
-                  pid {s.pid} · {s.tty}
-                  {s.terminalName ? ` · ${s.terminalName}` : ""}
+          <details className="mt-1 text-muted-foreground">
+            <summary className="w-fit max-w-full truncate py-1 text-xs hover:text-foreground">
+              Session details{s.cwd && " · " + shortPath(s.cwd, home)}
+            </summary>
+            <dl className="mt-2 rounded-lg bg-muted p-3 text-foreground grid grid-cols-[5.5rem_minmax(0,1fr)] gap-y-0.5 text-[13px]">
+              <Prop label="Session">{s.title}</Prop>
+              <Prop label="Agent">
+                <span className="flex min-w-0 flex-wrap items-center gap-2">
+                  <AgentMark agent={s.agent} />
+                  {agent.label}
+                  {s.model && <span className="font-mono text-xs text-muted-foreground">{s.model}</span>}
                 </span>
               </Prop>
-            )}
-            {s.sessionId && (
-              <Prop label="Session ID">
-                <button
-                  className="flex min-w-0 items-center gap-1.5 text-left font-mono text-xs break-all text-muted-foreground hover:text-foreground"
-                  onClick={() => {
-                    navigator.clipboard.writeText(!shared && agent.resume ? agent.resume(s.sessionId!) : s.sessionId!);
-                    toast(shared ? "Copied session ID" : "Copied resume command");
-                  }}
-                >
-                  {s.sessionId}
-                  <Copy className="size-3" />
-                </button>
-              </Prop>
-            )}
-          </dl>
+              {s.cwd && (
+                <Prop label="Folder">
+                  <span className="truncate font-mono text-xs">{shortPath(s.cwd, home)}</span>
+                </Prop>
+              )}
+              {!!s.startedAt && <Prop label="Started">
+                <span className="font-mono text-xs text-muted-foreground">
+                  {new Date(s.startedAt).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })} ·{" "}
+                  {now - s.updatedAt < 10000 ? "active now" : `last active ${ago(s.updatedAt, now)} ago`}
+                </span>
+              </Prop>}
+              {s.context != null && <Prop label="Context">
+                <span className="detail-context flex items-center gap-2 text-xs" title={shared ? "Space left for recent chat before older exchanges roll out of the next run" : undefined}>
+                  <ContextMeter value={s.context} shared={remote}/>{s.context}% {shared ? "recent chat space left" : "left"}
+                </span>
+              </Prop>}
+              {shared && <Prop label="Process"><span className="text-xs text-muted-foreground">{shared.localHost ? "Mac" : "Cloud"} worker · Fresh CLI</span></Prop>}
+              {!shared && s.live && (
+                <Prop label="Process">
+                  <span className="font-mono text-xs text-muted-foreground">
+                    pid {s.pid} · {s.tty}
+                    {s.terminalName ? ` · ${s.terminalName}` : ""}
+                  </span>
+                </Prop>
+              )}
+              {s.sessionId && (
+                <Prop label={shared ? "Task ID" : "Session ID"}>
+                  <button
+                    className="flex min-w-0 items-center gap-1.5 text-left font-mono text-xs break-all text-muted-foreground hover:text-foreground"
+                    onClick={copySession}
+                  >
+                    {s.sessionId}
+                    <Copy className="size-3" />
+                  </button>
+                </Prop>
+              )}
+            </dl>
+          </details>
           {s.note && <p className="mt-4 rounded-md bg-muted px-3 py-2 text-xs text-muted-foreground">{s.note}</p>}
         </div>
 
-        <div className="border-t px-6 py-6 md:px-8">
+        <div className="py-6">
           {!s.hasTranscript ? (
             <p className="py-10 text-center text-sm text-muted-foreground">No transcript to show yet.</p>
           ) : items === null ? (
@@ -465,11 +482,11 @@ export function SessionDetail({
       </div>
 
       {(s.live || canResume) && (
-        <div className="shrink-0 border-t p-3">
+        <div className="composer-dock">
           {!attachments.length && shared?.parallel}
           {shared?.warning && <p role="status" className="mb-2 text-xs text-muted-foreground">{shared.warning}</p>}
           {!shared && s.live && !s.terminalId && <LinkTerminal session={s} onLinked={onChanged} />}
-          <div className="rounded-lg border bg-background focus-within:ring-2 focus-within:ring-ring/30">
+          <div className="message-composer @container/composer">
             {attachments.length > 0 && (
               <div className="flex flex-wrap gap-2 px-3 pt-3">
                 {attachments.map((a) => (
@@ -480,7 +497,7 @@ export function SessionDetail({
                     <button
                       type="button"
                       onClick={() => setAttachments((x) => x.filter((y) => y.id !== a.id))}
-                      className="absolute top-0.5 right-0.5 flex size-4 items-center justify-center rounded-sm bg-background/90 opacity-0 transition-opacity duration-150 group-hover:opacity-100 focus-visible:opacity-100"
+                      className="absolute top-0.5 right-0.5 flex size-6 items-center justify-center rounded-md bg-background/90 shadow-xs hover:bg-background"
                       aria-label="Remove image"
                     >
                       <X className="size-3" />
@@ -515,7 +532,7 @@ export function SessionDetail({
               aria-label={`Message ${agent.label}`}
               readOnly={shared?.busy ?? sending}
               placeholder={`Message ${agent.label}…`}
-              className="max-h-40 min-h-[44px] resize-none border-0 bg-transparent shadow-none focus-visible:ring-0 dark:bg-transparent"
+              className="max-h-40 min-h-[52px] resize-none border-0 bg-transparent shadow-none focus-visible:ring-0 dark:bg-transparent"
             />
             <div className="flex items-center gap-1 px-2 pb-2">
               {shared?.edits && <label className="flex shrink-0 items-center gap-1 py-1 text-xs text-muted-foreground">
@@ -548,9 +565,9 @@ export function SessionDetail({
                 </TooltipTrigger>
                 <TooltipContent>{shared && s.agent !== "codex" ? "Switch to Codex to attach images" : "Attach images, drag them in or paste"}</TooltipContent>
               </Tooltip>
-              <span className={cn("text-xs text-muted-foreground", shared && "ml-2 hidden sm:inline")}>
+              <span className={cn("text-xs text-muted-foreground", shared && "ml-2 hidden @min-[500px]/composer:inline")}>
                 {resuming ? "Resuming conversation…" : canResume ? "Enter to resume and send" :
-                  !shared && !canMessage ? "Link the tab above to send" : <><kbd>⏎</kbd> send · <kbd>⇧⏎</kbd> newline</>}
+                  !shared && !canMessage ? "Link the tab above to send" : <span className="hidden @min-[360px]/composer:inline">Enter to send · Shift + Enter for a new line</span>}
               </span>
               <Button size="icon-sm" className="ml-auto" disabled={!canSend} onClick={send} aria-label="Send">
                 <ArrowUp className="size-4" />
@@ -569,7 +586,7 @@ function UserBubble({ text }: { text: string }) {
   const images = lines.filter((l) => l === "[image]").length;
   const body = lines.filter((l) => l !== "[image]").join("\n").trim();
   return (
-    <div className="max-w-[85%] space-y-1.5 rounded-lg bg-muted px-3 py-2 text-sm">
+    <div className="user-message max-w-[85%] space-y-1.5 px-3.5 py-2.5 text-sm leading-relaxed">
       {images > 0 && (
         <div className="flex flex-wrap gap-1">
           {Array.from({ length: images }).map((_, i) => (
@@ -645,7 +662,7 @@ function LinkTerminal({ session: s, onLinked }: { session: ClientSession; onLink
 function PendingBubble({ p, hasTranscript }: { p: Pending; hasTranscript: boolean }) {
   return (
     <div className="flex flex-col items-end gap-1">
-      <div className="max-w-[85%] space-y-2 rounded-lg bg-muted px-3 py-2 text-sm opacity-80">
+      <div className="user-message max-w-[85%] space-y-2 px-3.5 py-2.5 text-sm leading-relaxed opacity-80">
         {p.images.length > 0 && (
           <div className="flex flex-wrap justify-end gap-1.5">
             {p.images.map((u) => (
@@ -665,7 +682,7 @@ function Prop({ label, children }: { label: string; children: React.ReactNode })
   return (
     <>
       <dt className="flex h-7 items-center text-muted-foreground">{label}</dt>
-      <dd className="flex h-7 min-w-0 items-center">{children}</dd>
+      <dd className="flex min-h-7 min-w-0 items-center wrap-anywhere">{children}</dd>
     </>
   );
 }
@@ -692,7 +709,7 @@ function Transcript({ items, session, pending, shared }: { shared?: boolean; ite
   }
   for (const message of pending.slice(nextPending)) blocks.push({ type: "pending", message });
   return (
-    <div className="space-y-4">
+    <div className="space-y-6">
       {blocks.map((b, i) =>
         b.type === "pending" ? <PendingBubble key={b.message.id} p={b.message} hasTranscript={session.hasTranscript} /> : b.type === "msg" ? (
           b.item.kind === "user" ? (
@@ -729,6 +746,7 @@ function ToolGroup({ calls }: { calls: { call: ChatItem; result?: ChatItem }[] }
     <div className="text-sm">
       <button
         onClick={() => setOpen((o) => !o)}
+        aria-expanded={open}
         className="flex max-w-full items-center gap-1.5 whitespace-nowrap rounded-md px-1.5 py-0.5 text-xs text-muted-foreground transition-colors duration-150 hover:bg-accent"
       >
         <ChevronRight className={cn("size-3.5 shrink-0 transition-transform duration-150", open && "rotate-90")} />

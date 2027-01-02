@@ -251,7 +251,8 @@ try {
     await cwd.waitFor({state:"detached"});
     assert.deepEqual(writes,[["/api/actions",{action:"launch",agent:"codex",cwd:"~/Recent Project",prompt:"Local draft",where:"tab"}]]);
     await page.getByRole("heading",{name:"Local test 4242"}).waitFor();
-    await page.locator('.party-card[data-selected="true"] progress').waitFor();
+    await page.locator('.party-card[data-selected="true"] .profile-trigger .buddy').waitFor();
+    assert.equal(await page.locator(".party-card progress").count(),0);
     await button("Close chat: Shared task").waitFor();
     await button("Delete chat: Local test 4242").waitFor();
     const composer=page.locator("section textarea");

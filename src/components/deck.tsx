@@ -839,7 +839,6 @@ function SessionList({
       <div key={s.key} className="party-card" data-selected={selected === s.key}>
         {partner && info && <button className="profile-trigger" aria-label={`View ${info.name} in Companion Dex`} onClick={()=>onProfile(partner.id,shared)}>
           <Companion id={s.key} active={state === "running"} partner={partner}/>
-          <progress aria-label="Evolution progress" value={info.progress} max={1}/>
         </button>}
         <button className="party-row" data-session-key={s.key} aria-current={selected === s.key} onClick={() => onSelect(s.key)} title={s.title}>
           {!partner && <Companion id={s.key} active={state === "running"}/>}

@@ -1,6 +1,6 @@
 import { ago, deckFetch } from "@/lib/client";
 import { useCallback, useEffect, useState } from "react";
-import { Bot, Folder, Hand, RotateCcw } from "lucide-react";
+import { Bot, ChevronRight, Folder, Hand, RotateCcw } from "lucide-react";
 import type { Dashboard } from "./shared-deck";
 import type { Save, SessionSummary, Task, Turn } from "@/lib/residents";
 import { agentInfo } from "@/lib/types";
@@ -56,6 +56,8 @@ export function residentCategory(row: SessionSummary) {
 }
 
 export function matchesSession(row: SessionSummary, status: string) {
+  if (status === "live" && row.general && !row.pinned && !row.updatedAt &&
+      row.status === "idle" && row.control === "agent") return false;
   return status === "all" || (status === "live"
     ? row.control !== "agent" || !["completed", "stopped"].includes(row.status)
     : residentCategory(row) === status);
@@ -70,11 +72,28 @@ export function ContextMeter({ value, shared }: { value?: number; shared?: boole
     max={100} value={value} low={20} high={50} optimum={100}/>;
 }
 
+const collapsedKey = "agent-deck.agent-sessions-collapsed";
+
 export function ResidentRows({ rows, open, projects }: { projects?: Dashboard["projects"]; rows: SessionSummary[]; open: (row: SessionSummary) => void }) {
+  const [collapsed, setCollapsed] = useState(() => {
+    try { return localStorage.getItem(collapsedKey) === "true"; }
+    catch { return false; }
+  });
+  function toggle() {
+    setCollapsed(!collapsed);
+    try { localStorage.setItem(collapsedKey, String(!collapsed)); }
+    catch { /* Keep the in-memory preference when storage is unavailable. */ }
+  }
   if (!rows.length) return null;
   return <section className="party-list mb-5" aria-label="Agent sessions">
-    <h2 className="session-heading"><Bot size={16} /> Agent sessions <span className="session-count">{rows.length}</span></h2>
-    <div className="session-group">
+    <h2>
+      <button type="button" className="session-heading w-full cursor-pointer hover:bg-muted hover:text-foreground"
+        aria-expanded={!collapsed} onClick={toggle}>
+        <ChevronRight size={15} className={collapsed ? "" : "rotate-90"} />
+        <Bot size={16} /> Agent sessions <span className="session-count">{rows.length}</span>
+      </button>
+    </h2>
+    {!collapsed && <div className="session-group">
       {rows.map(row => {
         const folder = row.project.endsWith("/" + row.thread) ? "Agent workspace" : row.project.split("/").pop() || "/";
         const project = projects?.find(p => p.folder === row.project)?.name;
@@ -99,7 +118,7 @@ export function ResidentRows({ rows, open, projects }: { projects?: Dashboard["p
           </button>
         </div>;
       })}
-    </div>
+    </div>}
   </section>;
 }
 

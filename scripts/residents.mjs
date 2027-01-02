@@ -1,4 +1,5 @@
 import { decisionAnswer, inherited, installMemory, learnPending, suggestions } from "./resident-memory.mjs";
+import { safeProgress } from "./resident-progress.mjs";
 import { cloudForgeTarget, installCloudForge, preparePlanner, cloudAssignment, plannerInstructions, completePlanner, checkAssignment, forgeWork } from "./resident-cloud-forge.mjs";
 import { recordCheckout, checkoutView, chatDelivery, installTransfers, locked, transferView, changeTransfer, exchangeOperation, workspaceId } from "./resident-transfer.mjs";
 import { approvedRepository, repositories, connection, repositoryFor } from "./resident-repositories.mjs";
@@ -191,6 +192,9 @@ function open() {
       WHERE json_extract(a.profile,'$.chat')=1 AND t.status='completed' GROUP BY t.taskId`);
   });
   installMemory(db);
+  if (shared && missing("turn_timing","progress")) transaction(db,()=>{
+    if (missing("turn_timing","progress")) db.exec("ALTER TABLE turn_timing ADD COLUMN progress TEXT");
+  });
   if (missing("turn_timing","answerReady")) transaction(db,()=>{
     if (missing("turn_timing","answerReady")) db.exec(`
       ALTER TABLE turn_timing ADD COLUMN firstAnswer INTEGER;
@@ -338,6 +342,7 @@ export function snapshot(thread,requestedProject,controller) {
       const turns = project ? db.prepare(`SELECT ${turnFields},
         coalesce((SELECT parent FROM side_questions WHERE task=turns.taskId),
           (SELECT parent FROM independent_tasks WHERE task=turns.taskId)) AS parentTask,
+        ${shared && direct ? "(SELECT progress FROM turn_timing WHERE turn=turns.id) AS progress," : ""}
         (SELECT claimed-createdAt FROM turn_timing WHERE turn=turns.id) AS queueMs,
         (SELECT launched-claimed FROM turn_timing WHERE turn=turns.id) AS setupMs,
         (SELECT firstActivity-createdAt FROM turn_timing WHERE turn=turns.id) AS firstActivityMs,
@@ -357,6 +362,8 @@ export function snapshot(thread,requestedProject,controller) {
       const delegations = direct ? delegationsFor(db,thread,project) : [];
       for (const turn of turns) {
         turn.permissions = savedScope(turn);
+        if (turn.progress) turn.progress=JSON.parse(turn.progress);
+        else delete turn.progress;
         if (!turn.handoff) delete turn.handoff;
         if (turn.repair) turn.repair=true;
         else delete turn.repair;
@@ -1938,6 +1945,13 @@ function exchange(db,poll,host,now) {
     reported.delete(turn.id);
     if (shared && job.checkout) recordCheckout(db,turn.taskId,job.checkout,now);
     if (shared && job.checkout===null) db.prepare("DELETE FROM checkout_observations WHERE taskId=?").run(turn.taskId);
+    if (shared && !mac && turn.protocol===2 && job.progress && !turn.cancelled) {
+      const progress=safeProgress(job.progress);
+      if (progress) {
+        const data=JSON.stringify(progress);
+        db.prepare("UPDATE turn_timing SET progress=? WHERE turn=? AND progress IS NOT ?").run(data,turn.id,data);
+      }
+    }
     if (job.activity && !turn.cancelled)
       db.prepare("UPDATE turns SET activity=? WHERE id=? AND activity<>?").run(job.activity,turn.id,job.activity);
     if (job.result) {

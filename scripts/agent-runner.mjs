@@ -53,18 +53,47 @@ function toolKind(name, input) {
   return /^(run_?)?tests?\b/.test(tool) ? "testing" : "terminal";
 }
 
-// One decoder per process. Never forward tool payloads to mission state.
-export function agentStream(agent, {onActivity, onLimit, onResult, onUsage, onFailure, onCheck}) {
+function commandDetail(command) {
+  for (const part of shellParts(command)) {
+    if (/^git status\b/.test(part)) return "Checking workspace status";
+    if (/^git diff\b/.test(part)) return "Reviewing the diff";
+    if (/^git (log|show)\b/.test(part)) return "Reading commit history";
+    if (/^(npm|pnpm|bun|yarn) (ci|install|i)\b/.test(part)) return "Installing dependencies";
+    if (/^(chromium|google-chrome|chrome)\b/.test(part)) return "Running a browser check";
+    if (/^(node|python3?|ruby)\b/.test(part)) return "Running a project script";
+  }
+}
+
+function checkName(command) {
+  const parts=shellParts(command).filter(Boolean);
+  // A pipeline or compound command reports only the shell’s final exit status.
+  if (parts.length!==1) return;
+  for (const part of parts) {
+    const cmd=part.replace(/^(?:timeout\s+(?:-[\w=]+\s+)*[\d.]+[smh]?\s+)?(?:env\s+)?(?:\w+=\S+\s+)*/,"");
+    const script=/^(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(test:shared|test:browser|test:agents|test|check|build|lint|typecheck)(?=\s|$)/.exec(cmd)?.[1];
+    if (script) return ({"test:shared":"Shared browser tests","test:browser":"Browser tests","test:agents":"Agent tests",test:"Test suite",check:"Project checks",build:"Build",lint:"Lint",typecheck:"TypeScript"})[script];
+    if (/^(?:npx\s+)?(?:tsc|typescript)\b/.test(cmd)) return "TypeScript";
+    if (/^(?:npx\s+)?eslint\b/.test(cmd)) return "Lint";
+    if (/^(?:npx\s+)?next\s+build\b/.test(cmd)) return "Build";
+    if (/^(?:npx\s+)?playwright\s+test\b/.test(cmd)) return "Browser tests";
+    if (/^(?:node\s+--test|(?:npx\s+)?(?:jest|vitest|pytest))\b/.test(cmd)) return "Tests";
+    if (/^git\s+diff\s+--check\b/.test(cmd)) return "Whitespace check";
+  }
+}
+
+export function agentStream(agent, {onProgress, onActivity, onLimit, onResult, onUsage, onFailure, onCheck}) {
   let pending = "";
   const seen = new Set();
-  function emit(id, kind) {
+  function emit(id, kind, label) {
     if (!onActivity || !kind) return;
     if (typeof id === "string" && id.length <= 256) {
       if (seen.has(id)) return;
       seen.add(id);
       if (seen.size > 1024) seen.delete(seen.values().next().value);
     }
-    onActivity(kind === "search" ? "reading" : kind, kind === "search" ? "search" : operations[kind]);
+    const args=[kind === "search" ? "reading" : kind, kind === "search" ? "search" : operations[kind]];
+    if (label) args.push(label);
+    onActivity(...args);
   }
   return (chunk) => {
     const lines = (pending + chunk).split("\n");
@@ -84,11 +113,27 @@ export function agentStream(agent, {onActivity, onLimit, onResult, onUsage, onFa
         if (event?.type === "turn.completed" && event.usage) onUsage?.(event.usage);
         if (!onActivity || !["item.started","item.completed"].includes(event?.type)) continue;
         const item = event.item;
+        if (onProgress && item?.type==="agent_message" && item.phase==="commentary" && event.type==="item.completed")
+          onProgress({note:item.text});
         switch (item?.type) {
           case "command_execution": {
+            const label=onProgress && checkName(item.command);
+            if (label) {
+              const done=event.type==="item.completed";
+              const state=!done ? "running" : item.exit_code===0 ? "passed" : Number.isInteger(item.exit_code) ? "failed" : "ended";
+              const counts={};
+              if (done && typeof item.aggregated_output==="string") {
+                for (const match of item.aggregated_output.slice(-32000).matchAll(/^(?:ℹ|#) (pass|fail|skipped) (\d{1,6})\s*$/gm))
+                  counts[match[1]]=(counts[match[1]] || 0)+Number(match[2]);
+              }
+              onProgress({label,state,...counts});
+              onActivity("testing","test",label+" "+(state==="running" ? "started" : state));
+              break;
+            }
             const kind = commandKind(item.command);
-            emit(item.id, kind);
-            if (kind === "testing" && event.type === "item.completed" && Number.isInteger(item.exit_code)) {
+            const detail=onProgress && commandDetail(item.command);
+            emit(item.id, kind, detail);
+            if (!onProgress && kind === "testing" && event.type === "item.completed" && Number.isInteger(item.exit_code)) {
               onCheck?.(item.exit_code);
             }
             break;
@@ -245,7 +290,7 @@ export function sandboxArgs(agent,args,cwd,last,env,review,image,network) {
   return [...mounts,"--entrypoint",agent,image,...args];
 }
 
-export async function runAgent({agent,isolatedRepository=false, model="", effort="", resident=false, review, prepare, input, cwd, last, stopped, onWriterState, onUsage, onLimit, onActivity, onCheck}) {
+export async function runAgent({agent,isolatedRepository=false, model="", effort="", resident=false, review, prepare, input, cwd, last, stopped, onWriterState, onProgress, onUsage, onLimit, onActivity, onCheck}) {
   if (resident && !review && (agent !== "codex" || !prepare)) throw new Error("Workspace writes require an approved Codex task.");
   if (stopped()) throw new Error("Stopped");
   const env = resident ? residentEnvironment(agent) : {...process.env};
@@ -278,7 +323,7 @@ export async function runAgent({agent,isolatedRepository=false, model="", effort
   let streamed, failure, diagnostic, rejected;
   const decode = (agent === "claude" ? onLimit : onUsage) || onActivity
     ? agentStream(agent, {
-      onActivity, onUsage, onCheck, onResult:event=>{streamed=event;},
+      onProgress, onActivity, onUsage, onCheck, onResult:event=>{streamed=event;},
       onFailure(event) {
         if (event.type === "turn.failed") failure = event.error || {};
         else diagnostic = event.message; // May be transient. Only use it if the CLI ultimately fails.

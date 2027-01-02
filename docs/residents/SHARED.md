@@ -81,7 +81,7 @@ Commando should answer questions directly. Turn off edits to guarantee a read-on
 
 ### Follow a Cloud run
 
-Open **View log** in direct chat. The timer estimates time left before the 15-minute limit from the worker claim. Named checks show the latest observed result for each check. Counts appear when the command returns recognizable test totals. Redirected output, compound commands and unclassified events can lack results. Brief updates appear when Codex explicitly marks them as commentary.
+Open **View log** in direct chat. The timer shows elapsed time since the worker claimed the run. Agent Deck has no fixed duration limit for resident turns. Use Stop to cancel a run. Named checks show the latest observed result for each check. Counts appear when the command returns recognizable test totals. Redirected output, compound commands and unclassified events can lack results. Brief updates appear when Codex explicitly marks them as commentary.
 
 During a repository edit, the worker samples Git about every eight seconds and at exit. Expand the source list for up to 40 filtered files compared with HEAD, including earlier work. An Updated line marks a change in the sampled diff. New files show names only. Tracked previews show up to 12 changed lines, can be incomplete and may contain source text. Sensitive patterns are filtered, but keep secrets out of source. Review the full checkout before publishing. Historical runs have no backfilled progress.
 

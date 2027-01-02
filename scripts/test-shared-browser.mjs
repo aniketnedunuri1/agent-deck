@@ -252,7 +252,7 @@ try {
   await button(second,"View log").click();
   await second.getByText("Checking the sidebar",{exact:true}).first().waitFor();
   await second.getByText(/Lint · passed/).first().waitFor();
-  await second.getByText(/to limit/).first().waitFor();
+  await second.getByText(/^\d+:\d{2} elapsed$/).first().waitFor();
   await second.getByText("1 changed source file").click();
   await second.getByText("src/sidebar.ts").click();
   await second.getByText("+after",{exact:true}).waitFor();

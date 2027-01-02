@@ -291,3 +291,25 @@ test("Cloud progress identifies named checks without command arguments, output o
   assert.equal(events.at(-1).checks[1].label,"Build");
   assert.doesNotMatch(JSON.stringify(events),/hidden|tmp|secret|private|not ready/);
 });
+
+test("long resident turns can finish or be stopped after both former deadlines",async t=>{
+  const {executeTurn}=await import("./resident-execution.mjs");
+  t.mock.timers.enable({apis:["Date","setInterval","setTimeout"],now:0});
+  for (const stop of [false,true]) {
+    const controller=new AbortController();
+    const events=[];
+    const result=await executeTurn({},controller,async({signal})=>{
+      t.mock.timers.tick(3600000);
+      signal.throwIfAborted();
+      if (stop) controller.abort(Error("Stopped"));
+      return "finished";
+    },Date.now,line=>events.push(line));
+    assert.equal(result.durationMs,3600000);
+    assert.equal(result.answer,stop ? "" : "finished");
+    assert.equal(result.error,stop ? "Stopped" : "");
+    assert.match(events.at(-1),/3600s elapsed/);
+    const count=events.length;
+    t.mock.timers.tick(60000);
+    assert.equal(events.length,count);
+  }
+});

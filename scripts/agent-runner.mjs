@@ -359,7 +359,8 @@ export async function runAgent({agent,isolatedRepository=false, model="", effort
     escalation = setTimeout(() => signal("SIGKILL"), 4000);
   }
   const cancel = setInterval(() => { if (stopped()) stop(); }, 400);
-  const timeout = setTimeout(() => { timedOut = true; stop(); }, 30 * 60_000);
+  // Only standalone missions have a wall-clock deadline. Resident turns use worker cancellation.
+  const timeout = resident ? undefined : setTimeout(() => { timedOut = true; stop(); }, 30 * 60_000);
   try {
     const code = await new Promise((resolve, reject) => {
       child.once("error", error=>{

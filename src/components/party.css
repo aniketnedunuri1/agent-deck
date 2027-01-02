@@ -268,7 +268,7 @@
   .session-sort select { position: absolute; inset: 0; width: 100%; opacity: 0; }
   .session-sort[data-active=true] { background: var(--accent); color: var(--accent-foreground); }
   .session-view button { height: 36px; }
-  .session-folder summary { min-height: 44px; }
+  .session-heading, .session-folder summary { min-height: 44px; }
   .party-card { padding-inline: 8px 2px; gap: 6px; }
   .party-row { column-gap: 6px; }
   .party-row .project { gap: 4px; }
